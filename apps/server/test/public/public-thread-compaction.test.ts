@@ -26,6 +26,7 @@ import {
   EMPTY_WORKSPACE_AGENT_CONTEXT,
 } from "../helpers/host-rpc.js";
 import { readJson } from "../helpers/json.js";
+import { installAdmissionHooks } from "../helpers/dispatch-admission.js";
 import {
   seedEnvironment,
   seedEvent,
@@ -944,6 +945,87 @@ describe("public thread compaction", () => {
       ]);
     });
   });
+
+  it.each(["message", "compaction"] as const)(
+    "keeps a queued compact-first send waiting on strict admission for the %s",
+    async (waitOn) => {
+      await withTestHarness(async (harness) => {
+        const { host, session, thread } = seedCompactableThread(harness, {
+          providerId: "pi",
+          providerThreadId: "provider-strict-compact-first",
+        });
+        const responder = registerSuccessfulTurnResponder(harness, {
+          hostId: host.id,
+          sessionId: session.id,
+        });
+        installDispatchHook(() => ({ action: "wait", reason: "Initial hold" }));
+        const response = await harness.app.request(
+          `/api/v1/threads/${thread.id}/send`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              mode: "queue-if-active",
+              compactFirst: true,
+              input: [{ type: "text", text: "Continue after compacting" }],
+            }),
+          },
+        );
+        expect(await readJson(response)).toMatchObject({ delivery: "queued" });
+        const [initial] = listQueuedThreadMessages(harness.db, thread.id);
+        let atCapacity = true;
+        installAdmissionHooks([
+          {
+            pluginId: "capacity",
+            experimental_enforcement: "strict",
+            handler: ({ input }) =>
+              atCapacity &&
+              (input.text === "/compact") === (waitOn === "compaction")
+                ? { action: "wait", reason: "At capacity" }
+                : { action: "proceed" },
+          },
+        ]);
+        await runQueuedMessageDispatch(harness.deps, {
+          kind: "plugin-recheck",
+        });
+
+        expect(listQueuedThreadMessages(harness.db, thread.id)).toEqual([
+          expect.objectContaining({
+            id: initial?.id,
+            compactFirst: true,
+            failureCount: 0,
+            waitingOn: JSON.stringify({
+              kind: "plugin",
+              pluginId: "capacity",
+              reason: "At capacity",
+            }),
+          }),
+        ]);
+        expect(
+          responder.requests.filter(
+            ({ command }) => command.type === "turn.submit",
+          ),
+        ).toHaveLength(0);
+
+        atCapacity = false;
+        await runQueuedMessageDispatch(harness.deps, {
+          kind: "dispatch-admission-released",
+        });
+        expect(
+          responder.requests
+            .map(({ command }) => command)
+            .filter((command) => command.type === "turn.submit"),
+        ).toEqual([
+          expect.objectContaining({
+            input: createStandaloneBuiltinCompactCommandInput(),
+          }),
+        ]);
+        expect(listQueuedThreadMessages(harness.db, thread.id)).toEqual([
+          expect.objectContaining({ id: initial?.id, compactFirst: false }),
+        ]);
+      });
+    },
+  );
 
   it("rejects manual compaction for unsupported providers and active threads", async () => {
     await withTestHarness(async (harness) => {

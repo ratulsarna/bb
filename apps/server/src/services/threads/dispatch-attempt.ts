@@ -65,6 +65,7 @@ import {
   noteDispatchRequeued,
   runMessageDispatchHookPass,
   type DispatchAttemptKind,
+  type MessageDispatchHookPassOutcome,
   type MessageDispatchHookPassRequest,
 } from "./dispatch-hooks.js";
 import {
@@ -327,6 +328,22 @@ function deliveryModeForSendMode(
   return mode === "queue-if-active" || mode === "start" ? "queue" : "steer";
 }
 
+type DispatchHookWait = Extract<
+  MessageDispatchHookPassOutcome,
+  { kind: "wait" }
+>;
+
+class DispatchOperationWaitError extends ApiError {
+  constructor(
+    readonly outcome: DispatchHookWait,
+    readonly evaluatedVersion: number,
+  ) {
+    super(409, "dispatch_rejected", dispatchWaitReasonForPass(outcome), {
+      details: { pluginId: outcome.waiter.pluginId },
+    });
+  }
+}
+
 async function runOperationDispatch(
   deps: LoggedPendingInteractionWorkSessionDeps,
   args: DispatchAttemptArgs,
@@ -341,6 +358,7 @@ async function runOperationDispatch(
       senderThreadId: args.payload.senderThreadId,
       targetThread: args.thread,
     });
+    const evaluatedVersion = dispatchAdmissionReleaseVersion(deps.db);
     const outcome = await runDispatchAttemptHooks(
       deps,
       args,
@@ -366,10 +384,7 @@ async function runOperationDispatch(
       },
     );
     if (outcome.kind === "wait") {
-      throw dispatchRejection(
-        outcome.waiter.pluginId,
-        dispatchWaitReasonForPass(outcome),
-      );
+      throw new DispatchOperationWaitError(outcome, evaluatedVersion);
     }
   }
   const prepared =
@@ -547,6 +562,25 @@ async function runDispatchAttemptWithAdmission(
       return { kind: "dispatched", messageSequence: null };
     }
     return { kind: "queued", entry };
+  };
+
+  const waitOnPlugin = (
+    outcome: DispatchHookWait,
+    evaluatedVersion: number,
+  ) => {
+    if (claimed !== null) {
+      noteDispatchRequeued(thread.id, outcome.waiter.pluginId);
+    }
+    const waiting = waitOn(
+      {
+        kind: "plugin",
+        pluginId: outcome.waiter.pluginId,
+        reason: dispatchWaitReasonForPass(outcome),
+      },
+      outcome.waiter.recheckAt,
+    );
+    recheckReleasedDispatchAdmission(deps, evaluatedVersion);
+    return waiting;
   };
 
   // --- 1. plugin policy ---------------------------------------------------
@@ -745,7 +779,7 @@ async function runDispatchAttemptWithAdmission(
       },
     );
     if (outcome.kind === "wait") {
-      if (payload.compactFirst === true) {
+      if (payload.compactFirst === true && claimed === null) {
         const strictWaiter = [
           outcome.waiter,
           ...outcome.additionalWaiters,
@@ -754,19 +788,7 @@ async function runDispatchAttemptWithAdmission(
           throw dispatchRejection(strictWaiter.pluginId, strictWaiter.reason);
         }
       }
-      if (claimed !== null) {
-        noteDispatchRequeued(thread.id, outcome.waiter.pluginId);
-      }
-      const waiting = waitOn(
-        {
-          kind: "plugin",
-          pluginId: outcome.waiter.pluginId,
-          reason: dispatchWaitReasonForPass(outcome),
-        },
-        outcome.waiter.recheckAt,
-      );
-      recheckReleasedDispatchAdmission(deps, evaluatedVersion);
-      return waiting;
+      return waitOnPlugin(outcome, evaluatedVersion);
     }
   } else {
     await continueThroughCoreWaits();
@@ -788,7 +810,14 @@ async function runDispatchAttemptWithAdmission(
   // --- 2. dispatch --------------------------------------------------------
 
   if (payload.compactFirst === true) {
-    await compactThreadContext(deps, thread);
+    try {
+      await compactThreadContext(deps, thread);
+    } catch (error) {
+      if (claimed !== null && error instanceof DispatchOperationWaitError) {
+        return waitOnPlugin(error.outcome, error.evaluatedVersion);
+      }
+      throw error;
+    }
     payload = messagePayload;
     const outcome = waitOn({ kind: "thread-busy" });
     requestQueuedMessageDispatch(deps, {

@@ -1144,7 +1144,7 @@ reject it.
 Accepted limitations:
 
 - An unconfirmed Stop releases capacity while provider work may still be running.
-- `compactFirst` sends return 409 under a strict wait.
+- Inline `compactFirst` sends return 409 under a strict wait.
 - A Codex goal whose provider crashes between turns keeps its slot until the
   user stops it or removes the task.
 - A restart rejected before the provider starts can restore stale goal occupancy.
