@@ -1,8 +1,6 @@
-import {
-  invokePluginInline,
-  setPluginHookProvider,
-} from "../../src/services/plugins/plugin-hook-registry.js";
+import { setPluginHookProvider } from "../../src/services/plugins/plugin-hook-registry.js";
 import { listRunningThreadsWithIntendedHosts } from "../../src/services/threads/dispatch-attempt.js";
+import { installAdmissionHooks } from "../helpers/dispatch-admission.js";
 import {
   claimQueuedThreadMessageGroup,
   createQueuedThreadMessage,
@@ -24,7 +22,9 @@ import {
   type ThreadStatus,
 } from "@bb/domain";
 import { threadResponseSchema } from "@bb/server-contract";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { setPluginThreadEventEmitter } from "../../src/services/plugins/plugin-thread-events.js";
+import { recordQueuedMessageEvents } from "../helpers/plugin-thread-events.js";
 import { editThreadMessage } from "../../src/services/threads/thread-edit-message.js";
 import { requestThreadStopForCurrentState } from "../../src/services/threads/thread-lifecycle.js";
 import {
@@ -294,6 +294,10 @@ function seedEditableThread(
   }
   return { environment, thread };
 }
+
+afterEach(() => {
+  setPluginThreadEventEmitter(undefined);
+});
 
 describe("editThreadMessage", () => {
   it("preserves an agent caller and applies agent permission policy", async () => {
@@ -656,19 +660,15 @@ describe("editThreadMessage", () => {
             ? ({ action: "proceed" } as const)
             : ({ action: "wait", reason: "Ordinary policy" } as const),
         );
-        setPluginHookProvider({
-          decisionTimeoutMs: 10_000,
-          invokeHook: (_id, _label, run) => invokePluginInline(run),
-          listHooks: () => [
-            {
-              pluginId: "edit-policy",
-              ...(enforcement === "strict"
-                ? { experimental_enforcement: "strict" as const }
-                : {}),
-              handler: hook,
-            },
-          ],
-        });
+        installAdmissionHooks([
+          {
+            pluginId: "edit-policy",
+            ...(enforcement === "strict"
+              ? { experimental_enforcement: "strict" as const }
+              : {}),
+            handler: hook,
+          },
+        ]);
         try {
           const payload = {
             operationId: "edit-op-success",
@@ -1525,7 +1525,7 @@ describe("editThreadMessage", () => {
     });
   });
 
-  it("retains queued messages when editing a sent message", async () => {
+  it("retains queued messages and reports the retry it discards as cancelled", async () => {
     await withTestHarness(async (harness) => {
       const { environment, thread } = seedEditableThread(harness);
       const queuedMessage = seedQueuedMessage(harness.deps, {
@@ -1534,7 +1534,7 @@ describe("editThreadMessage", () => {
       });
       const retry = createQueuedThreadMessage(harness.db, harness.deps.hub, {
         threadId: thread.id,
-        content: [],
+        content: [{ type: "text", text: "Original message", mentions: [] }],
         model: "gpt-5",
         reasoningLevel: "medium",
         permissionMode: "full",
@@ -1549,6 +1549,7 @@ describe("editThreadMessage", () => {
         },
         systemNotice: null,
       });
+      const events = recordQueuedMessageEvents();
       const editPromise = editThreadMessage(harness.deps, {
         environment,
         thread,
@@ -1572,6 +1573,7 @@ describe("editThreadMessage", () => {
       expect(
         listQueuedThreadMessages(harness.db, thread.id),
       ).not.toContainEqual(expect.objectContaining({ id: retry.id }));
+      expect(events).toEqual([{ event: "cancelled", id: retry.id }]);
     });
   });
 
@@ -2066,9 +2068,9 @@ describe("editThreadMessage", () => {
   it.each([
     {
       name: "a provider that declares no session rewind",
-      providerId: "acp-cursor",
+      providerId: "acp-grok",
       archived: false,
-      refusal: "Editing messages is not supported for acp-cursor",
+      refusal: "Editing messages is not supported for acp-grok",
     },
     {
       name: "an archived thread",
@@ -2120,22 +2122,18 @@ it("rejects a strict capacity wait before stopping or rewinding an edited messag
     });
     const before = listEvents(harness.db, { threadId: thread.id });
     const attempts: string[] = [];
-    setPluginHookProvider({
-      decisionTimeoutMs: 10_000,
-      invokeHook: (_id, _label, run) => invokePluginInline(run),
-      listHooks: () => [
-        {
-          pluginId: "capacity",
-          experimental_enforcement: "strict",
-          handler: (context) => {
-            attempts.push(context.attempt);
-            return context.attempt === "start-turn"
-              ? { action: "wait", reason: "Capacity" }
-              : { action: "proceed" };
-          },
+    installAdmissionHooks([
+      {
+        pluginId: "capacity",
+        experimental_enforcement: "strict",
+        handler: (context) => {
+          attempts.push(context.attempt);
+          return context.attempt === "start-turn"
+            ? { action: "wait", reason: "Capacity" }
+            : { action: "proceed" };
         },
-      ],
-    });
+      },
+    ]);
     try {
       await expect(
         editThreadMessage(harness.deps, {

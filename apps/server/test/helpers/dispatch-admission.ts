@@ -69,11 +69,13 @@ export function installAdmissionHooks(
 ): void {
   const registry: { [K in PluginHookName]: PluginHookRegistration<K>[] } = {
     "message.dispatch": hooks,
+    "thread.delete_finalize": [],
   };
   setPluginHookProvider({
     listHooks: (hook) => registry[hook],
     invokeHook: (_id, _label, run) => invokePluginInline(run),
     decisionTimeoutMs: 10_000,
+    isLoadingPlugins: () => false,
   });
 }
 
