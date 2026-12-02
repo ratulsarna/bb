@@ -1161,6 +1161,8 @@ Accepted limitations:
   the newer run's slot once its turn ends.
 - An archived idle goal whose archive is skipped or fails keeps its slot until
   the user stops it.
+- Importing a thread file can restore occupancy from recorded thread status,
+  an active goal, or unfinished background work before a runtime starts.
 
 `sdk.threads.listRunning({ experimental_includeDispatchOccupancy: true })`
 returns `{ id, hostId }` rows for admitted command preparations, starting/active
