@@ -1,3 +1,5 @@
+import { extractThinkingStatusLine } from "@bb/thread-view";
+import { ActivityMotion } from "@bb/shared-ui/activity-motion";
 import { cn } from "@bb/shared-ui/lib/utils";
 import { ExpandableTimelineRow } from "./ExpandableTimelineRow.js";
 import { TimelineReasoningDetail } from "./TimelineReasoningDetail.js";
@@ -12,13 +14,30 @@ interface TimelineWorkingIndicatorProps {
   reasoningId?: string;
 }
 
+export function workingIndicatorLabel({
+  label,
+  isThinking = false,
+  details,
+}: Pick<
+  TimelineWorkingIndicatorProps,
+  "label" | "isThinking" | "details"
+>): string {
+  if (label !== undefined) {
+    return label;
+  }
+  if (isThinking) {
+    return extractThinkingStatusLine(details) ?? "Thinking…";
+  }
+  return "Working...";
+}
+
 export function TimelineWorkingIndicator({
   label,
   isThinking = false,
   details,
   reasoningId,
 }: TimelineWorkingIndicatorProps) {
-  const resolvedLabel = label ?? (isThinking ? "Thinking…" : "Working...");
+  const resolvedLabel = workingIndicatorLabel({ label, isThinking, details });
   const hasDetails = (details?.trim().length ?? 0) > 0;
 
   if (isThinking || hasDetails) {
@@ -37,7 +56,12 @@ export function TimelineWorkingIndicator({
             action: null,
             plain: resolvedLabel,
           }}
-          renderBody={() => <TimelineReasoningDetail text={details ?? ""} />}
+          renderBody={() => (
+            <TimelineReasoningDetail
+              text={details ?? ""}
+              streaming={isThinking}
+            />
+          )}
         />
       </div>
     );
@@ -45,7 +69,7 @@ export function TimelineWorkingIndicator({
 
   return (
     <TimelineStatusIndicator
-      label={<span className="animate-shine">{resolvedLabel}</span>}
+      label={<ActivityMotion motion="shine">{resolvedLabel}</ActivityMotion>}
       className={cn("mt-4 flex", INDICATOR_HEADER_CLASS_NAME)}
     />
   );

@@ -46,6 +46,7 @@ import {
   acknowledgeInterruptedEnvironmentHookOperation,
   releaseFinishedEnvironmentPreparationOwners,
   environmentHasLiveThreads,
+  environmentHoldIsLive,
   getEnvironment,
   getEnvironmentHookOperation,
   forgetFinishedEnvironmentHookOperations,
@@ -607,7 +608,7 @@ async function runCreate(
         if (refusal !== null) throw new Error(refusal);
         if (!claimEnvironmentPath(deps.db, provisioning, producedPath, true))
           throw new Error(
-            "Workspace path is already claimed by another provisioning.",
+            "Folder path is already claimed by another provisioning.",
           );
         const declared = target.row;
         if (
@@ -847,7 +848,7 @@ async function runCreate(
             existing.environmentProviderPluginId !== record.pluginId)
         )
           throw new Error(
-            `Workspace ${producedPath} is owned by the "${existing.environmentProviderId}" environment provider (plugin "${existing.environmentProviderPluginId ?? "unknown"}").`,
+            `Folder ${producedPath} is owned by the "${existing.environmentProviderId}" environment provider (plugin "${existing.environmentProviderPluginId ?? "unknown"}").`,
           );
         if (existing !== null && existing.id !== provisioning.id)
           target.row = existing;
@@ -1137,6 +1138,42 @@ export function requestEnvironmentRemoval(
   return true;
 }
 
+function recordEnvironmentRemoved(
+  deps: Deps,
+  environmentId: string,
+  row: EnvironmentRow,
+): void {
+  deps.db.transaction(() => {
+    writeEnvironment(deps, environmentId, {
+      teardownStatus: "removed",
+      teardownMessage: null,
+      claimPath: null,
+      resource: null,
+      retireAt: null,
+    });
+    applyLoggedEnvironmentLifecycleEvent(deps, {
+      environmentId,
+      event: { type: "destroy.recorded" },
+    });
+  });
+  emitPluginEnvironmentRemoved({
+    environmentId,
+    removedAt: Date.now(),
+    hostId: row.hostId,
+    path: row.path,
+    providerOwnedPath: row.providerOwnsPath,
+  });
+}
+
+function forgetEnvironmentOnRemovedMachine(
+  deps: Deps,
+  row: EnvironmentRow,
+): boolean {
+  if (!getHost(deps.db, row.hostId)?.destroyedAt) return false;
+  recordEnvironmentRemoved(deps, row.id, row);
+  return true;
+}
+
 async function runRemove(
   deps: Deps,
   environmentId: string,
@@ -1222,26 +1259,7 @@ async function runRemove(
         writeEnvironmentTeardownFailure(deps, environmentId, result.message);
         return;
       }
-      deps.db.transaction(() => {
-        writeEnvironment(deps, environmentId, {
-          teardownStatus: "removed",
-          teardownMessage: null,
-          claimPath: null,
-          resource: null,
-          retireAt: null,
-        });
-        applyLoggedEnvironmentLifecycleEvent(deps, {
-          environmentId,
-          event: { type: "destroy.recorded" },
-        });
-      });
-      emitPluginEnvironmentRemoved({
-        environmentId,
-        removedAt: Date.now(),
-        hostId: row.hostId,
-        path: row.path,
-        providerOwnedPath: row.providerOwnsPath,
-      });
+      recordEnvironmentRemoved(deps, environmentId, row);
     } catch (error) {
       writeEnvironmentTeardownFailure(deps, environmentId, errorMessage(error));
     }
@@ -1265,7 +1283,7 @@ function writeEnvironmentTeardownFailure(
       retireAt === null
         ? needsRecoveryMessage(
             message,
-            `Inspect the workspace, then run bb environment cleanup ${environmentId} --recover.`,
+            `Inspect its folder, then run bb environment cleanup ${environmentId} --recover.`,
           )
         : message,
     retireAt,
@@ -1323,6 +1341,11 @@ async function sweepProviderEnvironmentInSlot(
     row.teardownStatus === "removed"
   )
     return;
+  if (
+    row.teardownStatus !== null &&
+    forgetEnvironmentOnRemovedMachine(deps, row)
+  )
+    return;
   const environmentProviderId = row.environmentProviderId;
   const machineRemoving = getHost(deps.db, row.hostId)?.phase === "removing";
   const shared =
@@ -1344,7 +1367,11 @@ async function sweepProviderEnvironmentInSlot(
   }
   const cancelled = row.ownerThreadId !== null && row.teardownStatus !== null;
   if (!cancelled && row.ownerThreadId !== null) return;
-  if (!machineRemoving && row.heldBy !== null && row.teardownStatus === null) {
+  if (
+    !machineRemoving &&
+    environmentHoldIsLive(deps.db, row) &&
+    row.teardownStatus === null
+  ) {
     if (row.retireAt !== null)
       writeEnvironment(deps, environmentId, { retireAt: null });
     return;
@@ -1399,6 +1426,7 @@ async function sweepProviderEnvironmentInSlot(
   if (!requestEnvironmentRemoval(deps, environmentId)) return;
   row = getEnvironment(deps.db, environmentId);
   if (row === null || row.teardownStatus === "removed") return;
+  if (forgetEnvironmentOnRemovedMachine(deps, row)) return;
   if (
     row.teardownStatus === "failed" &&
     row.retireAt !== null &&
@@ -1494,7 +1522,7 @@ function environmentNeedsRecoveryError(environmentId: string): ApiError {
   return new ApiError(
     409,
     "environment_needs_recovery",
-    `Needs recovery. Inspect the workspace, then run bb environment cleanup ${environmentId} --recover.`,
+    `Needs recovery. Inspect its folder, then run bb environment cleanup ${environmentId} --recover.`,
   );
 }
 
@@ -1574,7 +1602,7 @@ export async function recoverEnvironmentCleanup(
             throw new ApiError(
               409,
               "invalid_request",
-              `Recovery refused: ${!inspection.supported ? "process inspection is unavailable on this host (supported on Linux and macOS)" : inspection.active ? `setup or a hook is still running${where}` : inspection.pids.length > 0 ? `workspace processes remain${where} (${inspection.pids.join(", ")})` : `cannot inspect same-user processes${where} (${inspection.unreadablePids.join(", ")})`}`,
+              `Recovery refused: ${!inspection.supported ? "process inspection is unavailable on this host (supported on Linux and macOS)" : inspection.active ? `setup or a hook is still running${where}` : inspection.pids.length > 0 ? `processes remain in the folder${where} (${inspection.pids.join(", ")})` : `cannot inspect same-user processes${where} (${inspection.unreadablePids.join(", ")})`}`,
             );
         }
         const current = getEnvironment(deps.db, environmentId);
@@ -1706,7 +1734,7 @@ export function refreshProviderRetirement(
   const grace = provider.provider.policy.retireGraceMs;
   const retireAt =
     grace === null ||
-    row.heldBy !== null ||
+    environmentHoldIsLive(deps.db, row) ||
     environmentHasLiveThreads(deps.db, environmentId)
       ? null
       : (row.retireAt ?? Date.now() + grace);
@@ -2088,7 +2116,7 @@ function settleEnvironmentProvisionOutcome(
     failureEntry: {
       type: "step",
       key: "workspace-failed",
-      text: "Workspace setup failed",
+      text: "Environment setup failed",
       status: "failed",
       startedAt: args.execution.createdAt,
       metadata: { durationMs: Date.now() - args.execution.createdAt },
@@ -2234,7 +2262,7 @@ function interruptUnrecoverableEnvironmentProvisioning(
           failureEntry: {
             type: "step",
             key: "workspace-failed",
-            text: "Workspace setup interrupted",
+            text: "Environment setup interrupted",
             status: "failed",
             startedAt: now,
             metadata: { durationMs: 0 },
@@ -2455,7 +2483,7 @@ async function runEnvironmentSetup(
   },
 ): Promise<"ready" | "stopped" | { failed: Error }> {
   const environment = args.environment;
-  const unknownOutcomeReason = `An earlier setup has an unknown outcome. Archive its threads, inspect the workspace, then run bb environment cleanup ${environment.id} --recover.`;
+  const unknownOutcomeReason = `An earlier setup has an unknown outcome. Archive its threads, inspect its folder, then run bb environment cleanup ${environment.id} --recover.`;
   const hooks = [
     ...environment.setupFolderPaths.flatMap((path, index) => {
       const id = folderHookOperationId(environment, "setup", index);
@@ -2848,11 +2876,12 @@ export async function advanceEnvironmentProvisioning(
                   record,
                 )
               : row.ownerThreadId === null
-                ? resolveHeldEnvironmentOperationContext(
+                ? await resolveHeldEnvironmentOperationContext(
                     deps,
                     row,
                     record,
                     startingThreadOf(deps, row.id),
+                    signal,
                   )
                 : null);
         } catch (error) {
@@ -2906,7 +2935,7 @@ export async function advanceEnvironmentProvisioning(
     if (!outcome.applied) return;
     writeEnvironment(deps, environment.id, {
       attempt: environment.attempt + 1,
-      statusMessage: "Retrying workspace setup",
+      statusMessage: "Retrying environment setup",
     });
     environment = getEnvironment(deps.db, environment.id)!;
   }

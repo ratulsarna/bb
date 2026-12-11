@@ -227,9 +227,11 @@ function createTurnSubmitCommand(
       projectId: "proj_1",
       providerId: "codex",
       providerThreadId: "provider-thread-1",
+      providerThreadPrompted: true,
       instructions: "Be concise.",
       additionalWorkspaceFolders: [],
       dynamicTools: [],
+      mcpServers: [],
       contributedEnv: [],
       injectedSkillSources: [],
       instructionMode: "append",
@@ -331,6 +333,7 @@ function createInstallationGatedThreadStart(
     instructions: "Be concise.",
     additionalWorkspaceFolders: [],
     dynamicTools: [],
+    mcpServers: [],
     contributedEnv: [],
     injectedSkillSources: [],
     instructionMode: "append",
@@ -471,7 +474,11 @@ describe("dispatchCommand", () => {
     );
 
     const result = await dispatchCommand(
-      createTurnSubmitCommand({ mode: "auto", expectedTurnId: null }),
+      createTurnSubmitCommand({
+        mode: "auto",
+        expectedTurnId: null,
+        interrupt: true,
+      }),
       {
         dataDir: "/tmp/bb-data",
         logger: silentLogger,
@@ -515,6 +522,7 @@ describe("dispatchCommand", () => {
       createTurnSubmitCommand({
         mode: "auto",
         expectedTurnId: "turn-old",
+        interrupt: true,
       }),
       {
         dataDir: "/tmp/bb-data",
@@ -549,7 +557,11 @@ describe("dispatchCommand", () => {
     runtime.setIdle("thread-1");
 
     const result = await dispatchCommand(
-      createTurnSubmitCommand({ mode: "auto", expectedTurnId: null }),
+      createTurnSubmitCommand({
+        mode: "auto",
+        expectedTurnId: null,
+        interrupt: true,
+      }),
       {
         dataDir: "/tmp/bb-data",
         logger: silentLogger,
@@ -584,7 +596,11 @@ describe("dispatchCommand", () => {
 
     await expect(
       dispatchCommand(
-        createTurnSubmitCommand({ mode: "auto", expectedTurnId: null }),
+        createTurnSubmitCommand({
+          mode: "auto",
+          expectedTurnId: null,
+          interrupt: true,
+        }),
         {
           dataDir: "/tmp/bb-data",
           logger: silentLogger,
@@ -808,9 +824,11 @@ describe("dispatchCommand", () => {
         projectId: "proj-1",
         providerId: "codex",
         providerThreadId: "provider-thread-1",
+        providerThreadPrompted: true,
         instructions: "Be concise.",
         additionalWorkspaceFolders: [],
         dynamicTools: [],
+        mcpServers: [],
         contributedEnv: [],
         injectedSkillSources: [],
         instructionMode: "append",
@@ -886,9 +904,11 @@ describe("dispatchCommand", () => {
         projectId: "proj_1",
         providerId: "codex",
         providerThreadId: "provider-thread-1",
+        providerThreadPrompted: true,
         instructions: "Be concise.",
         additionalWorkspaceFolders: [],
         dynamicTools: [],
+        mcpServers: [],
         contributedEnv: [],
         injectedSkillSources: [],
         instructionMode: "append",
@@ -1285,9 +1305,11 @@ describe("dispatchCommand", () => {
         projectId: "proj_1",
         providerId: "codex",
         providerThreadId: "provider-thread-1",
+        providerThreadPrompted: true,
         instructions: "Be concise.",
         additionalWorkspaceFolders: [],
         dynamicTools: [],
+        mcpServers: [],
         contributedEnv: [],
         injectedSkillSources: [],
         instructionMode: "append",
@@ -1382,6 +1404,7 @@ describe("dispatchCommand", () => {
       instructions: "Be concise.",
       additionalWorkspaceFolders: [],
       dynamicTools: [],
+      mcpServers: [],
       contributedEnv: [],
       injectedSkillSources: [],
       instructionMode: "append",
@@ -1462,6 +1485,7 @@ describe("dispatchCommand", () => {
       instructions: "Be concise.",
       additionalWorkspaceFolders: [],
       dynamicTools: [],
+      mcpServers: [],
       contributedEnv: [],
       injectedSkillSources: [],
       instructionMode: "append",
@@ -1530,6 +1554,7 @@ describe("dispatchCommand", () => {
       instructions: "Be concise.",
       additionalWorkspaceFolders: [],
       dynamicTools: [],
+      mcpServers: [],
       contributedEnv: [],
       injectedSkillSources: [],
       instructionMode: "append",
@@ -1736,6 +1761,7 @@ describe("dispatchCommand", () => {
       instructions: start.instructions,
       additionalWorkspaceFolders: [],
       dynamicTools: start.dynamicTools,
+      mcpServers: start.mcpServers,
       contributedEnv: [],
       injectedSkillSources: start.injectedSkillSources,
       instructionMode: start.instructionMode,
@@ -2320,6 +2346,7 @@ describe("dispatchCommand", () => {
       instructions: "Be concise.",
       additionalWorkspaceFolders: [],
       dynamicTools: [],
+      mcpServers: [],
       contributedEnv: [],
       injectedSkillSources: [fixture.source],
       instructionMode: "append",
@@ -2400,9 +2427,11 @@ describe("dispatchCommand", () => {
         projectId: "proj_1",
         providerId: "codex",
         providerThreadId: "provider-thread-1",
+        providerThreadPrompted: true,
         instructions: "Be concise.",
         additionalWorkspaceFolders: [],
         dynamicTools: [],
+        mcpServers: [],
         contributedEnv: [],
         injectedSkillSources: [fixture.source],
         instructionMode: "append",
@@ -2472,6 +2501,7 @@ describe("dispatchCommand", () => {
               value: "/opt/pi/bin/pi",
               source: { plugin: "managed-pi" },
               reason: "plugin ships Pi",
+              recordValue: false,
             },
           ],
         },
@@ -2501,6 +2531,7 @@ describe("dispatchCommand", () => {
           value: "/opt/pi/bin/pi",
           source: { plugin: "managed-pi" },
           reason: "plugin ships Pi",
+          recordValue: false,
         },
       ],
     });

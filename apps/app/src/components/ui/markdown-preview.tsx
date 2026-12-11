@@ -1,3 +1,4 @@
+import { isWindowsHostPath } from "@bb/domain";
 import { parseApplicationUrl } from "@bb/domain/application-url";
 import { openApplicationUrl } from "@/lib/application-url";
 import { useRecheckedLocalImageSrc } from "./markdown-local-image-recheck";
@@ -13,10 +14,8 @@ import {
   createContext,
   isValidElement,
   memo,
-  useLayoutEffect,
   useContext,
   useMemo,
-  useRef,
   useState,
   type ComponentPropsWithoutRef,
   type CSSProperties,
@@ -43,7 +42,7 @@ import type {
   Options as ReactMarkdownOptions,
   UrlTransform,
 } from "react-markdown";
-import { LazyMarkdownHtml } from "./lazy-markdown-html";
+import { LazyMarkdownHtml, useMarkdownHtmlSupport } from "./lazy-markdown-html";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -52,7 +51,7 @@ import { getWrappedImageIndex } from "@bb/shared-ui/lib/image-preview";
 import { InlineImageGalleryContext } from "./inline-image-gallery-context.js";
 import { remarkInlineDollarMath } from "./markdown-inline-dollar-math.js";
 import { normalizeMathFences } from "./markdown-math-fences.js";
-import { MARKDOWN_TABLE_START_OFFSET_VARIABLE } from "./markdown-table-breakout.js";
+import { WideBlock, WideBlockContext } from "./wide-block.js";
 import {
   markdownMayContainMath,
   useRehypeKatex,
@@ -98,6 +97,7 @@ import {
 } from "./markdown-link-routing.js";
 import {
   EMPTY_THREAD_MENTIONS,
+  ProjectMentionElement,
   ThreadMentionElement,
   ThreadMentionsContext,
   remarkThreadMentions,
@@ -130,7 +130,6 @@ import {
 import {
   createMarkdownPieceCache,
   resolveMarkdownPieces,
-  resolveMarkdownPiecesUnlessHtml,
   type MarkdownPieceRenderConfig,
 } from "./markdown-incremental-pieces.js";
 import { normalizePromptBlockquoteBoundaries } from "./markdown-prompt-blockquote-boundaries.js";
@@ -143,8 +142,8 @@ import {
 } from "@/lib/localhost-link-rewrite-preference";
 import { useAppNavigationHost } from "@/lib/app-navigation-host";
 import { useHostPathExists } from "@/hooks/queries/host-path-queries";
-import { observeSharedResize } from "@bb/shared-ui/lib/shared-resize-observer";
 import { cn } from "@bb/shared-ui/lib/utils";
+import { COARSE_POINTER_INLINE_ICON_ACTION_CLASS } from "@bb/shared-ui/coarse-pointer-sizing";
 import remarkDirective from "remark-directive";
 import { PromptMentionPill } from "@/components/thread/timeline/ConversationMessageMentions.js";
 import {
@@ -156,10 +155,9 @@ interface MarkdownPreviewProps {
   allowHtml?: boolean;
   className?: string;
   content: string;
-  sourcePrefix?: string;
   imagePolicy?: MarkdownImagePolicy;
   incrementalBlocks?: boolean;
-  tableLayout?: "breakout" | "contained";
+  wideBlockLayout?: "breakout" | "contained";
   linkRouting?: MarkdownLinkRouting;
   threadMentions?: MarkdownThreadMentions;
   promptMentions?: MarkdownPromptMentions;
@@ -186,7 +184,6 @@ interface MarkdownAnchorProps
 }
 
 interface BuildMarkdownComponentsArgs {
-  tableLayout: "breakout" | "contained";
   hasThreadMentions: boolean;
   hasPromptMentions: boolean;
   hasMessageDirectives: boolean;
@@ -194,7 +191,6 @@ interface BuildMarkdownComponentsArgs {
 
 interface MarkdownRenderOptions {
   imagePolicy: MarkdownImagePolicy;
-  imageSourceOffset: number;
   linkRouting: MarkdownLinkRouting | undefined;
   localImageSources: ReadonlySet<string>;
   preferredTheme: Theme;
@@ -274,11 +270,6 @@ type ExpandedMarkdownImageSetter = Dispatch<
   SetStateAction<ExpandedMarkdownImage | null>
 >;
 
-interface SetMarkdownContentWidthVariableArgs {
-  element: HTMLElement;
-  width: number;
-}
-
 type MarkdownPreviewPropsEqual = (
   previous: MarkdownPreviewProps,
   next: MarkdownPreviewProps,
@@ -299,7 +290,6 @@ interface MarkdownInlineCodeFileLinkProps {
 }
 
 interface MarkdownCodeRendererProps extends MarkdownCodeProps {
-  codeFenceSourceOffset: number;
   imagePolicy: MarkdownImagePolicy;
   linkRouting?: MarkdownLinkRouting;
   preferredTheme: Theme;
@@ -329,10 +319,6 @@ type MarkdownUnorderedListProps = ComponentPropsWithoutRef<"ul"> & ExtraProps;
 type MarkdownRehypePlugins = NonNullable<ReactMarkdownOptions["rehypePlugins"]>;
 type MarkdownRemarkPlugins = NonNullable<ReactMarkdownOptions["remarkPlugins"]>;
 
-const MARKDOWN_TABLE_BREAKOUT_LIMIT_VARIABLE = "--md-table-breakout-max";
-const MARKDOWN_TABLE_BREAKOUT_WIDTH = `max(100%, min(1100px, 100cqw - 2rem, var(${MARKDOWN_TABLE_BREAKOUT_LIMIT_VARIABLE}, 100cqw)))`;
-const MARKDOWN_TABLE_BREAKOUT_START_MARGIN = `var(${MARKDOWN_TABLE_START_OFFSET_VARIABLE}, calc((100% - ${MARKDOWN_TABLE_BREAKOUT_WIDTH}) / 2))`;
-const MARKDOWN_CONTENT_WIDTH_VARIABLE = "--md-content-w";
 const MARKDOWN_SOURCE_COLOR_SCHEME_MEDIA_PATTERN =
   /^\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)$/iu;
 
@@ -374,7 +360,7 @@ function resolveMarkdownRemarkPlugins({
     return cached;
   }
   const plugins: MarkdownRemarkPlugins = [
-    remarkGfm,
+    [remarkGfm, { singleTilde: false }],
     [remarkMath, { singleDollarTextMath: false }],
     remarkInlineDollarMath,
   ];
@@ -448,6 +434,7 @@ function areMarkdownLocalImageRoutingsEqual({
   if (previous === next) return true;
   if (previous === undefined || next === undefined) return false;
   return (
+    previous.imagesOnly === next.imagesOnly &&
     previous.resolveSrc === next.resolveSrc &&
     areMarkdownAbsoluteLocalFileLinkRoutingsEqual({
       next: next.absolutePaths,
@@ -526,11 +513,11 @@ const areMarkdownPreviewPropsEqual: MarkdownPreviewPropsEqual = (
   (previous.allowHtml ?? false) === (next.allowHtml ?? false) &&
   previous.className === next.className &&
   previous.content === next.content &&
-  (previous.sourcePrefix ?? "") === (next.sourcePrefix ?? "") &&
   (previous.imagePolicy ?? "render") === (next.imagePolicy ?? "render") &&
   (previous.incrementalBlocks ?? false) === (next.incrementalBlocks ?? false) &&
   previous.urlTransform === next.urlTransform &&
-  (previous.tableLayout ?? "breakout") === (next.tableLayout ?? "breakout") &&
+  (previous.wideBlockLayout ?? "breakout") ===
+    (next.wideBlockLayout ?? "breakout") &&
   areMarkdownThreadMentionsEqual({
     next: next.threadMentions,
     previous: previous.threadMentions,
@@ -568,14 +555,22 @@ function buildLocalAwareUrlTransform({
 
     if (
       (key === "src" || (key === "poster" && node.tagName === "video")) &&
-      localImageRouting !== undefined
+      localImageRouting !== undefined &&
+      (!localImageRouting.imagesOnly || node.tagName === "img")
     ) {
       const localImage = resolveMarkdownLocalFileTarget(
         value,
         localImageRouting.absolutePaths,
         localImageRouting.relativePaths,
       );
-      if (localImage !== null) {
+      if (
+        localImage !== null &&
+        !(
+          localImageRouting.absolutePaths.kind === "contained" &&
+          localImage.link.path.includes("\\") &&
+          !isWindowsHostPath(localImage.link.path)
+        )
+      ) {
         const src = localImageRouting.resolveSrc(
           localImage.link,
           localImage.sourceKind,
@@ -843,7 +838,7 @@ function MarkdownCodeBlock({
         <span className="font-mono text-xs uppercase text-muted-foreground">
           {language ?? ""}
         </span>
-        <div className="flex items-center gap-0.5">
+        <div className="flex items-center gap-0.5 max-md:pointer-coarse:gap-5">
           <TooltipProvider delayDuration={300}>
             <Tooltip>
               <TooltipTrigger asChild>
@@ -854,7 +849,10 @@ function MarkdownCodeBlock({
                   onClick={() => {
                     setSoftWrap((value) => !value);
                   }}
-                  className="inline-flex size-5 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:text-foreground aria-pressed:text-foreground"
+                  className={cn(
+                    "inline-flex size-5 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:text-foreground aria-pressed:text-foreground",
+                    COARSE_POINTER_INLINE_ICON_ACTION_CLASS,
+                  )}
                 >
                   <Icon name="TextWrap" className="size-3" />
                 </button>
@@ -862,7 +860,11 @@ function MarkdownCodeBlock({
               <TooltipContent side="bottom">{LINE_WRAP_LABEL}</TooltipContent>
             </Tooltip>
           </TooltipProvider>
-          <CopyButton text={codeText} label="Copy code" />
+          <CopyButton
+            text={codeText}
+            label="Copy code"
+            className={COARSE_POINTER_INLINE_ICON_ACTION_CLASS}
+          />
         </div>
       </div>
       <pre
@@ -895,7 +897,6 @@ function MarkdownCodeBlock({
 function MarkdownCode({
   className: codeClassName,
   children,
-  codeFenceSourceOffset,
   imagePolicy,
   linkRouting,
   node: _node,
@@ -926,7 +927,7 @@ function MarkdownCode({
         closed={codeFenceClosed === "true"}
         code={codeText}
         language={language}
-        offset={codeFenceSourceOffset + Number(codeFenceOffset)}
+        offset={Number(codeFenceOffset)}
         original={original}
       />
     );
@@ -994,10 +995,7 @@ function MarkdownPre({ children }: MarkdownPreProps) {
 
 function MarkdownH1({ children, id }: MarkdownHeadingProps) {
   return (
-    <h1
-      id={id}
-      className="mb-2 mt-4 text-lg font-semibold text-foreground first:mt-0"
-    >
+    <h1 id={id} className="mb-2 mt-4 text-lg font-semibold first:mt-0">
       {children}
     </h1>
   );
@@ -1005,10 +1003,7 @@ function MarkdownH1({ children, id }: MarkdownHeadingProps) {
 
 function MarkdownH2({ children, id }: MarkdownHeadingProps) {
   return (
-    <h2
-      id={id}
-      className="mb-2 mt-4 text-base font-semibold text-foreground first:mt-0"
-    >
+    <h2 id={id} className="mb-2 mt-4 text-base font-semibold first:mt-0">
       {children}
     </h2>
   );
@@ -1016,10 +1011,7 @@ function MarkdownH2({ children, id }: MarkdownHeadingProps) {
 
 function MarkdownH3({ children, id }: MarkdownHeadingProps) {
   return (
-    <h3
-      id={id}
-      className="mb-2 mt-3 text-sm font-semibold text-foreground first:mt-0"
-    >
+    <h3 id={id} className="mb-2 mt-3 text-sm font-semibold first:mt-0">
       {children}
     </h3>
   );
@@ -1027,10 +1019,7 @@ function MarkdownH3({ children, id }: MarkdownHeadingProps) {
 
 function MarkdownH4({ children, id }: MarkdownHeadingProps) {
   return (
-    <h4
-      id={id}
-      className="mb-1 mt-3 text-sm font-medium text-foreground first:mt-0"
-    >
+    <h4 id={id} className="mb-1 mt-3 text-sm font-medium first:mt-0">
       {children}
     </h4>
   );
@@ -1065,14 +1054,14 @@ function MarkdownParagraph({
   ...paragraphProps
 }: MarkdownParagraphProps) {
   return (
-    <p {...paragraphProps} className="mb-2 text-foreground last:mb-0">
+    <p {...paragraphProps} className="mb-2 last:mb-0">
       {children}
     </p>
   );
 }
 
 function MarkdownUnorderedList({ children }: MarkdownUnorderedListProps) {
-  return <ul className="mb-2 list-disc pl-5 text-foreground">{children}</ul>;
+  return <ul className="mb-2 list-disc pl-5">{children}</ul>;
 }
 
 function MarkdownOrderedList({
@@ -1096,18 +1085,14 @@ function MarkdownOrderedList({
       "calc(var(--spacing) * 5 + (var(--markdown-list-marker-digits) - 1) * 1ch)",
   };
   return (
-    <ol
-      {...orderedListProps}
-      className="mb-2 list-decimal pl-5 text-foreground"
-      style={style}
-    >
+    <ol {...orderedListProps} className="mb-2 list-decimal pl-5" style={style}>
       {children}
     </ol>
   );
 }
 
 function MarkdownListItem({ children }: MarkdownListItemProps) {
-  return <li className="mb-1 text-foreground">{children}</li>;
+  return <li className="mb-1">{children}</li>;
 }
 
 function MarkdownBlockquote({ children }: MarkdownBlockquoteProps) {
@@ -1118,38 +1103,11 @@ function MarkdownBlockquote({ children }: MarkdownBlockquoteProps) {
   );
 }
 
-function ContainedMarkdownTable({ children }: MarkdownTableProps) {
-  return (
-    <div className="my-2 max-w-full overflow-x-auto">
-      <table className="border border-border">{children}</table>
-    </div>
-  );
-}
-
 function MarkdownTable({ children }: MarkdownTableProps) {
-  const breakoutRef = useMarkdownTableContentWidthVariable();
-
   return (
-    <div
-      ref={breakoutRef}
-      className="my-2"
-      style={{
-        width: MARKDOWN_TABLE_BREAKOUT_WIDTH,
-        marginInlineStart: MARKDOWN_TABLE_BREAKOUT_START_MARGIN,
-        marginInlineEnd: `calc(100% - ${MARKDOWN_TABLE_BREAKOUT_WIDTH} - ${MARKDOWN_TABLE_BREAKOUT_START_MARGIN})`,
-      }}
-    >
-      <div
-        className="w-max max-w-full overflow-x-auto"
-        style={{
-          minWidth: `min(var(${MARKDOWN_CONTENT_WIDTH_VARIABLE}, 100%), 100%)`,
-          marginInlineStart: `var(${MARKDOWN_TABLE_START_OFFSET_VARIABLE}, auto)`,
-          marginInlineEnd: "auto",
-        }}
-      >
-        <table className="border border-border">{children}</table>
-      </div>
-    </div>
+    <WideBlock fit="content" className="my-2">
+      <table className="border border-border">{children}</table>
+    </WideBlock>
   );
 }
 
@@ -1194,20 +1152,23 @@ function MarkdownRenderedImage({
     src: string;
     size: MarkdownImageSize | null;
   } | null>(null);
+  const learnedHere = learned?.src === sourceUrl ? learned : null;
   const size =
-    learned?.src === sourceUrl
-      ? learned.size
-      : recallMarkdownImageSize(sourceUrl);
-  const reservedStyle: ReservedMarkdownImageStyle | null =
-    size === null ||
+    learnedHere === null
+      ? recallMarkdownImageSize(sourceUrl)
+      : learnedHere.size;
+  const authorSized =
     imageAttributes.width !== undefined ||
     imageAttributes.height !== undefined ||
-    imageAttributes.style !== undefined
+    imageAttributes.style !== undefined;
+  const reservedStyle: ReservedMarkdownImageStyle | null =
+    size === null || authorSized
       ? null
       : {
           "--markdown-image-width": String(size.width),
           "--markdown-image-height": String(size.height),
         };
+  const awaitingSize = !authorSized && size === null && learnedHere === null;
   if (!imageUrl) return null;
   return (
     <img
@@ -1218,6 +1179,7 @@ function MarkdownRenderedImage({
         "my-2 max-h-[max(384px,50vh)] max-w-full cursor-zoom-in object-contain",
         reservedStyle !== null &&
           "aspect-[var(--markdown-image-width)/var(--markdown-image-height)] [contain-intrinsic-size:calc(var(--markdown-image-width)*1px)_calc(var(--markdown-image-height)*1px)] [contain:size]",
+        awaitingSize && "[contain-intrinsic-size:0_0] [contain:size]",
       )}
       style={reservedStyle ?? imageAttributes.style}
       loading="lazy"
@@ -1225,7 +1187,10 @@ function MarkdownRenderedImage({
       data-markdown-image-offset={sourceOffset}
       onLoad={(event) => {
         const { naturalWidth, naturalHeight } = event.currentTarget;
-        if (naturalWidth === 0 || naturalHeight === 0) return;
+        if (naturalWidth === 0 || naturalHeight === 0) {
+          if (awaitingSize) setLearned({ src: sourceUrl, size: null });
+          return;
+        }
         rememberMarkdownImageSize(sourceUrl, {
           width: naturalWidth,
           height: naturalHeight,
@@ -1239,7 +1204,9 @@ function MarkdownRenderedImage({
       }}
       onError={() => {
         forgetMarkdownImageSize(sourceUrl);
-        if (size !== null) setLearned({ src: sourceUrl, size: null });
+        if (learnedHere === null || learnedHere.size !== null) {
+          setLearned({ src: sourceUrl, size: null });
+        }
       }}
       onClick={(event) => {
         if (openGallery) {
@@ -1483,17 +1450,11 @@ function MarkdownLink(props: MarkdownAnchorProps) {
 }
 
 function MarkdownCodeRenderer(props: MarkdownCodeProps) {
-  const {
-    imagePolicy,
-    imageSourceOffset,
-    linkRouting,
-    preferredTheme,
-    rewriteLocalhostLinks,
-  } = useMarkdownRenderOptions();
+  const { imagePolicy, linkRouting, preferredTheme, rewriteLocalhostLinks } =
+    useMarkdownRenderOptions();
   return (
     <MarkdownCode
       {...props}
-      codeFenceSourceOffset={imageSourceOffset}
       imagePolicy={imagePolicy}
       linkRouting={linkRouting}
       preferredTheme={preferredTheme}
@@ -1510,12 +1471,8 @@ function MarkdownImage({
   "data-markdown-image-offset": pieceOffset,
   ...imageAttributes
 }: MarkdownImageProps) {
-  const {
-    imagePolicy,
-    imageSourceOffset,
-    localImageSources,
-    setExpandedImage,
-  } = useMarkdownRenderOptions();
+  const { imagePolicy, localImageSources, setExpandedImage } =
+    useMarkdownRenderOptions();
   if (imagePolicy === "alt-text") {
     return (
       <span data-markdown-image-fallback="">
@@ -1528,11 +1485,7 @@ function MarkdownImage({
     <MarkdownRenderedImage
       alt={alt}
       isLocalImage={typeof src === "string" && localImageSources.has(src)}
-      sourceOffset={
-        sourceOffset === undefined
-          ? undefined
-          : imageSourceOffset + sourceOffset
-      }
+      sourceOffset={sourceOffset}
       imageAttributes={imageAttributes}
       setExpandedImage={setExpandedImage}
       src={src}
@@ -1592,7 +1545,6 @@ function MarkdownSource({
 }
 
 function buildMarkdownComponents({
-  tableLayout,
   hasThreadMentions,
   hasPromptMentions,
   hasMessageDirectives,
@@ -1615,7 +1567,7 @@ function buildMarkdownComponents({
     pre: MarkdownPre,
     source: MarkdownSource,
     video: MarkdownVideo,
-    table: tableLayout === "contained" ? ContainedMarkdownTable : MarkdownTable,
+    table: MarkdownTable,
     td: MarkdownTableCell,
     th: MarkdownTableHeader,
     thead: MarkdownTableHead,
@@ -1624,6 +1576,7 @@ function buildMarkdownComponents({
 
   if (hasThreadMentions) {
     components["bb-thread-mention"] = ThreadMentionElement;
+    components["bb-project-mention"] = ProjectMentionElement;
   }
 
   if (hasPromptMentions) {
@@ -1635,196 +1588,6 @@ function buildMarkdownComponents({
   }
 
   return components;
-}
-
-function setMarkdownContentWidthVariable({
-  element,
-  width,
-}: SetMarkdownContentWidthVariableArgs): void {
-  if (width <= 0) {
-    return;
-  }
-  element.style.setProperty(MARKDOWN_CONTENT_WIDTH_VARIABLE, `${width}px`);
-}
-
-interface MarkdownTableGeometryRegistration {
-  breakout: HTMLElement;
-  clip: HTMLElement | null | undefined;
-  content: HTMLElement;
-  lastClipWidth: number;
-  lastContentWidth: number;
-}
-
-type MarkdownTableBreakoutLimitMeasurement =
-  | { kind: "remove" }
-  | { kind: "set"; value: string }
-  | { kind: "unchanged" };
-
-interface MarkdownTableGeometryMeasurement {
-  breakoutLimit: MarkdownTableBreakoutLimitMeasurement;
-  contentWidth: number;
-}
-
-function readMarkdownTableGeometry(
-  registration: MarkdownTableGeometryRegistration,
-): MarkdownTableGeometryMeasurement | null {
-  const { breakout, content } = registration;
-  const clip = (registration.clip ??= findHorizontalClipAncestor(content));
-  const contentWidth = content.getBoundingClientRect().width;
-  const clipWidth = clip?.clientWidth ?? -1;
-  if (
-    contentWidth === registration.lastContentWidth &&
-    clipWidth === registration.lastClipWidth
-  ) {
-    return null;
-  }
-  registration.lastContentWidth = contentWidth;
-  registration.lastClipWidth = clipWidth;
-  return {
-    breakoutLimit: readMarkdownTableBreakoutLimit({ breakout, clip }),
-    contentWidth,
-  };
-}
-
-function observeMarkdownTableGeometry(
-  registration: MarkdownTableGeometryRegistration,
-): () => void {
-  const phases = {
-    read: () => readMarkdownTableGeometry(registration),
-    write: (measurement: MarkdownTableGeometryMeasurement | null) => {
-      if (measurement === null) return;
-      setMarkdownContentWidthVariable({
-        element: registration.breakout,
-        width: measurement.contentWidth,
-      });
-      applyMarkdownTableBreakoutLimit({
-        breakout: registration.breakout,
-        measurement: measurement.breakoutLimit,
-      });
-    },
-  };
-  let unobserveClip: (() => void) | null = null;
-  let clipFrame: number | null = null;
-  const unobserveContent = observeSharedResize(registration.content, {
-    read: () => {
-      const firstRead = registration.clip === undefined;
-      const measurement = phases.read();
-      const clip = registration.clip;
-      if (firstRead && clip && clip !== registration.content) {
-        clipFrame = requestAnimationFrame(() => {
-          clipFrame = null;
-          unobserveClip = observeSharedResize(clip, phases);
-        });
-      }
-      return measurement;
-    },
-    write: phases.write,
-  });
-  return () => {
-    unobserveContent();
-    unobserveClip?.();
-    if (clipFrame !== null) cancelAnimationFrame(clipFrame);
-  };
-}
-
-function useMarkdownTableContentWidthVariable() {
-  const breakoutRef = useRef<HTMLDivElement>(null);
-
-  useLayoutEffect(() => {
-    const breakout = breakoutRef.current;
-    const content = breakout?.closest<HTMLElement>("[data-markdown-preview]");
-    if (!breakout || !content || typeof ResizeObserver === "undefined") {
-      return;
-    }
-    return observeMarkdownTableGeometry({
-      breakout,
-      clip: undefined,
-      content,
-      lastClipWidth: -1,
-      lastContentWidth: -1,
-    });
-  }, []);
-
-  return breakoutRef;
-}
-
-const HORIZONTAL_CLIP_OVERFLOW_VALUES = new Set([
-  "hidden",
-  "clip",
-  "auto",
-  "scroll",
-]);
-
-function findHorizontalClipAncestor(element: HTMLElement): HTMLElement | null {
-  let current: HTMLElement | null = element;
-  while (current && current !== document.body) {
-    if (
-      HORIZONTAL_CLIP_OVERFLOW_VALUES.has(getComputedStyle(current).overflowX)
-    ) {
-      return current;
-    }
-    current = current.parentElement;
-  }
-  return null;
-}
-
-function readMarkdownTableBreakoutLimit({
-  breakout,
-  clip,
-}: {
-  breakout: HTMLElement;
-  clip: HTMLElement | null;
-}): MarkdownTableBreakoutLimitMeasurement {
-  const parent = breakout.parentElement;
-  if (!clip || !parent) {
-    return { kind: "remove" };
-  }
-  const parentStyle = getComputedStyle(parent);
-  const parentPaddingLeft =
-    parent.getBoundingClientRect().left + parent.clientLeft + clip.scrollLeft;
-  const parentLeft = parentPaddingLeft + cssPixels(parentStyle.paddingLeft);
-  const parentRight =
-    parentPaddingLeft +
-    parent.clientWidth -
-    cssPixels(parentStyle.paddingRight);
-  const parentWidth = parentRight - parentLeft;
-  if (parentWidth <= 0) {
-    return { kind: "unchanged" };
-  }
-  const clipLeft = clip.getBoundingClientRect().left + clip.clientLeft;
-  const clipRight = clipLeft + clip.clientWidth;
-  const endRoom = Math.max(0, clipRight - parentRight);
-  if (
-    parentStyle
-      .getPropertyValue(MARKDOWN_TABLE_START_OFFSET_VARIABLE)
-      .trim() !== ""
-  ) {
-    return { kind: "set", value: `calc(${parentWidth + endRoom}px - 1rem)` };
-  }
-  const room = Math.min(Math.max(0, parentLeft - clipLeft), endRoom);
-  return { kind: "set", value: `calc(${parentWidth + 2 * room}px - 2rem)` };
-}
-
-function applyMarkdownTableBreakoutLimit({
-  breakout,
-  measurement,
-}: {
-  breakout: HTMLElement;
-  measurement: MarkdownTableBreakoutLimitMeasurement;
-}): void {
-  if (measurement.kind === "remove") {
-    breakout.style.removeProperty(MARKDOWN_TABLE_BREAKOUT_LIMIT_VARIABLE);
-  } else if (measurement.kind === "set") {
-    breakout.style.setProperty(
-      MARKDOWN_TABLE_BREAKOUT_LIMIT_VARIABLE,
-      measurement.value,
-    );
-  }
-}
-
-function cssPixels(value: string): number {
-  const parsed = Number.parseFloat(value);
-  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 const FRONTMATTER_PATTERN =
@@ -1879,10 +1642,9 @@ function MarkdownPreviewComponent({
   allowHtml = false,
   className,
   content,
-  sourcePrefix = "",
   imagePolicy = "render",
   incrementalBlocks = false,
-  tableLayout = "breakout",
+  wideBlockLayout = "breakout",
   linkRouting,
   threadMentions,
   promptMentions,
@@ -1895,18 +1657,16 @@ function MarkdownPreviewComponent({
     useState<ExpandedMarkdownImage | null>(null);
   const [markdownPieceCache] = useState(createMarkdownPieceCache);
   const mayRenderHtml = allowHtml && content.includes("<");
+  const loadedHtmlSupport = useMarkdownHtmlSupport();
+  const htmlSupport = allowHtml ? loadedHtmlSupport : null;
   const usesIncrementalBlocks =
-    incrementalBlocks && promptMentions === undefined;
+    incrementalBlocks &&
+    promptMentions === undefined &&
+    !(mayRenderHtml && htmlSupport === null);
   const localFileRouting = linkRouting?.localFile;
   const localImageRouting = linkRouting?.localImage;
   const normalizeLocalFileLinks =
     localFileRouting !== undefined || localImageRouting !== undefined;
-  const imageSourceOffset = useMemo(() => {
-    const prefix = normalizeLocalFileLinks
-      ? normalizeLocalFileMarkdownLinks(sourcePrefix)
-      : sourcePrefix;
-    return normalizeMathFences(splitMarkdownFrontmatter(prefix).body).length;
-  }, [sourcePrefix, normalizeLocalFileLinks]);
   const promptMentionSubstitution = useMemo(
     () =>
       promptMentions
@@ -1967,12 +1727,11 @@ function MarkdownPreviewComponent({
   const markdownComponents = useMemo(
     () =>
       buildMarkdownComponents({
-        tableLayout,
         hasThreadMentions,
         hasPromptMentions,
         hasMessageDirectives,
       }),
-    [tableLayout, hasThreadMentions, hasPromptMentions, hasMessageDirectives],
+    [hasThreadMentions, hasPromptMentions, hasMessageDirectives],
   );
   const { localImageSources, resolvedUrlTransform } = useMemo(() => {
     const sources = new Set<string>();
@@ -1989,7 +1748,6 @@ function MarkdownPreviewComponent({
   const markdownRenderOptions = useMemo<MarkdownRenderOptions>(
     () => ({
       imagePolicy,
-      imageSourceOffset,
       linkRouting,
       localImageSources,
       preferredTheme,
@@ -1999,7 +1757,6 @@ function MarkdownPreviewComponent({
     }),
     [
       imagePolicy,
-      imageSourceOffset,
       linkRouting,
       localImageSources,
       preferredTheme,
@@ -2049,12 +1806,14 @@ function MarkdownPreviewComponent({
     (): MarkdownPieceRenderConfig => ({
       codeFenceRendererRegistry: codeFenceRegistry,
       components: markdownComponents,
+      html: htmlSupport,
       messageDirectiveRegistry: messageDirectiveMounts?.registry ?? null,
       rehypePlugins,
       remarkPlugins: baseRemarkPlugins,
       urlTransform: resolvedUrlTransform,
     }),
     [
+      htmlSupport,
       codeFenceRegistry,
       markdownComponents,
       messageDirectiveMounts,
@@ -2063,19 +1822,9 @@ function MarkdownPreviewComponent({
       resolvedUrlTransform,
     ],
   );
-  const markdownPieces = !usesIncrementalBlocks
-    ? null
-    : mayRenderHtml
-      ? resolveMarkdownPiecesUnlessHtml(
-          markdownPieceCache,
-          markdownPieceRenderConfig,
-          body,
-        )
-      : resolveMarkdownPieces(
-          markdownPieceCache,
-          markdownPieceRenderConfig,
-          body,
-        );
+  const markdownPieces = usesIncrementalBlocks
+    ? resolveMarkdownPieces(markdownPieceCache, markdownPieceRenderConfig, body)
+    : null;
   const rendersHtml = mayRenderHtml && markdownPieces === null;
 
   const Markdown = rendersHtml ? LazyMarkdownHtml : ReactMarkdown;
@@ -2133,23 +1882,27 @@ function MarkdownPreviewComponent({
             render: messageDirectiveMounts,
           }}
         >
-          <MarkdownRenderOptionsContext.Provider value={markdownRenderOptions}>
-            <ThreadMentionsContext.Provider
-              value={threadMentions?.mentions ?? EMPTY_THREAD_MENTIONS}
+          <WideBlockContext.Provider value={wideBlockLayout === "breakout"}>
+            <MarkdownRenderOptionsContext.Provider
+              value={markdownRenderOptions}
             >
-              <PromptMentionsContext.Provider
-                value={resolvedPromptMentions ?? EMPTY_PROMPT_MENTIONS}
+              <ThreadMentionsContext.Provider
+                value={threadMentions?.mentions ?? EMPTY_THREAD_MENTIONS}
               >
-                {threadMentions === undefined ? (
-                  renderedMarkdown
-                ) : (
-                  <RawThreadMentionBatchProvider>
-                    {renderedMarkdown}
-                  </RawThreadMentionBatchProvider>
-                )}
-              </PromptMentionsContext.Provider>
-            </ThreadMentionsContext.Provider>
-          </MarkdownRenderOptionsContext.Provider>
+                <PromptMentionsContext.Provider
+                  value={resolvedPromptMentions ?? EMPTY_PROMPT_MENTIONS}
+                >
+                  {threadMentions === undefined ? (
+                    renderedMarkdown
+                  ) : (
+                    <RawThreadMentionBatchProvider>
+                      {renderedMarkdown}
+                    </RawThreadMentionBatchProvider>
+                  )}
+                </PromptMentionsContext.Provider>
+              </ThreadMentionsContext.Provider>
+            </MarkdownRenderOptionsContext.Provider>
+          </WideBlockContext.Provider>
         </MessageDirectiveMountsContext.Provider>
       </div>
 

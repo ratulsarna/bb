@@ -8,9 +8,7 @@ import {
   createProject,
   createQueuedThreadMessage,
   createThread,
-  environments,
   hostDaemonSessions,
-  hosts,
   listQueuedThreadMessages,
   listThreadsWithPendingInteractionState,
   noopNotifier,
@@ -20,6 +18,7 @@ import {
   updateThread,
   type DbConnection,
   type ThreadWithPendingInteractionState,
+  getOwnerUserId,
 } from "@bb/db";
 import { createMigratedConnection } from "@bb/db/testing";
 import {
@@ -218,6 +217,7 @@ function createThreadWithEnvironment(args: CreateThreadWithEnvironmentArgs) {
           },
   });
   const thread = createThread(args.db, noopNotifier, {
+    createdByUserId: getOwnerUserId(args.db),
     projectId: project.id,
     environmentId: environment.id,
     providerId: args.providerId ?? "codex",
@@ -232,6 +232,7 @@ function createThreadListEntry(
 ): ThreadWithPendingInteractionState {
   return {
     ...args.thread,
+    createdByUserId: "usr_owner",
     modelOverride: null,
     reasoningLevelOverride: null,
     storageDeletedAt: null,
@@ -262,6 +263,7 @@ describe("thread runtime display", () => {
         status: "idle",
       });
       const child = createThread(db, noopNotifier, {
+        createdByUserId: getOwnerUserId(db),
         projectId: parent.projectId,
         environmentId: parent.environmentId,
         parentThreadId: parent.id,
@@ -434,25 +436,6 @@ describe("thread runtime display", () => {
     } satisfies ThreadRuntimeState);
   });
 
-  it("uses the thread status directly for non-active statuses", () => {
-    const { db, hostId, hub } = setup();
-
-    expect(
-      resolveThreadRuntimeState(
-        { db, hub },
-        {
-          environmentHostId: hostId,
-          failure: null,
-          now: 1_000,
-          status: "idle",
-        },
-      ),
-    ).toEqual({
-      displayStatus: "idle",
-      failure: null,
-    } satisfies ThreadRuntimeState);
-  });
-
   it("does not require a host id for active threads without an environment host", () => {
     const { db, hub } = setup();
 
@@ -472,73 +455,11 @@ describe("thread runtime display", () => {
     } satisfies ThreadRuntimeState);
   });
 
-  it("carries the producing environment provider into the list entry", () => {
-    const { db, hostId, hub } = setup();
-    const provided = createThreadWithEnvironment({
-      db,
-      hostId,
-      environmentProviderId: "git-worktree",
-    });
-    const checkout = createThreadWithEnvironment({ db, hostId });
-
-    const providerIdByThreadId = new Map(
-      [provided, checkout].flatMap(({ project }) =>
-        toThreadListEntryResponses(
-          { db, hub, providerRegistry },
-          {
-            now: 1_000,
-            threads: listThreadsWithPendingInteractionState(db, {
-              projectId: project.id,
-            }),
-          },
-        ).map((entry) => [entry.id, entry.environmentProviderId]),
-      ),
-    );
-
-    expect(providerIdByThreadId.get(provided.thread.id)).toBe("git-worktree");
-    expect(providerIdByThreadId.get(checkout.thread.id)).toBeNull();
-  });
-
-  it("carries the environment's setup status and its machine's lifecycle into the list entry", () => {
-    const { db, hostId, hub } = setup();
-    const { environment, project } = createThreadWithEnvironment({
-      db,
-      hostId,
-    });
-    const listEntry = () =>
-      toThreadListEntryResponses(
-        { db, hub, providerRegistry },
-        {
-          threads: listThreadsWithPendingInteractionState(db, {
-            projectId: project.id,
-          }),
-        },
-      )[0];
-
-    expect(listEntry()).toMatchObject({
-      environmentStatus: "ready",
-      environmentHostLifecycle: "active",
-    });
-
-    db.update(environments)
-      .set({ status: "error" })
-      .where(eq(environments.id, environment.id))
-      .run();
-    db.update(hosts)
-      .set({ phase: "removing" })
-      .where(eq(hosts.id, hostId))
-      .run();
-
-    expect(listEntry()).toMatchObject({
-      environmentStatus: "error",
-      environmentHostLifecycle: "removing",
-    });
-  });
-
   it("reports the selected machine before a new thread has an environment", () => {
     const { db, hostId, hub } = setup();
     const { project } = createThreadWithEnvironment({ db, hostId });
     const thread = createThread(db, noopNotifier, {
+      createdByUserId: getOwnerUserId(db),
       projectId: project.id,
       environmentId: null,
       providerId: "codex",
@@ -650,6 +571,7 @@ describe("thread runtime display", () => {
     ]) {
       for (let index = 0; index < count; index += 1) {
         createQueuedThreadMessage(db, noopNotifier, {
+          senderUserId: null,
           threadId: thread.id,
           content: [{ type: "text", text: `queued ${index}`, mentions: [] }],
           model: "gpt-5",

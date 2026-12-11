@@ -472,7 +472,7 @@ export function createCodexAdapter(options: {
       const parsed = usageResponseSchema.safeParse(
         await response.json().catch(() => null),
       );
-      if (!parsed.success) return { kind: "failed", retryAt: null };
+      if (!parsed.success) return { kind: "failed" };
       if (parsed.data.plan_type != null) {
         await context.accounts.setSubscriptionType(
           context.account.id,
@@ -498,6 +498,20 @@ export function createCodexAdapter(options: {
           },
         },
         { status, headers },
+      );
+    },
+    quotaExhaustedResponse(message, resetAt, headers) {
+      return Response.json(
+        {
+          error: {
+            message,
+            type: "usage_limit_reached",
+            ...(resetAt === null
+              ? {}
+              : { resets_at: Math.ceil(resetAt / 1_000) }),
+          },
+        },
+        { status: 429, headers },
       );
     },
   };

@@ -19,7 +19,7 @@ import {
 import { cn } from "@bb/shared-ui/lib/utils";
 import { PluginCreateButton } from "./PluginCreateButton";
 import { CREATE_PLUGIN_PROMPT } from "@bb/client-core";
-import { TOOLS_PAGE_BAND_CLASSES } from "@/components/tools/tools-navigation";
+import { TOOLS_PAGE_BAND_CLASSES } from "@bb/shared-ui/resource-list";
 import {
   AddPluginDialog,
   type AddPluginInitial,
@@ -30,15 +30,15 @@ import { InstalledPluginsTab } from "@/components/plugin/management/InstalledPlu
 import { PluginAuthorPage } from "@/components/plugin/management/PluginAuthorPage";
 import {
   usePluginCatalogSearch,
-  usePluginUpdateCheck,
   type PluginCatalogSearchEntry,
 } from "@/hooks/queries/plugin-catalog-queries";
+import { usePluginUpdateCheck } from "@/hooks/queries/plugin-management-queries";
 import {
   usePluginRemoval,
   PluginRemovalDialog,
 } from "./management/usePluginRemoval";
 import { installedPluginCatalogEntry } from "./management/installed-plugin-catalog";
-import { PluginCollectionToolbar } from "./management/PluginBrowseControls";
+import { PluginCollectionToolbar } from "@bb/shared-ui/plugin-browse-controls";
 import {
   pluginCategoryFilterId,
   pluginCategoryFilterOptions,
@@ -47,9 +47,7 @@ import {
 import { PLUGINS_INSTALLED_DESCRIPTION } from "@/components/plugin/plugins-collection-copy";
 import { usePluginList } from "@/hooks/queries/plugin-settings-queries";
 import { pluginDetailLocation } from "@/components/plugin/plugin-detail-key";
-import {
-  getPluginDetailRoutePath,
-} from "@/lib/route-paths";
+import { getPluginDetailRoutePath } from "@/lib/route-paths";
 
 export function PluginsOverview({
   onOpenPlugin,

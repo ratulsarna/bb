@@ -1,11 +1,9 @@
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
-import {
-  isContextOverflow,
-  isRetryableAssistantError,
-  type AssistantMessage,
-} from "@earendil-works/pi-ai";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import {
   ZERO_TOKEN_USAGE,
   addTokenUsage,
@@ -551,16 +549,14 @@ export function createPiDeltaTranslator(
     const thinkingIndexes = openThinkingStreams.get(streamKey) ?? [];
     openThinkingStreams.delete(streamKey);
     return [
-      ...[...thinkingIndexes].map(
-        (contentIndex): ThreadDelta => ({
-          kind: "item.textClose",
-          key: {
-            channel: thinkingStreamChannel(contentIndex),
-            ...parentRefField,
-          },
-          channel: "reasoningText",
-        }),
-      ),
+      ...[...thinkingIndexes].map((contentIndex): ThreadDelta => ({
+        kind: "item.textClose",
+        key: {
+          channel: thinkingStreamChannel(contentIndex),
+          ...parentRefField,
+        },
+        channel: "reasoningText",
+      })),
       {
         kind: "item.textClose",
         key: { channel: ASSISTANT_STREAM_KEY, ...parentRefField },
@@ -1201,7 +1197,6 @@ export function createPiDeltaTranslator(
                 ...parentRefField,
               },
               text: snapshot,
-              noTurnFallback: noTurnFallbackFor(piEvent.data, context),
             },
           ];
         }
@@ -1213,7 +1208,6 @@ export function createPiDeltaTranslator(
               ...parentRefField,
             },
             message: extractPiToolProgressText(piEvent.data),
-            noTurnFallback: noTurnFallbackFor(piEvent.data, context),
           },
         ];
       }

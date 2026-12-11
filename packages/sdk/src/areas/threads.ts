@@ -15,6 +15,7 @@ import {
 } from "@bb/domain";
 import {
   DEFAULT_TURN_RETRY_REASON,
+  IDEMPOTENCY_KEY_HEADER,
   threadImportResponseSchema,
   threadTabsResponseSchema,
 } from "@bb/server-contract";
@@ -32,12 +33,14 @@ import type {
   ThreadArchiveAllResponse,
   ThreadBackgroundTasksResponse,
   ThreadChildSummaryResponse,
+  ThreadEnvironmentLinksResponse,
   ThreadImportResponse,
   ThreadConversationOutlineResponse,
   ThreadCountGroupBy,
   ThreadCountQuery,
   ThreadCountResponse,
   ThreadListResponse,
+  SidebarThreadPageResponse,
   ThreadMessageResponse,
   ThreadRunningResponse,
   ThreadOpenResponse,
@@ -90,10 +93,32 @@ import type {
   UpdateThreadRequest,
   UpdateQueuedMessageRequest,
 } from "@bb/server-contract";
-import { signalRequestArgs, type CreateSdkAreaArgs } from "./common.js";
+import {
+  booleanQueryValue,
+  decimalQueryValue,
+  signalRequestArgs,
+  type CreateSdkAreaArgs,
+} from "./common.js";
+
+function createIdempotencyKey(): string {
+  // getRandomValues, not randomUUID: the app is also served over plain HTTP
+  // on LAN addresses, where randomUUID does not exist.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
+  );
+}
 
 export const DEFAULT_THREAD_WAIT_TIMEOUT_MS = 20 * 60 * 1000;
 const THREAD_WAIT_REQUEST_MS = 30_000;
+
+export interface SidebarThreadPageArgs {
+  cursor?: string;
+  limit?: number;
+  sectionId?: string;
+  unsectioned?: boolean;
+  signal?: AbortSignal;
+}
 
 export interface ThreadListArgs {
   archived?: boolean;
@@ -124,7 +149,11 @@ export interface ThreadListArgs {
   unsectioned?: boolean;
 }
 
-export interface ThreadSearchArgs extends ThreadSearchQuery {
+export interface ThreadSearchArgs extends Omit<
+  ThreadSearchQuery,
+  "limitPerGroup"
+> {
+  limitPerGroup?: number | string;
   signal?: AbortSignal;
 }
 
@@ -136,12 +165,16 @@ export interface ThreadSearchArgs extends ThreadSearchQuery {
  * Every filter is genuinely absent by default. `parentThreadId` is
  * three-valued: omitted does not filter on parentage at all, the
  * `THREAD_COUNT_ROOT_PARENT` sentinel (`"none"`) counts root threads only, and
- * any other value counts that parent's children. Archived and deleted threads
- * are excluded by the route.
+ * any other value counts that parent's children. Archived threads are counted
+ * only with `includeArchived` and hidden threads only with `includeHidden`,
+ * each a boolean or the string `"true"` / `"false"`; deleted threads never
+ * are.
  */
 export interface ThreadCountArgs {
   groupBy?: ThreadCountGroupBy;
   hostId?: string;
+  includeArchived?: boolean | "true" | "false";
+  includeHidden?: boolean | "true" | "false";
   parentThreadId?: string;
   projectId?: string;
   providerId?: string;
@@ -245,12 +278,14 @@ export type ThreadQueueListResult = ThreadQueuedMessageListResponse;
 export type ThreadTabsResult = ThreadTabsResponse;
 export type ThreadBackgroundTaskListResult = ThreadBackgroundTasksResponse;
 export type ThreadBackgroundTaskStopResult = OperationResponse;
+export type ThreadEnvironmentLinksResult = ThreadEnvironmentLinksResponse;
 export type ThreadTabsUpdateResult = ThreadTabsResponse;
 export type ThreadStorageFilesResult = ThreadStorageFileListResponse;
 export type ThreadStorageLocationResult = ThreadStorageLocationResponse;
 export type ThreadStoragePathsResult = ThreadStoragePathListResponse;
 export type ThreadChildSummaryResult = ThreadChildSummaryResponse;
-export type ThreadDefaultExecutionOptionsResult = ResolvedThreadExecutionOptions | null;
+export type ThreadDefaultExecutionOptionsResult =
+  ResolvedThreadExecutionOptions | null;
 export type ThreadConversationOutlineResult = ThreadConversationOutlineResponse;
 export type ThreadTimelineTurnSummaryDetailsResult =
   TimelineTurnSummaryDetailsResponse;
@@ -366,7 +401,11 @@ export interface ThreadStatusArgs extends ThreadActionArgs {
   signal?: AbortSignal;
 }
 
-export interface ThreadPromptHistoryArgs extends PromptHistoryQuery {
+export interface ThreadPromptHistoryArgs extends Omit<
+  PromptHistoryQuery,
+  "limit"
+> {
+  limit?: number | string;
   signal?: AbortSignal;
   threadId: string;
 }
@@ -414,12 +453,22 @@ export interface ThreadQueueListArgs {
   threadId?: string;
 }
 
-export interface ThreadStorageFilesArgs extends ThreadStorageFilesQuery {
+export interface ThreadStorageFilesArgs extends Omit<
+  ThreadStorageFilesQuery,
+  "limit"
+> {
+  limit?: number | string;
   signal?: AbortSignal;
   threadId: string;
 }
 
-export interface ThreadStoragePathsArgs extends ThreadStoragePathsQuery {
+export interface ThreadStoragePathsArgs extends Omit<
+  ThreadStoragePathsQuery,
+  "includeDirectories" | "includeFiles" | "limit"
+> {
+  includeDirectories: boolean | "true" | "false";
+  includeFiles: boolean | "true" | "false";
+  limit?: number | string;
   signal?: AbortSignal;
   threadId: string;
 }
@@ -429,7 +478,13 @@ export interface ThreadConversationOutlineArgs extends ThreadConversationOutline
   threadId: string;
 }
 
-export interface ThreadTimelineTurnSummaryDetailsArgs extends TimelineTurnSummaryDetailsQuery {
+export interface ThreadTimelineTurnSummaryDetailsArgs extends Omit<
+  TimelineTurnSummaryDetailsQuery,
+  "deferContent" | "sourceSeqStart" | "sourceSeqEnd"
+> {
+  deferContent?: boolean | "true" | "false";
+  sourceSeqStart: number | string;
+  sourceSeqEnd: number | string;
   signal?: AbortSignal;
   threadId: string;
 }
@@ -450,9 +505,19 @@ export interface ThreadPaneActionArgs {
 }
 
 export interface ThreadEventsListArgs {
-  afterSeq?: string;
-  beforeSeq?: string;
-  limit?: string;
+  /**
+   * Only events after this `seq`: the number an event carries, or the same
+   * as a decimal string.
+   */
+  afterSeq?: number | string;
+  /** Only events before this `seq`, as a number or a decimal string. */
+  beforeSeq?: number | string;
+  /**
+   * Page size, 1 to 100, as a number or a decimal string (`50` or `"50"`);
+   * 100 when left out. A larger value is refused, not cut down: read further
+   * pages with `afterSeq` or `beforeSeq`.
+   */
+  limit?: number | string;
   order?: "asc" | "desc";
   signal?: AbortSignal;
   threadId: string;
@@ -460,14 +525,29 @@ export interface ThreadEventsListArgs {
 }
 
 export interface ThreadEventWaitArgs {
-  afterSeq?: string;
+  afterSeq?: number | string;
   signal?: AbortSignal;
   threadId: string;
   type: string;
-  waitMs: string;
+  waitMs: number | string;
 }
 
-export interface ThreadTimelineArgs extends ThreadTimelineQuery {
+export interface ThreadTimelineArgs extends Omit<
+  ThreadTimelineQuery,
+  "beforeAnchorSeq" | "deferContent" | "includeNestedRows" | "segmentLimit"
+> {
+  deferContent?: boolean | "true" | "false";
+  includeNestedRows?: boolean | "true" | "false";
+  /**
+   * With `beforeAnchorId`, the cursor of the page to read: the `anchorSeq`
+   * of the `timelinePage.olderCursor` a page read before returned, as the
+   * number it is or as a decimal string. The two are given together or not at
+   * all, and neither is an event sequence to choose.
+   */
+  beforeAnchorSeq?: number | string;
+  segmentLimit?: number | string;
+  /** The `anchorId` of that same `timelinePage.olderCursor`, unchanged. */
+  beforeAnchorId?: ThreadTimelineQuery["beforeAnchorId"];
   signal?: AbortSignal;
   threadId: string;
 }
@@ -492,6 +572,11 @@ export interface ThreadInteractionListArgs {
 
 export interface ThreadBackgroundTaskTargetArgs {
   itemId: string;
+  threadId: string;
+}
+
+export interface ThreadEnvironmentTargetArgs {
+  environmentId: string;
   threadId: string;
 }
 
@@ -590,6 +675,14 @@ export interface ThreadInteractionsArea {
 }
 
 export interface ThreadEventsArea {
+  /**
+   * A page of the thread's stored events, oldest first unless `order` is
+   * `"desc"`. A page holds at most 100 events: `limit` is a number or a
+   * decimal string from 1 to 100 (the default), and a larger value is refused.
+   * For more, call again with `afterSeq` set to the `seq` of the last event
+   * read, or `beforeSeq` when reading `"desc"`. `types` keeps only those event
+   * types.
+   */
   list(args: ThreadEventsListArgs): Promise<ThreadEventsListResult>;
   wait(args: ThreadEventWaitArgs): Promise<ThreadEventWaitResult>;
 }
@@ -640,6 +733,41 @@ export interface ThreadBackgroundTasksArea {
   ): Promise<ThreadBackgroundTaskStopResult>;
 }
 
+/**
+ * The environments a thread works in besides the one it runs in: the ones it
+ * made and the ones attached to it. Many threads can link one environment. A
+ * linked environment is listed in the thread's `workEnvironmentIds`, and
+ * automatic cleanup leaves it alone while any thread that links it is neither
+ * archived nor deleted.
+ */
+export interface ThreadEnvironmentsArea {
+  /**
+   * The thread's links, ready environments first and the newest first within
+   * each, with `origin` `"made"` or `"attached"`. Destroyed environments and
+   * the environment the thread runs in are left out.
+   */
+  list(args: ThreadStatusArgs): Promise<ThreadEnvironmentLinksResult>;
+  /**
+   * Link an environment the thread did not make, such as a worktree another
+   * thread runs in. Refused for a destroyed environment, one being removed
+   * or still being prepared, one a plugin holds, the one the thread runs in,
+   * and for an archived thread. Attaching twice changes nothing. Resolves to
+   * the thread's links.
+   */
+  attach(
+    args: ThreadEnvironmentTargetArgs,
+  ): Promise<ThreadEnvironmentLinksResult>;
+  /**
+   * Remove the thread's link and nothing else: the environment stays, and is
+   * cleaned up by the usual rules once nothing keeps it. Detaching an
+   * environment the thread does not link changes nothing. Resolves to the
+   * thread's links.
+   */
+  detach(
+    args: ThreadEnvironmentTargetArgs,
+  ): Promise<ThreadEnvironmentLinksResult>;
+}
+
 export interface ThreadTabsArea {
   get(args: ThreadStatusArgs): Promise<ThreadTabsResult>;
   update(args: ThreadTabsUpdateArgs): Promise<ThreadTabsUpdateResult>;
@@ -659,10 +787,13 @@ export interface ThreadQueueArea {
 }
 
 export interface ThreadsArea {
+  sidebarPage(args?: SidebarThreadPageArgs): Promise<SidebarThreadPageResponse>;
   archive(args: ThreadActionArgs): Promise<ThreadArchiveResult>;
   archiveAll(args: ThreadActionArgs): Promise<ThreadArchiveAllResult>;
   /** Experimental: see docs/api_to_audit.md. */
   experimental_backgroundTasks: ThreadBackgroundTasksArea;
+  /** Experimental: see docs/api_to_audit.md. */
+  experimental_environments: ThreadEnvironmentsArea;
   childSummary(args: ThreadStatusArgs): Promise<ThreadChildSummaryResult>;
   compact(args: ThreadActionArgs): Promise<ThreadCompactResult>;
   cancelPlan(args: ThreadActionArgs): Promise<ThreadBannerActionResult>;
@@ -671,6 +802,13 @@ export interface ThreadsArea {
   conversationOutline(
     args: ThreadConversationOutlineArgs,
   ): Promise<ThreadConversationOutlineResult>;
+  /**
+   * How many threads match every filter given, counted in the database
+   * without listing them; `groupBy` adds a count per host, provider or
+   * project. Archived threads are counted only with `includeArchived: true`
+   * and hidden threads only with `includeHidden: true`; deleted threads never
+   * are. `parentThreadId: "none"` counts threads with no parent.
+   */
   count(args?: ThreadCountArgs): Promise<ThreadCountResult>;
   defaultExecutionOptions(
     args: ThreadStatusArgs,
@@ -754,6 +892,11 @@ export interface ThreadsArea {
   ): Promise<ThreadPluginMetadataResult>;
   queue: ThreadQueueArea;
   interactions: ThreadInteractionsArea;
+  /**
+   * A page of the threads that match every filter given; `limit`, the page
+   * size, is required. `threadIds` reads up to 200 threads by ID in one call,
+   * which is how to read the status of many threads at once.
+   */
   list(args: ThreadListArgs): Promise<ThreadListResult>;
   /** Opt into strict admission occupancy; the default reports starting/active live threads. */
   listRunning(args?: {
@@ -776,23 +919,31 @@ export interface ThreadsArea {
     args: ThreadResolveMentionsArgs,
   ): Promise<ThreadResolveMentionsResult>;
   /**
-   * Re-submit a failed turn. The retry is an ordinary dispatch attempt, so a
-   * `sendAt` in the future queues it on the clock and a `message.dispatch` hook
-   * can still hold it; the response says which of the two happened.
-   */
-  /**
-   * Ask the environment provider to restore the destroyed workspace of a
+   * Ask the environment provider to restore the destroyed environment of a
    * thread and attach it; the provider decides what restoring means, such as
    * checking the recorded branch out again. Sends fail until this runs. Starts
-   * no turn: the thread settles back to `idle` once the workspace is ready.
+   * no turn: the thread settles back to `idle` once the environment is ready.
    * Refused unless the thread's `canRestoreEnvironment` is true.
    */
   restoreEnvironment(
     args: ThreadActionArgs,
   ): Promise<ThreadRestoreEnvironmentResult>;
+  /**
+   * Re-submit a failed turn. The retry is an ordinary dispatch attempt, so a
+   * `sendAt` in the future queues it on the clock and a `message.dispatch` hook
+   * can still hold it; the response says which of the two happened. Refused
+   * unless the thread's `failedTurn` is set and its `retryQueued` is false.
+   */
   retry(args: ThreadRetryArgs): Promise<ThreadRetryResult>;
   search(args: ThreadSearchArgs): Promise<ThreadSearchResult>;
   send(args: ThreadSendArgs): Promise<ThreadSendResult>;
+  /**
+   * Start a thread with its first message. `environment` says where it
+   * works. A provider that runs in the bb server (`placement: "server"`, such
+   * as bb harness) has no environment, so for it `environment` is not made or
+   * reused: anything but `project-default` is a hint the agent is told once,
+   * with the first message, and `project-default` leaves the agent to decide.
+   */
   spawn(args: ThreadSpawnArgs): Promise<ThreadSpawnResult>;
   /**
    * Stop the thread's work and release its loaded runtime. An explicit stop
@@ -816,6 +967,17 @@ export interface ThreadsArea {
   experimental_headState(
     args: ThreadStatusArgs,
   ): Promise<ThreadHeadStateResult>;
+  /**
+   * A page of the thread's timeline, the rows the app shows: the latest page
+   * unless a cursor is given. `beforeAnchorSeq` and `beforeAnchorId` are that
+   * cursor and go together: both come from `timelinePage.olderCursor` of the
+   * page read before, unchanged (`anchorSeq` may also be a decimal string),
+   * and there is no older page once `olderCursor` is null. They are not an
+   * event sequence to choose: for the messages around one sequence use
+   * `threads.message`, and for stored events `threads.events.list`. With
+   * `afterTag`, the `tag` of an earlier read, the result can be the `delta`
+   * since that read instead of a page.
+   */
   timeline(
     args: ThreadTimelineArgs & { afterTag?: undefined },
   ): Promise<ThreadTimelineResult>;
@@ -872,6 +1034,12 @@ function countQuery(args: ThreadCountArgs | undefined): ThreadCountQuery {
       ? {}
       : { parentThreadId: args.parentThreadId }),
     ...(args?.groupBy === undefined ? {} : { groupBy: args.groupBy }),
+    ...(args?.includeArchived === undefined
+      ? {}
+      : { includeArchived: booleanQueryValue(args.includeArchived) }),
+    ...(args?.includeHidden === undefined
+      ? {}
+      : { includeHidden: booleanQueryValue(args.includeHidden) }),
   };
 }
 
@@ -966,11 +1134,32 @@ function forkJson(args: ThreadForkArgs): ForkThreadRequest {
   };
 }
 
+function requireThreadIds(
+  method: string,
+  args: { threadIds: readonly string[] },
+): string[] {
+  const given: unknown = args.threadIds;
+  if (!Array.isArray(given)) {
+    const mistaken =
+      given === undefined && "threadId" in args ? ", not threadId" : "";
+    throw new TypeError(
+      `threads.${method} takes threadIds${mistaken}: an array of 1 to 200 thread IDs, [id] for one thread.`,
+    );
+  }
+  return [...args.threadIds];
+}
+
 function eventsListQuery(args: ThreadEventsListArgs): ThreadEventsQuery {
   return {
-    ...(args.afterSeq !== undefined ? { afterSeq: args.afterSeq } : {}),
-    ...(args.beforeSeq !== undefined ? { beforeSeq: args.beforeSeq } : {}),
-    ...(args.limit !== undefined ? { limit: args.limit } : {}),
+    ...(args.afterSeq !== undefined
+      ? { afterSeq: decimalQueryValue(args.afterSeq) }
+      : {}),
+    ...(args.beforeSeq !== undefined
+      ? { beforeSeq: decimalQueryValue(args.beforeSeq) }
+      : {}),
+    ...(args.limit !== undefined
+      ? { limit: decimalQueryValue(args.limit) }
+      : {}),
     ...(args.order !== undefined ? { order: args.order } : {}),
     ...(args.types !== undefined ? { types: args.types.join(",") } : {}),
   };
@@ -978,15 +1167,17 @@ function eventsListQuery(args: ThreadEventsListArgs): ThreadEventsQuery {
 
 function eventWaitQuery(args: ThreadEventWaitArgs): ThreadEventWaitQuery {
   return {
-    ...(args.afterSeq !== undefined ? { afterSeq: args.afterSeq } : {}),
+    ...(args.afterSeq !== undefined
+      ? { afterSeq: decimalQueryValue(args.afterSeq) }
+      : {}),
     type: args.type,
-    waitMs: args.waitMs,
+    waitMs: decimalQueryValue(args.waitMs),
   };
 }
 
 function searchQuery(args: ThreadSearchArgs): ThreadSearchQuery {
   return {
-    limitPerGroup: args.limitPerGroup,
+    limitPerGroup: decimalQueryValue(args.limitPerGroup),
     query: args.query,
   };
 }
@@ -994,16 +1185,16 @@ function searchQuery(args: ThreadSearchArgs): ThreadSearchQuery {
 function timelineQuery(args: ThreadTimelineArgs): ThreadTimelineQuery {
   return {
     ...(args.deferContent !== undefined
-      ? { deferContent: args.deferContent }
+      ? { deferContent: booleanQueryValue(args.deferContent) }
       : {}),
     ...(args.includeNestedRows !== undefined
-      ? { includeNestedRows: args.includeNestedRows }
+      ? { includeNestedRows: booleanQueryValue(args.includeNestedRows) }
       : {}),
     ...(args.segmentLimit !== undefined
-      ? { segmentLimit: args.segmentLimit }
+      ? { segmentLimit: decimalQueryValue(args.segmentLimit) }
       : {}),
     ...(args.beforeAnchorSeq !== undefined
-      ? { beforeAnchorSeq: args.beforeAnchorSeq }
+      ? { beforeAnchorSeq: decimalQueryValue(args.beforeAnchorSeq) }
       : {}),
     ...(args.beforeAnchorId !== undefined
       ? { beforeAnchorId: args.beforeAnchorId }
@@ -1380,6 +1571,31 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
       );
     },
   };
+  const environments: ThreadEnvironmentsArea = {
+    async list(input) {
+      return transport.readJson(
+        transport.api.v1.threads[":id"].environments.$get(
+          { param: { id: input.threadId } },
+          ...signalRequestArgs(input.signal),
+        ),
+      );
+    },
+    async attach(input) {
+      return transport.readJson(
+        transport.api.v1.threads[":id"].environments.$post({
+          param: { id: input.threadId },
+          json: { environmentId: input.environmentId },
+        }),
+      );
+    },
+    async detach(input) {
+      return transport.readJson(
+        transport.api.v1.threads[":id"].environments[":environmentId"].$delete({
+          param: { id: input.threadId, environmentId: input.environmentId },
+        }),
+      );
+    },
+  };
   const tabs: ThreadTabsArea = {
     async get(input) {
       const body = await transport.readJson(
@@ -1489,7 +1705,11 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
     async experimental_listAncestors(input) {
       return transport.readJson(
         transport.api.v1.threads.ancestors.$post(
-          { json: { threadIds: [...input.threadIds] } },
+          {
+            json: {
+              threadIds: requireThreadIds("experimental_listAncestors", input),
+            },
+          },
           ...signalRequestArgs(input.signal),
         ),
       );
@@ -1499,7 +1719,10 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
         transport.api.v1.threads.descendants.$post(
           {
             json: {
-              threadIds: [...input.threadIds],
+              threadIds: requireThreadIds(
+                "experimental_listDescendants",
+                input,
+              ),
               ...(input.includeArchived === undefined
                 ? {}
                 : { includeArchived: input.includeArchived }),
@@ -1516,7 +1739,10 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
       return transport.readJson(
         transport.api.v1.threads.cascade.$post(
           {
-            json: { threadIds: [...input.threadIds], action: input.action },
+            json: {
+              threadIds: requireThreadIds("experimental_listCascade", input),
+              action: input.action,
+            },
           },
           ...signalRequestArgs(input.signal),
         ),
@@ -1567,7 +1793,13 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
       return transport.readJson(
         transport.api.v1.threads["plugin-metadata"].$post(
           {
-            json: { pluginId: input.pluginId, threadIds: [...input.threadIds] },
+            json: {
+              pluginId: input.pluginId,
+              threadIds: requireThreadIds(
+                "experimental_listPluginMetadata",
+                input,
+              ),
+            },
           },
           ...signalRequestArgs(input.signal),
         ),
@@ -1611,6 +1843,25 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
     },
     queue,
     interactions,
+    async sidebarPage(input = {}) {
+      return transport.readJson(
+        transport.api.v1.threads["sidebar-page"].$get(
+          {
+            query: {
+              ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+              ...(input.sectionId === undefined
+                ? {}
+                : { sectionId: input.sectionId }),
+              ...(input.unsectioned ? { unsectioned: "true" as const } : {}),
+              ...(input.limit === undefined
+                ? {}
+                : { limit: String(input.limit) }),
+            },
+          },
+          ...signalRequestArgs(input.signal),
+        ),
+      );
+    },
     async list(input) {
       return transport.readJson(
         transport.api.v1.threads.$get(
@@ -1696,7 +1947,7 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
         transport.api.v1.threads[":id"]["prompt-history"].$get(
           {
             param: { id: input.threadId },
-            query: { limit: input.limit },
+            query: { limit: decimalQueryValue(input.limit) },
           },
           ...signalRequestArgs(input.signal),
         ),
@@ -1732,10 +1983,10 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
     },
     async send(input) {
       return transport.readJson(
-        transport.api.v1.threads[":id"].send.$post({
-          param: { id: input.threadId },
-          json: sendJson(input),
-        }),
+        transport.api.v1.threads[":id"].send.$post(
+          { param: { id: input.threadId }, json: sendJson(input) },
+          { headers: { [IDEMPOTENCY_KEY_HEADER]: createIdempotencyKey() } },
+        ),
       );
     },
     async restoreEnvironment(input) {
@@ -1797,6 +2048,7 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
     },
     tabs,
     experimental_backgroundTasks: backgroundTasks,
+    experimental_environments: environments,
     async context(input) {
       return transport.readJson(
         transport.api.v1.threads[":id"].context.$get(
@@ -1821,14 +2073,14 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
             param: { id: input.threadId },
             query: {
               turnId: input.turnId,
-              sourceSeqStart: input.sourceSeqStart,
-              sourceSeqEnd: input.sourceSeqEnd,
+              sourceSeqStart: decimalQueryValue(input.sourceSeqStart),
+              sourceSeqEnd: decimalQueryValue(input.sourceSeqEnd),
               ...(input.beforeCursor === undefined
                 ? {}
                 : { beforeCursor: input.beforeCursor }),
               ...(input.deferContent === undefined
                 ? {}
-                : { deferContent: input.deferContent }),
+                : { deferContent: booleanQueryValue(input.deferContent) }),
               ...(input.itemId === undefined ? {} : { itemId: input.itemId }),
             },
           },
@@ -1841,7 +2093,10 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
         transport.api.v1.threads[":id"]["thread-storage"].files.$get(
           {
             param: { id: input.threadId },
-            query: { query: input.query, limit: input.limit },
+            query: {
+              query: input.query,
+              limit: decimalQueryValue(input.limit),
+            },
           },
           ...signalRequestArgs(input.signal),
         ),
@@ -1864,9 +2119,9 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
             param: { id: input.threadId },
             query: {
               query: input.query,
-              limit: input.limit,
-              includeFiles: input.includeFiles,
-              includeDirectories: input.includeDirectories,
+              limit: decimalQueryValue(input.limit),
+              includeFiles: booleanQueryValue(input.includeFiles),
+              includeDirectories: booleanQueryValue(input.includeDirectories),
             },
           },
           ...signalRequestArgs(input.signal),

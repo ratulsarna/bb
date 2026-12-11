@@ -5,10 +5,12 @@ export * from "./thread/thread-read-state.js";
 export * from "./codepoint-compare.js";
 export * from "./environment-providers.js";
 export * from "./sidebar/projectThreadGroups.js";
+export * from "./sidebar/sidebar-project-thread.js";
 export * from "./sidebar/threadReadState.js";
 export * from "./sidebar/neighbor-reorder.js";
 
 export * from "./prompt/create-resource-prompts.js";
+export * from "./prompt/plugin-create-templates.js";
 export * from "./prompt/prompt-draft.js";
 export * from "./prompt/follow-up-submit-mode.js";
 export * from "./prompt/threadDetailPromptSubmission.js";
@@ -43,6 +45,7 @@ export * from "./terminal/terminal-websocket-transport.js";
 export * from "./terminal/terminal-websocket-path.js";
 
 export * from "./file-preview.js";
+export * from "./file-preview-content.js";
 export * from "./panel/fixed-panel-tabs-state.js";
 export * from "./panel/secondaryPanelTabState.js";
 export * from "./panel/array-move.js";

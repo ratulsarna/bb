@@ -4,9 +4,19 @@ import {
   type MachineEnrollmentOptions,
 } from "./machine-enrollment.js";
 import { Command } from "commander";
-import { jsonValueSchema, type Host, type JsonValue } from "@bb/domain";
+import {
+  jsonValueSchema,
+  MACHINE_KINDS,
+  MANUAL_MACHINE_PROVIDER_ID,
+  type Host,
+  type JsonValue,
+  type MachineKind,
+} from "@bb/domain";
 import { action, CliExitError } from "../action.js";
-import type { HostProviderCliInstallResult } from "@bb/sdk";
+import type {
+  HostEnrollmentCommandResult,
+  HostProviderCliInstallResult,
+} from "@bb/sdk";
 import { createCliBbSdk } from "../client.js";
 import {
   outputJson,
@@ -43,6 +53,49 @@ interface MachineMutationCommandOptions extends MachineListCommandOptions {
 
 interface MachineRemoveCommandOptions extends MachineMutationCommandOptions {
   force?: boolean;
+}
+
+interface MachineSetCommandOptions extends MachineListCommandOptions {
+  kind?: MachineKind | "detected";
+  warnWhenOffline?: "on" | "off" | "default";
+}
+
+export function parseMachineKindOption(
+  value: string,
+): MachineKind | "detected" {
+  const kind = value.trim().toLowerCase();
+  if (kind === "detected") return kind;
+  const match = MACHINE_KINDS.find((candidate) => candidate === kind);
+  if (match === undefined) {
+    throw new Error(
+      `--kind must be one of ${MACHINE_KINDS.join(", ")} or detected, not '${value}'.`,
+    );
+  }
+  return match;
+}
+
+export function parseOfflineWarningOption(
+  value: string,
+): "on" | "off" | "default" {
+  const setting = value.trim().toLowerCase();
+  switch (setting) {
+    case "on":
+    case "off":
+    case "default":
+      return setting;
+    default:
+      throw new Error(
+        `--warn-when-offline must be on, off or default, not '${value}'.`,
+      );
+  }
+}
+
+export function formatMachineSettings(host: Host): string {
+  const kind = host.kind ?? "unknown";
+  const kindSource = host.kindOverride === null ? "detected" : "set";
+  const warning = host.warnWhenOffline ? "on" : "off";
+  const warningSource = host.notifyWhenOffline === null ? "default" : "set";
+  return `Machine ${host.id}: type ${kind} (${kindSource}), warn when offline ${warning} (${warningSource})`;
 }
 
 interface MachineProviderInstallOptions extends MachineListCommandOptions {
@@ -87,6 +140,37 @@ async function waitForMachineLifecycle(args: {
     host = await args.getHost();
   }
   return host;
+}
+
+async function waitForEnrollmentCommand(args: {
+  host: Host;
+  getEnrollmentCommand: (
+    hostId: string,
+  ) => Promise<HostEnrollmentCommandResult>;
+  getHost: (hostId: string) => Promise<Host>;
+}): Promise<{ host: Host; enrollment: HostEnrollmentCommandResult }> {
+  let host = args.host;
+  const deadline = Date.now() + MACHINE_LIFECYCLE_TIMEOUT_MS;
+  while (host.lifecycle.phase === "creating") {
+    const enrollment = await args.getEnrollmentCommand(host.id);
+    if (enrollment !== null) return { host, enrollment };
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Timed out after ${MACHINE_LIFECYCLE_TIMEOUT_MS / 1000} seconds waiting for the enrollment command of machine ${host.id}`,
+      );
+    }
+    await new Promise<void>((resolve) =>
+      setTimeout(resolve, MACHINE_LIFECYCLE_POLL_MS),
+    );
+    host = await args.getHost(host.id);
+  }
+  if (host.lifecycle.phase !== "active") {
+    throw new Error(
+      host.lifecycle.message ??
+        `Machine entered the ${host.lifecycle.phase} phase`,
+    );
+  }
+  return { host, enrollment: null };
 }
 
 export function providerCliInstallFailure(
@@ -266,7 +350,10 @@ export function registerMachineCommands(
       "Reuse a stable key when retrying creation",
     )
     .option("--inputs <JSON>", "Provider inputs as JSON")
-    .option("--json", "Print machine-readable JSON output")
+    .option(
+      "--json",
+      "Print machine-readable JSON output; with --no-wait, include a manual machine's enrollment command",
+    )
     .action(
       action(async (opts: MachineCreateCommandOptions) => {
         const machineProviderId = parseProviderCliKey(opts.provider);
@@ -294,7 +381,27 @@ export function registerMachineCommands(
             signal: controller.signal,
           });
           if (!opts.wait) {
-            if (!outputJson(opts, host)) console.log(host.id);
+            if (!opts.json) {
+              console.log(host.id);
+              return;
+            }
+            const created =
+              host.machineProviderId === MANUAL_MACHINE_PROVIDER_ID
+                ? await waitForEnrollmentCommand({
+                    host,
+                    getEnrollmentCommand: (hostId) =>
+                      sdk.hosts.experimental_getEnrollmentCommand({
+                        hostId,
+                        signal: controller.signal,
+                      }),
+                    getHost: (hostId) =>
+                      sdk.hosts.get({ hostId, signal: controller.signal }),
+                  })
+                : { host, enrollment: null };
+            printJsonResult({
+              ...created.host,
+              enrollment: created.enrollment,
+            });
             return;
           }
           let enrollmentCommandShown = false;
@@ -472,6 +579,51 @@ export function registerMachineCommands(
           console.log(`Machine ${host.id} renamed to ${host.name}`);
         },
       ),
+    );
+
+  machine
+    .command("set <id-or-name>")
+    .description(
+      "Set a machine's type, or whether bb warns while it is offline",
+    )
+    .option(
+      "--kind <kind>",
+      "laptop, desktop, server or cloud; detected goes back to the type bb detected",
+      parseMachineKindOption,
+    )
+    .option(
+      "--warn-when-offline <setting>",
+      "on, off, or default (off for laptops, on for every other type)",
+      parseOfflineWarningOption,
+    )
+    .option("--json", "Print machine-readable JSON output")
+    .action(
+      action(async (target: string, opts: MachineSetCommandOptions) => {
+        if (opts.kind === undefined && opts.warnWhenOffline === undefined) {
+          throw new Error("Give --kind, --warn-when-offline, or both.");
+        }
+        const sdk = createCliBbSdk(getUrl());
+        const hostId = await resolveMachineHostId({
+          serverUrl: getUrl(),
+          target,
+        });
+        const host = await sdk.hosts.update({
+          hostId,
+          ...(opts.kind === undefined
+            ? {}
+            : { kindOverride: opts.kind === "detected" ? null : opts.kind }),
+          ...(opts.warnWhenOffline === undefined
+            ? {}
+            : {
+                notifyWhenOffline:
+                  opts.warnWhenOffline === "default"
+                    ? null
+                    : opts.warnWhenOffline === "on",
+              }),
+        });
+        if (outputJson(opts, host)) return;
+        console.log(formatMachineSettings(host));
+      }),
     );
 
   machine
@@ -680,6 +832,13 @@ export function registerMachineCommands(
     );
 }
 
+export function formatMachineOs(os: Host["os"]): string {
+  if (os === null) return "";
+  return [os.name ?? os.id ?? os.family, os.version]
+    .filter((part) => part !== null)
+    .join(" ");
+}
+
 function printMachineTable(hosts: Host[], serverHostId: string | null): void {
   const now = Date.now();
   const rows = hosts.map((host) => [
@@ -687,6 +846,8 @@ function printMachineTable(hosts: Host[], serverHostId: string | null): void {
     host.id === serverHostId ? "server" : "",
     host.id,
     host.type,
+    host.kind ?? "",
+    formatMachineOs(host.os),
     host.status,
     host.route?.displayName ?? "",
     host.machineProviderId ?? "user-enrolled",
@@ -699,12 +860,14 @@ function printMachineTable(hosts: Host[], serverHostId: string | null): void {
         "Role",
         "ID",
         "Type",
+        "Kind",
+        "OS",
         "Status",
         "Route",
         "Provider",
         "Last seen",
       ],
-      colWidths: columnWidths(rows, [4, 4, 2, 4, 6, 5, 8, 9]),
+      colWidths: columnWidths(rows, [4, 4, 2, 4, 4, 2, 6, 5, 8, 9]),
       trimTrailingWhitespace: true,
     },
     rows,
@@ -719,7 +882,7 @@ function printMachineRecoveryHints(hosts: readonly Host[]): void {
     console.log(
       blocker === null
         ? `\n${host.name} (${host.id}): ${host.lifecycle.message ?? "Needs recovery."} Inspect the machine, then run bb machine retry-cleanup ${host.id}.`
-        : `\n${host.name} (${host.id}): waiting on environment ${blocker}, whose cleanup needs recovery. Inspect the workspace, then run bb environment cleanup ${blocker} --recover.`,
+        : `\n${host.name} (${host.id}): waiting on environment ${blocker}, whose cleanup needs recovery. Inspect its folder, then run bb environment cleanup ${blocker} --recover.`,
     );
   }
 }

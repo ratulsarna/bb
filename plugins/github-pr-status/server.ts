@@ -631,11 +631,22 @@ export default function githubPrStatusPlugin(bb: BbPluginApi): void {
   }
   for (const event of ["thread.idle", "thread.failed"] as const) {
     bb.events.on(event, async ({ thread }) => {
-      const environmentId = thread.environmentId;
-      if (environmentId === null || !store.isWatched(environmentId)) return;
-      if (!store.hasPullRequest(environmentId))
-        store.refresh(environmentId, true);
-      else if (await turnRanGh(thread.id)) store.recheck(environmentId);
+      const environmentIds = [
+        ...(thread.environmentId === null ? [] : [thread.environmentId]),
+        ...thread.workEnvironmentIds,
+      ];
+      let ranGh: boolean | undefined;
+      for (const environmentId of environmentIds) {
+        const watched = store.isWatched(environmentId);
+        if (watched && !store.hasPullRequest(environmentId)) {
+          store.refresh(environmentId, true);
+          continue;
+        }
+        ranGh ??= await turnRanGh(thread.id);
+        if (!ranGh) continue;
+        if (watched) store.recheck(environmentId);
+        else void store.check(environmentId);
+      }
     });
   }
 

@@ -17,6 +17,7 @@ import { assertProviderAcceptsPromptActions } from "../providers/provider-plan-c
 
 interface AcceptThreadSendRequestArgs {
   payload: SendMessageRequest;
+  senderUserId: string | null;
   thread: Thread;
 }
 
@@ -42,8 +43,9 @@ export async function acceptThreadSendRequest(
       queuePayload: { kind: "inline" },
       pluginSubmission: null,
       systemNotice: null,
-      origin: null,
-      originPluginId: null,
+      origin: request.originPluginId === undefined ? null : "plugin",
+      originPluginId: request.originPluginId ?? null,
+      senderUserId: args.senderUserId,
       startedOnBehalfOf: null,
       trigger: "user",
     });
@@ -84,6 +86,7 @@ export async function acceptThreadSendRequest(
         systemNotice: null,
         origin: payload.originPluginId === undefined ? null : "plugin",
         originPluginId: payload.originPluginId ?? null,
+        senderUserId: args.senderUserId,
         startedOnBehalfOf: null,
         trigger: "user",
       }),

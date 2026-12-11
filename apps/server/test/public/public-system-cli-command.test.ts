@@ -2,10 +2,15 @@ import { describe, expect, it } from "vitest";
 import type { SystemCliCommandStatus } from "@bb/server-contract";
 import type { CliCommandService } from "../../src/services/system/cli-command.js";
 import { readJson } from "../helpers/json.js";
-import { withTestHarness } from "../helpers/test-app.js";
+import { withTestHarness, type TestAppHarness } from "../helpers/test-app.js";
 
 const API = "/api/v1/system/cli-command";
-const MACHINE_HEADERS = { "x-bb-gate-auth": "machine" };
+function machineHeaders(harness: TestAppHarness): Record<string, string> {
+  return {
+    "x-bb-gate-auth": "machine",
+    "x-bb-tunnel-marker": harness.deps.access.tunnelMarker,
+  };
+}
 
 function recordingService(): {
   calls: string[];
@@ -59,32 +64,12 @@ describe("/api/v1/system/cli-command", () => {
       });
     }));
 
-  it("installs and removes through the service and returns the new status", () => {
-    const { calls, service } = recordingService();
-    return withTestHarness({ cliCommandService: service }, async (harness) => {
-      const installed = await harness.app.request(`${API}/install`, {
-        method: "POST",
-      });
-      expect(installed.status).toBe(200);
-      expect(await readJson(installed)).toMatchObject({
-        installedPath: "/home/me/.local/bin/bb",
-        onPath: true,
-      });
-
-      const removed = await harness.app.request(`${API}/remove`, {
-        method: "POST",
-      });
-      expect(await readJson(removed)).toMatchObject({ installedPath: null });
-      expect(calls).toEqual(["install", "remove"]);
-    });
-  });
-
   it("does not let machine credentials change the server computer's PATH", () => {
     const { calls, service } = recordingService();
     return withTestHarness({ cliCommandService: service }, async (harness) => {
       for (const action of ["install", "remove"]) {
         const response = await harness.app.request(`${API}/${action}`, {
-          headers: MACHINE_HEADERS,
+          headers: machineHeaders(harness),
           method: "POST",
         });
         expect(response.status).toBe(403);

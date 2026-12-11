@@ -421,6 +421,7 @@ export async function editThreadMessage(
   args: {
     environment: Parameters<typeof requireReadyThreadEnvironment>[0];
     payload: EditMessageRequest;
+    senderUserId: string | null;
     thread: Thread;
   },
 ): Promise<EditMessageResponse> {
@@ -678,8 +679,9 @@ export async function editThreadMessage(
       queuePayload: { kind: "inline" },
       pluginSubmission: null,
       systemNotice: null,
-      origin: null,
-      originPluginId: null,
+      origin: sendPayload.originPluginId === undefined ? null : "plugin",
+      originPluginId: sendPayload.originPluginId ?? null,
+      senderUserId: args.senderUserId,
       startedOnBehalfOf: null,
       trigger: "user",
     });

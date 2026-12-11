@@ -56,25 +56,27 @@ describe("branch option listing across ref changes", () => {
 
   it("drops a branch deleted from packed-refs after the refs were last listed", async () => {
     const repo = await newRepo();
-    await runGit(["branch", "packed-only"], { cwd: repo });
-    await runGit(["pack-refs", "--all"], { cwd: repo });
+    const gitDir = path.join(repo, ".git");
+    const main = await fs.readFile(
+      path.join(gitDir, "refs/heads/main"),
+      "utf8",
+    );
+    const packedRefs = path.join(gitDir, "packed-refs");
+    await fs.writeFile(packedRefs, `${main.trim()} refs/heads/packed-only\n`);
     await ageRefStore(repo);
     expect((await listNames(repo)).local).toEqual(["main", "packed-only"]);
 
-    await runGit(["branch", "-D", "packed-only"], { cwd: repo });
+    await fs.writeFile(packedRefs, "");
 
     expect((await listNames(repo)).local).toEqual(["main"]);
   });
 
   it("lists branches of a remote fetched for the first time after the refs were last listed", async () => {
     const repo = await newRepo();
-    const remote = await makeTempDir("bb-branch-options-cache-remote-");
-    await runGit(["init", "--bare", "-q"], { cwd: remote });
-    await runGit(["push", "-q", remote, "main"], { cwd: repo });
     await ageRefStore(repo);
     expect((await listNames(repo)).remote).toEqual([]);
 
-    await runGit(["remote", "add", "upstream", remote], { cwd: repo });
+    await runGit(["remote", "add", "upstream", "."], { cwd: repo });
     await runGit(["fetch", "-q", "upstream"], { cwd: repo });
 
     expect((await listNames(repo)).remote).toEqual(["upstream/main"]);

@@ -64,6 +64,7 @@ const SYSTEM_CONFIG = systemConfigResponseSchema.parse({
   performanceDiagnosticsAvailable: false,
   generalSettings: defaultAppSettings,
   experiments: { ...defaultExperiments },
+  requireSignIn: false,
   appearance: defaultAppTheme,
   featureFlags: defaultFeatureFlags,
   serverUrl: "https://demo.invalid",
@@ -217,6 +218,7 @@ function createUiPreferences(): UiPreferenceEntries {
       "threadRail.outlineProvider",
     ),
     "fileOpener.byExtension": uiPreferenceEntry("fileOpener.byExtension"),
+    "fileOpener.byFilename": uiPreferenceEntry("fileOpener.byFilename"),
     "codeFence.byLanguage": uiPreferenceEntry("codeFence.byLanguage"),
     "messageDirective.byName": uiPreferenceEntry("messageDirective.byName"),
     "infoPanel.collapsedSections": uiPreferenceEntry(

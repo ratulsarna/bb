@@ -153,7 +153,7 @@ describe("bindSdkToPlugin", () => {
     expect(queryClient.getQueryData(threadQueryKey("thr_fork"))).toEqual(fork);
   });
 
-  it("keeps an explicit non-plugin origin and an explicit plugin id", async () => {
+  it("keeps an explicit non-plugin origin and always names the bound plugin", async () => {
     const { sdk, queryClient, threads } = makeSdk();
     const bound = bindSdkToPlugin(sdk, "thread-list", queryClient);
     await bound.threads.spawn({ prompt: "hi", origin: "user" } as never);
@@ -169,7 +169,7 @@ describe("bindSdkToPlugin", () => {
     expect(threads.spawn).toHaveBeenLastCalledWith({
       prompt: "hi",
       origin: "plugin",
-      originPluginId: "other",
+      originPluginId: "thread-list",
     });
     await bound.threads.spawn({
       prompt: "hi",
@@ -181,26 +181,6 @@ describe("bindSdkToPlugin", () => {
       origin: "plugin",
       originPluginId: "thread-list",
       pluginMetadata: { note: 1 },
-    });
-  });
-
-  it("defaults the plugin id on metadata calls without hiding an explicit one", async () => {
-    const { sdk, queryClient, threads } = makeSdk();
-    const bound = bindSdkToPlugin(sdk, "thread-list", queryClient);
-    await bound.threads.getPluginMetadata({ threadId: "thr_1" });
-    expect(threads.getPluginMetadata).toHaveBeenCalledWith({
-      threadId: "thr_1",
-      pluginId: "thread-list",
-    });
-    await bound.threads.updatePluginMetadata({
-      threadId: "thr_1",
-      pluginId: "other",
-      set: { a: 1 },
-    });
-    expect(threads.updatePluginMetadata).toHaveBeenCalledWith({
-      threadId: "thr_1",
-      pluginId: "other",
-      set: { a: 1 },
     });
   });
 

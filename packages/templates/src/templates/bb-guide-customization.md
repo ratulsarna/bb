@@ -93,7 +93,8 @@ General. Machine-related keys (`machineServerUrl`, `serverAccessOrder`,
 in `bb guide machines`; prefer `bb server access` for the route keys.
 
 - `showDiagnosticEvents` (default false) shows provider environment resolution
-  and unhandled provider events in the timeline. Warnings, errors, and model
+  (variable names and sources; values only where a plugin records them) and
+  unhandled provider events in the timeline. Warnings, errors, and model
   fallback stay visible either way.
 - `steerActiveThreadOnEnter` (default true for a new install; an earlier
   install with saved settings or work keeps false): when on, Enter steers a
@@ -154,8 +155,8 @@ in `bb guide machines`; prefer `bb server access` for the route keys.
 
 `bb settings replay-onboarding` clears `onboardingCompletedAt`, so the
 first-run setup guide (connect an agent, add projects, pick plugins, set up
-devices) shows again in every open client. Settings → General → Setup guide has
-the same button.
+devices) shows again in every open client. Settings → Help & community →
+Setup guide has the same button.
 
 `bb settings usage --refresh` fetches fresh provider usage; ordinary reads may
 reuse results for 10 seconds. The SDK equivalent is
@@ -226,13 +227,34 @@ gate a feature are documented with it: `serverMove` in `bb guide machines`,
 thread's prompt cache has expired and its context holds at least 100k tokens;
 see `bb guide thread-messaging` for `--compact-first`.
 `serverRoutes` lets machines learn every available server access route and
-connect over the first one that answers; see Server access in
-`bb guide machines`. It defaults on for early adopters.
+connect over the first one that answers, and adds Settings → Devices, where
+`bb access require-sign-in on` makes every device other than the server machine
+sign in with a pairing code; see Server access and Sign in other devices in
+`bb guide machines`. It defaults on for early adopters. Turning it off, or on
+again, also turns Require sign-in off.
 `pluginUpdates` lists plugin updates on Settings → Updates with Update and
 Update all, and counts them in the sidebar updates badge; see `bb guide plugins`.
+`inlineVisEmbedAssets` embeds the images, media, scripts and stylesheets an
+HTML file shown with `::inline-vis` references into the page, so they load
+over bb connect. It defaults on for early adopters.
+`replyToThreads` shows the Bulk reply plugin's Reply to N threads in the
+sidebar selection menu, one composer that sends a follow-up to every selected
+thread; `bb bulk-reply send` does the same from the CLI. It defaults on for
+early adopters.
+`bbHarness` adds bb harness to the model picker: an agent that runs inside the
+bb server and reaches machines only through its tools, so a thread needs no
+project and no machine. It defaults on for early adopters. While it is off, the
+bb harness plugin registers nothing and its threads can be read but not
+continued.
+`mcpGateway` turns on the MCP connections plugin: connect an MCP server to bb
+once with `bb mcp-gateway add <url>` and call its tools from any thread. While
+it is off the plugin registers nothing and stored connections are kept. The
+`mcp-gateway` skill has the commands. It defaults on for early adopters.
 `bb settings general earlyAdopter on` (Settings → Experiments → Become an early
 adopter) turns on the experiments marked Early adopter, currently
-`compactExpiredCache`, `pluginUpdates`, and `serverRoutes`; an experiment you set yourself keeps your value.
+`compactExpiredCache`, `pluginUpdates`, `serverRoutes`, `inlineVisEmbedAssets`,
+`replyToThreads`, `bbHarness`, and `mcpGateway`; an experiment you set yourself keeps your
+value.
 
 Launcher settings
 
@@ -365,8 +387,10 @@ Automatic uses the first plugin you installed (by plugin id), then bb's own
 (bundled or from bb's official marketplace), then bb's built-in view. Besides the thread list, navigation and composer
 keys, the picks are `diff.provider`, `sourceCode.provider` and
 `threadHeader.titleProvider` (each also takes `__builtin__` for bb's own), and
-the JSON maps `fileOpener.byExtension`, `codeFence.byLanguage` and
-`messageDirective.byName`, where a missing key means Automatic. A message
+the JSON maps `fileOpener.byExtension`, `fileOpener.byFilename` (for files
+an opener claims by whole name, such as `dockerfile` or `.env`),
+`codeFence.byLanguage` and `messageDirective.byName`, where a missing key
+means Automatic. A message
 directive several plugins claim has no automatic winner: it shows a plugin
 picker in the message until you pick one there or, for example, with
 `bb settings ui set messageDirective.byName '{"task":"tasks/task"}'`. Each

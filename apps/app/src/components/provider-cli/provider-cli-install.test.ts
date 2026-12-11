@@ -1,8 +1,9 @@
-import { QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import type { ProviderCliInstallEvent } from "@bb/host-daemon-contract";
 import type { HostProviderCliInstallJob } from "@bb/server-contract";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BbHttpError, BbRequestTimeoutError } from "@bb/sdk/browser";
+import { appQueryClient } from "@/lib/app-query-client";
 import { sdk } from "@/lib/sdk";
 import { appToast } from "@/components/ui/app-toast";
 import { recordTelemetryEvent } from "@/components/onboarding/onboarding-telemetry";
@@ -17,7 +18,6 @@ import {
   getProviderCliInstallSnapshot,
   PROVIDER_CLI_FAILURE_LOG_MAX_BYTES,
   PROVIDER_CLI_FAILURE_MAX_ENTRIES,
-  registerProviderCliInstallQueryClient,
   resetProviderCliInstallStoreForTests,
   startProviderCliInstall,
   subscribeProviderCliInstalls,
@@ -47,6 +47,15 @@ vi.mock("@/components/ui/app-toast", () => ({
     warning: vi.fn(),
   },
 }));
+
+vi.mock("@/lib/app-query-client", async () => {
+  const { QueryClient } = await import("@tanstack/react-query");
+  return {
+    appQueryClient: new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    }),
+  };
+});
 
 vi.mock("@/lib/sdk", () => {
   return {
@@ -127,11 +136,9 @@ function installAt(index: number): DeferredInstall {
 
 beforeEach(() => {
   pendingInstalls = [];
-  queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+  queryClient = appQueryClient;
+  queryClient.clear();
   resetProviderCliInstallStoreForTests();
-  registerProviderCliInstallQueryClient(queryClient);
   const settledJobs = new Map<string, HostProviderCliInstallJob>();
   startInstallMock.mockImplementation(
     (args) =>
@@ -184,22 +191,6 @@ describe("buildProviderCliIssue", () => {
     expect(issue).toMatchObject({
       provider: "claude-code",
       action: null,
-      title: "Claude Code update available",
-    });
-  });
-
-  it("describes an update without inventing a target for an unknown channel", () => {
-    const actionable = issueForProvider("claude-code");
-    const issue = buildProviderCliIssue({
-      provider: "claude-code",
-      status: {
-        ...actionable.status,
-        latestVersion: null,
-      },
-    });
-
-    expect(issue).toMatchObject({
-      description: "1.0.0; newer release available",
       title: "Claude Code update available",
     });
   });

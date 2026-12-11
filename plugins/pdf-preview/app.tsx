@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ActivityMotion } from "@/components/ui/activity-motion";
 import {
   definePluginApp,
   experimental_Icon as Icon,
@@ -20,6 +21,7 @@ function PdfFileOpener({ path, source, Original }: PluginFileOpenerProps) {
     [
       path,
       source.environmentId,
+      source.experimental_hostId,
       source.kind,
       source.projectId,
       source.threadId,
@@ -81,7 +83,12 @@ function PdfFileOpener({ path, source, Original }: PluginFileOpenerProps) {
         role="status"
         aria-label={`Loading ${path}`}
       >
-        <Icon name="Spinner" className="size-4 animate-spin" aria-hidden />
+        <ActivityMotion
+          motion="spin"
+          icon="Spinner"
+          iconClassName="size-4"
+          aria-hidden
+        />
         Loading PDF…
       </div>
     );
@@ -95,7 +102,12 @@ function PdfFileOpener({ path, source, Original }: PluginFileOpenerProps) {
           role="status"
           aria-label={`Rendering ${path}`}
         >
-          <Icon name="Spinner" className="size-4 animate-spin" aria-hidden />
+          <ActivityMotion
+            motion="spin"
+            icon="Spinner"
+            iconClassName="size-4"
+            aria-hidden
+          />
           Rendering PDF…
         </div>
       )}

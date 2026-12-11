@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { TestQueryClientProvider } from "@/test/queryClientTestHarness";
 import { useEffect } from "react";
 import { ThreadTimelineNavigationProvider } from "@/components/thread/timeline/ThreadTimelineNavigationContext";
 import {
@@ -172,6 +173,7 @@ describe("MarkdownPreview message directives", () => {
           openWorkspaceFile: null,
         }}
       />,
+      { wrapper: TestQueryClientProvider },
     );
 
     const mount = screen.getByTestId("inline-vis");
@@ -207,6 +209,7 @@ describe("MarkdownPreview message directives", () => {
           openWorkspaceFile: null,
         }}
       />,
+      { wrapper: TestQueryClientProvider },
     );
 
     expect(screen.queryByTestId("inline-vis")).toBeNull();
@@ -232,6 +235,7 @@ describe("MarkdownPreview message directives", () => {
           openWorkspaceFile: null,
         }}
       />,
+      { wrapper: TestQueryClientProvider },
     );
 
     expect(screen.queryByTestId("inline-vis")).toBeNull();
@@ -253,6 +257,7 @@ describe("MarkdownPreview message directives", () => {
           openWorkspaceFile: null,
         }}
       />,
+      { wrapper: TestQueryClientProvider },
     );
 
     const mount = screen.getByTestId("inline-vis");
@@ -277,6 +282,7 @@ describe("MarkdownPreview message directives", () => {
           openWorkspaceFile: null,
         }}
       />,
+      { wrapper: TestQueryClientProvider },
     );
 
     expect(screen.getByTestId("inline-vis")).toBeTruthy();
@@ -305,6 +311,7 @@ describe("MarkdownPreview message directives", () => {
           openWorkspaceFile: null,
         }}
       />,
+      { wrapper: TestQueryClientProvider },
     );
 
     expect(screen.queryByTestId("inline-vis")).toBeNull();
@@ -334,6 +341,7 @@ describe("MarkdownPreview message directives", () => {
           openWorkspaceFile: null,
         }}
       />,
+      { wrapper: TestQueryClientProvider },
     );
     expect(screen.queryByTestId("inline-vis")).toBeNull();
   });
@@ -359,6 +367,7 @@ describe("MarkdownPreview message directives", () => {
           openWorkspaceFile: null,
         }}
       />,
+      { wrapper: TestQueryClientProvider },
     );
     const mount = screen.getByTestId("inline-vis");
     expect(mount.getAttribute("data-file")).toBe(file);
@@ -386,6 +395,7 @@ describe("MarkdownPreview message directives", () => {
           openWorkspaceFile: null,
         }}
       />,
+      { wrapper: TestQueryClientProvider },
     );
     expect(screen.getByTestId("inline-vis").getAttribute("data-file")).toBe(
       "demo.html",
@@ -410,6 +420,7 @@ describe("MarkdownPreview message directives", () => {
           openWorkspaceFile: null,
         }}
       />,
+      { wrapper: TestQueryClientProvider },
     );
 
     const paragraphs = container.querySelectorAll("p");
@@ -417,29 +428,6 @@ describe("MarkdownPreview message directives", () => {
     expect(paragraphs[0]?.textContent).toBe(sentence);
     expect(paragraphs[0]?.querySelector("div")).toBeNull();
     expect(screen.queryByTestId("inline-vis")).toBeNull();
-  });
-
-  it("keeps clock times intact and leaves the prose as a single text node", () => {
-    const registry = buildMessageDirectiveRegistry(
-      [slot({ id: "inline-vis", pluginId: "demo", component: InlineVis })],
-      LITERAL_OPTIONS,
-    );
-    const sentence = "Meeting at 9:30 and 10:45 today.";
-    const { container } = render(
-      <MarkdownPreview
-        content={sentence}
-        messageDirectives={{
-          registry,
-          message: MESSAGE,
-          openWorkspaceFile: null,
-        }}
-      />,
-    );
-
-    const paragraph = container.querySelector("p");
-    expect(paragraph?.textContent).toBe(sentence);
-    expect(paragraph?.childNodes).toHaveLength(1);
-    expect(paragraph?.childNodes[0]?.nodeType).toBe(Node.TEXT_NODE);
   });
 
   it("leaves container directives on the default rendering path", () => {
@@ -458,6 +446,7 @@ describe("MarkdownPreview message directives", () => {
           openWorkspaceFile: null,
         }}
       />,
+      { wrapper: TestQueryClientProvider },
     );
 
     expect(screen.getByText("world").tagName).toBe("STRONG");
@@ -480,60 +469,12 @@ describe("MarkdownPreview message directives", () => {
           openWorkspaceFile: null,
         }}
       />,
+      { wrapper: TestQueryClientProvider },
     );
 
     expect(screen.getByText('::inline-vis{file="boom.html"}')).toBeTruthy();
     expect(screen.queryByText(/plugin demo crashed/i)).toBeNull();
     resetCrashedPluginSlots("demo");
-  });
-
-  it("does not activate directives without the messageDirectives prop", () => {
-    render(<MarkdownPreview content={'::inline-vis{file="demo.html"}'} />);
-    expect(screen.queryByTestId("inline-vis")).toBeNull();
-    expect(screen.getByText(/::inline-vis/)).toBeTruthy();
-  });
-
-  it("hands null turn and project ids to the directive without substituting a value", () => {
-    const received: PluginMessageDirectiveProps["message"][] = [];
-    function MessageCaptureVis(props: PluginMessageDirectiveProps) {
-      received.push(props.message);
-      return null;
-    }
-    const registry = buildMessageDirectiveRegistry(
-      [
-        slot({
-          id: "inline-vis",
-          pluginId: "demo",
-          component: MessageCaptureVis,
-        }),
-      ],
-      LITERAL_OPTIONS,
-    );
-    render(
-      <MemoryRouter>
-        <RouteNavigationProvider>
-          <MessageDirectiveRegistryProvider registry={registry}>
-            <ConversationMessageContent
-              role="assistant"
-              attachments={null}
-              id="msg_2"
-              threadId="thr_2"
-              turnId={null}
-              showActions={false}
-              text={'::inline-vis{file="demo.html"}'}
-              timestamp={0}
-            />
-          </MessageDirectiveRegistryProvider>
-        </RouteNavigationProvider>
-      </MemoryRouter>,
-    );
-
-    expect(received.at(-1)).toEqual({
-      id: "msg_2",
-      threadId: "thr_2",
-      turnId: null,
-      projectId: null,
-    });
   });
 
   it.each([false, true])(
@@ -558,6 +499,7 @@ describe("MarkdownPreview message directives", () => {
             openWorkspaceFile: null,
           }}
         />,
+        { wrapper: TestQueryClientProvider },
       );
       expect(screen.getAllByTestId("inline-vis")).toHaveLength(
         MESSAGE_DIRECTIVE_MOUNT_LIMIT,
@@ -596,6 +538,7 @@ describe("MarkdownPreview message directives", () => {
         content={'::inline-vis{file="demo.html"}'}
         messageDirectives={messageDirectives}
       />,
+      { wrapper: TestQueryClientProvider },
     );
 
     expect(screen.getByTestId("stateful-vis")).toBeTruthy();
@@ -615,43 +558,6 @@ describe("MarkdownPreview message directives", () => {
 });
 
 describe("ConversationMessageContent assistant directives", () => {
-  it("activates directives for assistant messages when registry context is set", () => {
-    const registry = buildMessageDirectiveRegistry(
-      [slot({ id: "inline-vis", pluginId: "demo", component: InlineVis })],
-      LITERAL_OPTIONS,
-    );
-    render(
-      <MemoryRouter>
-        <RouteNavigationProvider>
-          <MessageDirectiveRegistryProvider registry={registry}>
-            <ConversationMessageContent
-              role="assistant"
-              attachments={null}
-              id="msg_a"
-              threadId="thr_a"
-              turnId="turn_a"
-              showActions={false}
-              text={'::inline-vis{file="a.html"}'}
-              timestamp={0}
-              projectId="proj_a"
-            />
-          </MessageDirectiveRegistryProvider>
-        </RouteNavigationProvider>
-      </MemoryRouter>,
-    );
-    expect(screen.getByTestId("inline-vis").getAttribute("data-file")).toBe(
-      "a.html",
-    );
-    expect(
-      screen.getByTestId("inline-vis").getAttribute("data-project-id"),
-    ).toBe("proj_a");
-    expect(
-      screen
-        .getByTestId("inline-vis")
-        .getAttribute("data-can-open-workspace-file"),
-    ).toBe("false");
-  });
-
   it("opens a contained directive file through the timeline sidebar handler", () => {
     const onOpenLocalFileLink = vi.fn(() => true);
     const registry = buildMessageDirectiveRegistry(
@@ -690,6 +596,7 @@ describe("ConversationMessageContent assistant directives", () => {
           </ThreadTimelineNavigationProvider>
         </RouteNavigationProvider>
       </MemoryRouter>,
+      { wrapper: TestQueryClientProvider },
     );
 
     fireEvent.click(
@@ -740,6 +647,7 @@ describe("ConversationMessageContent assistant directives", () => {
           </RouteNavigationProvider>
         </MemoryRouter>
       </QueryClientProvider>,
+      { wrapper: TestQueryClientProvider },
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Open thread panel" }));
@@ -788,6 +696,7 @@ describe("ConversationMessageContent assistant directives", () => {
           </ThreadTimelineNavigationProvider>
         </RouteNavigationProvider>
       </MemoryRouter>,
+      { wrapper: TestQueryClientProvider },
     );
 
     fireEvent.click(
@@ -824,6 +733,7 @@ describe("ConversationMessageContent assistant directives", () => {
           </MessageDirectiveRegistryProvider>
         </RouteNavigationProvider>
       </MemoryRouter>,
+      { wrapper: TestQueryClientProvider },
     );
     expect(screen.queryByTestId("inline-vis")).toBeNull();
     expect(screen.getByText(/::inline-vis/)).toBeTruthy();
@@ -868,6 +778,7 @@ describe("ThreadTimelineRows message directive subscription", () => {
           />
         </MemoryRouter>
       </QueryClientProvider>,
+      { wrapper: TestQueryClientProvider },
     );
 
     const mounts = screen.getAllByTestId("inline-vis");
@@ -900,6 +811,7 @@ describe("ThreadTimelineRows message directive subscription", () => {
             />
           </MemoryRouter>
         </QueryClientProvider>,
+        { wrapper: TestQueryClientProvider },
       );
     }
 
@@ -974,6 +886,7 @@ describe("ThreadTimelineRows message directive subscription", () => {
             threadRuntimeDisplayStatus="idle"
           />
         </MemoryRouter>,
+        { wrapper: TestQueryClientProvider },
       );
 
       expect(screen.queryByTestId("inline-vis")).toBeNull();

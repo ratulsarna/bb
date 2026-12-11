@@ -133,7 +133,7 @@ export function createClaudeAdapter(options: {
           );
           if (quota !== null) context.quotas.put(quota);
         } else {
-          result = { kind: "failed", retryAt: null };
+          result = { kind: "failed" };
         }
       } else {
         result = await failedUsageRefresh(response, context.now());
@@ -173,6 +173,9 @@ export function createClaudeAdapter(options: {
         { type: "error", error: { type, message } },
         { status, headers },
       );
+    },
+    quotaExhaustedResponse(message, _resetAt, headers) {
+      return this.errorResponse(429, message, headers);
     },
   };
 }

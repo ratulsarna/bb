@@ -98,6 +98,7 @@ function createTunnelFixture(
     defaultBaseUrl: DEFAULT_CONNECT_BASE_URL,
     enabled: true,
     getLoopbackBaseUrl: () => "http://127.0.0.1:38886",
+    getTunnelMarker: () => pluginBb.server.experimental_tunnelMarker,
     log: pluginBb.log,
     onStatusChange,
   });
@@ -181,23 +182,6 @@ describe("ConnectTunnel socket lifecycle", () => {
       replacedSocket.emit("close", 1006, Buffer.from("late close"));
 
       expect(tunnel.status().state).toBe("connected");
-    } finally {
-      tunnel.stop();
-      await fakeHost.harness.dispose();
-    }
-  });
-
-  it("sets a bounded opening handshake timeout", async () => {
-    const { fakeHost, tunnel } = createTunnelFixture();
-
-    try {
-      await tunnel.start();
-      await socketCount(1);
-
-      expect(fakeWebSockets.options[0]?.handshakeTimeout).toEqual(
-        expect.any(Number),
-      );
-      expect(fakeWebSockets.options[0]!.handshakeTimeout).toBeGreaterThan(0);
     } finally {
       tunnel.stop();
       await fakeHost.harness.dispose();

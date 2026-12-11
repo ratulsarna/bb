@@ -29,7 +29,7 @@ function Fixture({
   text = "Compare both render paths.",
   nested = false,
 }: {
-  phase: "live" | "completed";
+  phase: "live" | "pending" | "completed";
   id?: string;
   text?: string;
   nested?: boolean;
@@ -57,7 +57,14 @@ function Fixture({
                       reasoningId,
                       completedAt: 13_000,
                     }
-                  : thought,
+                  : {
+                      ...thought,
+                      systemKind: "operation",
+                      operationKind: "reasoning",
+                      detail: text,
+                      status: phase,
+                      completedAt: phase === "completed" ? 13_000 : null,
+                    },
               ]}
               threadRuntimeDisplayStatus="idle"
             />
@@ -74,37 +81,18 @@ afterEach(() => {
 });
 
 describe("reasoning disclosure lifecycle", () => {
-  it.each([
-    { isThinking: false, details: undefined, label: "Working..." },
-    { isThinking: true, details: undefined, label: "Thinking…" },
-    {
-      isThinking: true,
-      details: "Compare both render paths.",
-      label: "Thinking…",
-    },
-  ])(
-    "keeps the $label header height stable",
-    ({ isThinking, details, label }) => {
-      render(
-        <TimelineReasoningExpansionProvider>
-          <TimelineWorkingIndicator isThinking={isThinking} details={details} />
-        </TimelineReasoningExpansionProvider>,
-      );
-
-      expect(screen.getByText(label).closest(".min-h-7")).not.toBeNull();
-    },
-  );
-
   it.each([false, true])(
     "keeps expansion and prose styling on completion (nested: %s)",
     (nested) => {
       const { container, rerender } = render(
         <Fixture phase="live" nested={nested} />,
       );
-      fireEvent.click(screen.getByRole("button", { name: "Thinking…" }));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Compare both render paths." }),
+      );
       expect(
         screen
-          .getByRole("button", { name: "Thinking…" })
+          .getByRole("button", { name: "Compare both render paths." })
           .getAttribute("aria-expanded"),
       ).toBe("true");
       expect(container.querySelector('[data-icon="AiBrain01"]')).toBeNull();
@@ -131,14 +119,41 @@ describe("reasoning disclosure lifecycle", () => {
     const { container, rerender } = render(<Fixture phase="live" text="" />);
     expect(container.querySelector('[data-icon="AiBrain01"]')).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByText("Thinking…")).toBeTruthy();
     rerender(<Fixture phase="live" />);
-    fireEvent.click(screen.getByRole("button", { name: "Thinking…" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Compare both render paths." }),
+    );
     rerender(<Fixture phase="live" id="next-reasoning" />);
     expect(
       screen
-        .getByRole("button", { name: "Thinking…" })
+        .getByRole("button", { name: "Compare both render paths." })
         .getAttribute("aria-expanded"),
     ).toBe("false");
+  });
+
+  it("tracks the latest thinking heading live as multi-section reasoning streams", () => {
+    const { rerender } = render(
+      <Fixture
+        phase="live"
+        text={"**Checking config**\n\nReading package.json."}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "Checking config" }),
+    ).toBeTruthy();
+
+    rerender(
+      <Fixture
+        phase="live"
+        text={
+          "**Checking config**\n\nReading package.json.\n\n**Inspecting tests**\n\nLooking at vitest."
+        }
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "Inspecting tests" }),
+    ).toBeTruthy();
   });
 });
 

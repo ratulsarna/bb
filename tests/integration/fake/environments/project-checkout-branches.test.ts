@@ -47,7 +47,7 @@ async function cloneWithDevBranch(
   return clone;
 }
 
-describe.sequential("project checkout branches", () => {
+describe("project checkout branches", () => {
   it("reads a new branch's diff against the branch it was made from", () =>
     withHarness({ builtinPlugins: ["git"] }, async (harness) => {
       const clone = await cloneWithDevBranch(harness, "merge-base");
@@ -67,7 +67,7 @@ describe.sequential("project checkout branches", () => {
 
       const diff = await getEnvironmentDiff(
         harness.api,
-        harness.serverUrl,
+        harness.server,
         environment.id,
       );
       expect(diff.files).toBe("");
@@ -103,7 +103,7 @@ describe.sequential("project checkout branches", () => {
 
       const diff = await getEnvironmentDiff(
         harness.api,
-        harness.serverUrl,
+        harness.server,
         environment.id,
       );
       expect(diff.files).toBe("A\tthread.txt\n");

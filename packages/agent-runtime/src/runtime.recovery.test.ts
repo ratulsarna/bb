@@ -116,6 +116,7 @@ describe("runtime recovery hints", () => {
     const providerThreadId = await startThread(runtime, "t-archived");
 
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrhint23",
       input: [promptTextInput({ text: "continue" })],
@@ -223,6 +224,7 @@ describe("runtime recovery hints", () => {
     let caught: unknown;
     try {
       await runtime.runTurn({
+        additionalDirectories: [],
         additionalWorkspaceWriteRoots: [],
         clientRequestId: "creq_rcvrhint2f",
         input: [promptTextInput({ text: "never" })],
@@ -304,6 +306,7 @@ describe("runtime recovery hints", () => {
     });
     await startThread(runtime, "t-ladder-stale");
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrrungab",
       input: [promptTextInput({ text: "hold_turn" })],
@@ -318,6 +321,8 @@ describe("runtime recovery hints", () => {
     });
 
     const result = await runtime.steerTurn({
+      interrupt: true,
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrrungac",
       expectedTurnId: turnId,
@@ -350,6 +355,7 @@ describe("runtime recovery hints", () => {
       });
     const providerThreadId = await startThread(runtime, "t-ladder-restart");
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrrungad",
       input: [promptTextInput({ text: "delay:800" })],
@@ -366,6 +372,8 @@ describe("runtime recovery hints", () => {
     let caught: unknown;
     try {
       await runtime.steerTurn({
+        interrupt: true,
+        additionalDirectories: [],
         additionalWorkspaceWriteRoots: [],
         clientRequestId: "creq_rcvrrungaf",
         expectedTurnId: turnId,
@@ -400,6 +408,7 @@ describe("runtime recovery hints", () => {
     expect(record.last("thread/resume")).toBeUndefined();
 
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrrungae",
       input: [promptTextInput({ text: "after restart" })],
@@ -524,6 +533,7 @@ describe("runtime recovery hints", () => {
       });
     const providerThreadId = await startThread(runtime, "t-unarchive-restart");
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrunarab",
       input: [promptTextInput({ text: "delay:800" })],
@@ -539,6 +549,8 @@ describe("runtime recovery hints", () => {
 
     await expect(
       runtime.steerTurn({
+        interrupt: true,
+        additionalDirectories: [],
         additionalWorkspaceWriteRoots: [],
         clientRequestId: "creq_rcvrunarad",
         expectedTurnId: turnId,
@@ -567,6 +579,7 @@ describe("runtime recovery hints", () => {
     expect(record.last("thread/resume")).toBeUndefined();
 
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrunarac",
       input: [promptTextInput({ text: "after restart" })],
@@ -688,6 +701,7 @@ describe("runtime recovery hints", () => {
     await startThread(runtime, "t-rate");
 
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrhint24",
       input: [promptTextInput({ text: "after the wait" })],
@@ -720,6 +734,7 @@ describe("runtime recovery hints", () => {
     let caught: unknown;
     try {
       await runtime.runTurn({
+        additionalDirectories: [],
         additionalWorkspaceWriteRoots: [],
         clientRequestId: "creq_rcvrhint25",
         input: [promptTextInput({ text: "never" })],
@@ -758,6 +773,7 @@ describe("runtime recovery hints", () => {
     let caught: unknown;
     try {
       await runtime.runTurn({
+        additionalDirectories: [],
         additionalWorkspaceWriteRoots: [],
         clientRequestId: "creq_rcvrhint26",
         input: [promptTextInput({ text: "never" })],
@@ -786,6 +802,7 @@ describe("runtime recovery hints", () => {
     const providerThreadId = await startThread(runtime, "t-restart");
 
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrhint29",
       input: [promptTextInput({ text: "recover:restartRecommended" })],
@@ -826,6 +843,7 @@ describe("runtime recovery hints", () => {
     });
     events.splice(0, events.length);
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrhint2a",
       input: [promptTextInput({ text: "after restart" })],
@@ -850,6 +868,7 @@ describe("runtime recovery hints", () => {
     await startThread(runtime, "t-restart-later");
 
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrhintd2",
       input: [
@@ -878,6 +897,7 @@ describe("runtime recovery hints", () => {
 
     events.splice(0, events.length);
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrhintd3",
       input: [promptTextInput({ text: "next turn" })],
@@ -930,6 +950,7 @@ describe("runtime recovery hints", () => {
     expect(record.last("thread/resume")).toBeUndefined();
 
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrhintd5",
       input: [promptTextInput({ text: "after restart" })],
@@ -961,6 +982,7 @@ describe("runtime recovery hints", () => {
     expect(countSpawns(processLog)).toBe(1);
 
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrsibsab",
       input: [promptTextInput({ text: "recover:restartRecommended" })],
@@ -983,6 +1005,7 @@ describe("runtime recovery hints", () => {
       options: fullRuntimeOptions,
     });
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrsibsac",
       input: [promptTextInput({ text: "hold_turn" })],
@@ -1010,6 +1033,8 @@ describe("runtime recovery hints", () => {
     expect(runtime.getActiveTurnId("t-restart-b")).toBe(turnId);
     await expect(
       runtime.steerTurn({
+        interrupt: true,
+        additionalDirectories: [],
         additionalWorkspaceWriteRoots: [],
         clientRequestId: "creq_rcvrsibsad",
         expectedTurnId: turnId,
@@ -1020,12 +1045,118 @@ describe("runtime recovery hints", () => {
     ).resolves.toEqual({ status: "steered" });
   });
 
+  it("restartRecommended: tells the restarted bridge which resumed sessions were already prompted", async () => {
+    const { events, processLog, record, runtime } = createRecoveryRuntime();
+    const promptedProviderThreadId = await startThread(runtime, "t-prompted");
+    const unpromptedProviderThreadId = await startThread(
+      runtime,
+      "t-unprompted",
+    );
+
+    await runtime.runTurn({
+      additionalDirectories: [],
+      additionalWorkspaceWriteRoots: [],
+      clientRequestId: "creq_rcvrprmpta",
+      input: [promptTextInput({ text: "recover:restartRecommended" })],
+      options: {
+        ...fullRuntimeOptions,
+        providerOptions: { scripted: { turnStartResponseDelayMs: 200 } },
+      },
+      threadId: "t-prompted",
+    });
+    await waitForThreadTurnCompleted({ events, threadId: "t-prompted" });
+    await waitForRuntimeState({
+      label: "both sessions were resumed on the replacement bridge",
+      predicate: () =>
+        countSpawns(processLog) === 2 &&
+        countRequests(record, "thread/resume") === 2,
+      runtime,
+      timeoutMs: 5_000,
+    });
+
+    const resumeParams = record
+      .read()
+      .filter((entry) => entry.method === "thread/resume")
+      .map((entry) => ({
+        providerThreadId: entry.params?.providerThreadId,
+        providerThreadPrompted: entry.params?.providerThreadPrompted,
+      }));
+    expect(resumeParams).toEqual(
+      expect.arrayContaining([
+        {
+          providerThreadId: promptedProviderThreadId,
+          providerThreadPrompted: true,
+        },
+        {
+          providerThreadId: unpromptedProviderThreadId,
+          providerThreadPrompted: false,
+        },
+      ]),
+    );
+  });
+
+  it("restartRecommended: resumes a session on the restarted bridge with the MCP servers it started with", async () => {
+    const { events, processLog, record, runtime } = createRecoveryRuntime(
+      {},
+      { acceptsHttpMcpServers: true },
+    );
+    await runtime.startThread({
+      environmentId: "env-1",
+      projectId: "p1",
+      providerId: PROVIDER_ID,
+      threadId: "t-mcp-restart",
+      options: fullRuntimeOptions,
+      mcpServers: [
+        {
+          name: "docs",
+          url: "https://docs.example/mcp",
+          headers: { "x-docs-key": "key-1" },
+          source: { plugin: "docs" },
+        },
+      ],
+    });
+
+    await runtime.runTurn({
+      additionalDirectories: [],
+      additionalWorkspaceWriteRoots: [],
+      clientRequestId: "creq_rcvrmcpsra",
+      input: [promptTextInput({ text: "recover:restartRecommended" })],
+      options: {
+        ...fullRuntimeOptions,
+        providerOptions: { scripted: { turnStartResponseDelayMs: 200 } },
+      },
+      threadId: "t-mcp-restart",
+    });
+    await waitForThreadTurnCompleted({ events, threadId: "t-mcp-restart" });
+    await waitForRuntimeState({
+      label: "the session was resumed on the replacement bridge",
+      predicate: () =>
+        countSpawns(processLog) === 2 &&
+        countRequests(record, "thread/resume") === 1,
+      runtime,
+      timeoutMs: 5_000,
+    });
+
+    expect(record.last("thread/resume")?.params).toMatchObject({
+      threadId: "t-mcp-restart",
+      mcpServers: [
+        {
+          type: "http",
+          name: "docs",
+          url: "https://docs.example/mcp",
+          headers: { "x-docs-key": "key-1" },
+        },
+      ],
+    });
+  });
+
   it("restartRecommended read while its turn/start is still in flight restarts once the turn settles", async () => {
     const { events, processLog, record, runtime, stderr } =
       createRecoveryRuntime();
     await startThread(runtime, "t-batch");
 
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrbatchx",
       input: [promptTextInput({ text: "recover:restartRecommended" })],
@@ -1063,6 +1194,7 @@ describe("runtime recovery hints", () => {
     await startThread(runtime, "t-bg-b");
 
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrbgwkab",
       input: [promptTextInput({ text: "bg_task" })],
@@ -1074,6 +1206,7 @@ describe("runtime recovery hints", () => {
     expect(runtime.hasOpenBackgroundWork()).toBe(true);
 
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrbgwkac",
       input: [promptTextInput({ text: "recover:restartRecommended" })],
@@ -1098,6 +1231,7 @@ describe("runtime recovery hints", () => {
 
     events.splice(0, events.length);
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrbgwkad",
       input: [promptTextInput({ text: "bg_task_done" })],
@@ -1111,6 +1245,7 @@ describe("runtime recovery hints", () => {
       timeoutMs: 5_000,
     });
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrbgwkae",
       input: [promptTextInput({ text: "after restart" })],
@@ -1147,6 +1282,7 @@ describe("runtime recovery hints", () => {
     expect(countSpawns(processLog)).toBe(2);
 
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrhstaab",
       input: [promptTextInput({ text: "recover:restartRecommended" })],
@@ -1168,6 +1304,7 @@ describe("runtime recovery hints", () => {
     expect(countSpawns(processLog)).toBe(2);
     expect(record.last("thread/resume")).toBeUndefined();
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrhstaac",
       input: [promptTextInput({ text: "still here" })],
@@ -1189,6 +1326,7 @@ describe("runtime recovery hints", () => {
       createRecoveryRuntime();
     await startThread(runtime, "t-forward");
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrhint2d",
       input: [
@@ -1242,6 +1380,7 @@ describe("runtime recovery hints", () => {
     await startThread(runtime, "t-two");
 
     const turn = runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrhint2e",
       input: [promptTextInput({ text: "eventually" })],
@@ -1315,6 +1454,7 @@ describe("runtime recovery hints", () => {
     });
     expect(countRequests(record, "thread/fork")).toBe(2);
     await runtime.runTurn({
+      additionalDirectories: [],
       additionalWorkspaceWriteRoots: [],
       clientRequestId: "creq_rcvrhint2f",
       input: [promptTextInput({ text: "on the fork" })],

@@ -15,7 +15,6 @@ import { useAtomValue } from "jotai";
 import { CORE_PLUGIN_ID } from "@bb/domain";
 import { Icon } from "@bb/shared-ui/icon";
 import { EmptyStatePanel } from "@bb/shared-ui/empty-state";
-import { SecondaryPanelContentSkeleton } from "./SecondaryPanelContentSkeleton";
 import { TabVisibleContext } from "./tab-visibility";
 import { Panel, PanelResizeHandle } from "react-resizable-panels";
 import { Button } from "@bb/shared-ui/button";
@@ -24,7 +23,8 @@ import { CHROME_SUBTLE_ICON_BUTTON_FOREGROUND_CLASS } from "@bb/shared-ui/chrome
 import { COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS } from "@bb/shared-ui/coarse-pointer-sizing";
 import { cn } from "@bb/shared-ui/lib/utils";
 import {
-  PANEL_COLLAPSE_TRANSITION_CLASS,
+  getPanelCollapseTransitionClass,
+  usePanelCollapseTransitionsReadyContext,
   PANEL_RESIZE_HANDLE_LAYER_CLASS,
   PANEL_RESIZE_HIT_TARGET_CLASS,
 } from "./panelTransitionTokens";
@@ -255,6 +255,7 @@ export function ThreadSecondaryPanel({
   renderAsDrawer,
   isAtWindowTop = false,
 }: ThreadSecondaryPanelProps) {
+  const transitionsReady = usePanelCollapseTransitionsReadyContext();
   const newTabShortcut = useAppCommandShortcut("panel.newTab");
   const togglePanelShortcut = useAppCommandShortcut("panel.toggle");
   const boundFullScreenShortcut = useAppCommandShortcut(
@@ -725,7 +726,8 @@ export function ThreadSecondaryPanel({
               className={cn(
                 "flex min-w-0 flex-1 items-center gap-1",
                 renderAsDrawer && "gap-0",
-                `transition-[padding] ${PANEL_COLLAPSE_TRANSITION_CLASS}`,
+                "transition-[padding]",
+                getPanelCollapseTransitionClass(transitionsReady),
                 reserveLeadingChrome &&
                   collapsedPanelTrafficLightReserveClassName,
               )}
@@ -781,9 +783,8 @@ export function ThreadSecondaryPanel({
               <TitleBarScrollFade tone="sidebar" />
             ) : null}
             {browserSurface}
-            {isBrowserSurfaceActive ? null : holdsPanelContent ? (
-              <SecondaryPanelContentSkeleton />
-            ) : hasActiveSurfaceTab ? (
+            {isBrowserSurfaceActive ||
+            holdsPanelContent ? null : hasActiveSurfaceTab ? (
               <div
                 className={
                   isSurfaceTerminalActive || surfaceContentFillsRegion
@@ -1017,8 +1018,8 @@ export function ThreadSecondaryPanel({
         order={2}
         style={SECONDARY_RESIZABLE_PANEL_STYLE}
         className={cn(
-          "min-w-0",
-          `relative transition-[flex-grow,flex-basis] ${PANEL_COLLAPSE_TRANSITION_CLASS}`,
+          "relative min-w-0 transition-[flex-grow,flex-basis]",
+          getPanelCollapseTransitionClass(transitionsReady),
         )}
       >
         {asideMarkup}
@@ -1129,6 +1130,7 @@ function SecondaryPanelResizeHandle({
   matchesSplitDividers,
   hitTargetRef,
 }: SecondaryPanelResizeHandleProps) {
+  const transitionsReady = usePanelCollapseTransitionsReadyContext();
   const isResizing = useAtomValue(threadSecondaryPanelResizingAtom);
   const dividerClass = useIsSidebarFramed() ? "bg-border" : "bg-border-seam";
   return (
@@ -1141,7 +1143,7 @@ function SecondaryPanelResizeHandle({
       className={cn(
         "group relative shrink-0 overflow-visible transition-[width,opacity,background-color]",
         PANEL_RESIZE_HANDLE_LAYER_CLASS,
-        PANEL_COLLAPSE_TRANSITION_CLASS,
+        getPanelCollapseTransitionClass(transitionsReady),
         isConversationCollapsed ? "cursor-default" : "cursor-col-resize",
         matchesSplitDividers
           ? [

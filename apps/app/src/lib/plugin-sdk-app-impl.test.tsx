@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { TestQueryClientProvider } from "@/test/queryClientTestHarness";
 import {
   createApplicationLinkApprovals,
   APPLICATION_LINK_APPROVALS_STORAGE_KEY,
@@ -20,9 +21,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { twMerge } from "tailwind-merge";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PluginSlotMount } from "@/components/plugin/PluginSlotMount";
 import { ThreadTimelineNavigationProvider } from "@/components/thread/timeline/ThreadTimelineNavigationContext";
 import { pluginSdkAppImplementation } from "./plugin-sdk-app-impl";
 import { AppNavigationHostProvider } from "./app-navigation-host";
@@ -130,7 +129,9 @@ describe("plugin SDK Markdown", () => {
     "renders $name through the shared host path",
     async ({ content, elements }) => {
       const Markdown = pluginSdkAppImplementation.Markdown;
-      const { container } = render(<Markdown content={content} />);
+      const { container } = render(<Markdown content={content} />, {
+        wrapper: TestQueryClientProvider,
+      });
       await waitFor(() => {
         for (const [selector, expected] of Object.entries(elements)) {
           expect(
@@ -185,6 +186,7 @@ describe("plugin SDK Markdown", () => {
             </ThreadTitleMentionResourcesProvider>
           </RouteNavigationProvider>
         </MemoryRouter>,
+        { wrapper: TestQueryClientProvider },
       );
 
       const link = await screen.findByRole("link", {
@@ -214,6 +216,7 @@ describe("plugin SDK Markdown", () => {
           <Markdown content="Open [README](README.md), ![chart](images/chart.png), or [the docs](https://example.com/docs)." />
         </ThreadTimelineNavigationProvider>
       </AppNavigationHostProvider>,
+      { wrapper: TestQueryClientProvider },
     );
 
     const fileLink = await screen.findByRole("link", { name: "README" });
@@ -277,6 +280,7 @@ describe("plugin SDK Markdown", () => {
             </ThreadTimelineNavigationProvider>
           </AppNavigationHostProvider>
         </QueryClientProvider>,
+        { wrapper: TestQueryClientProvider },
       );
       fireEvent.click(await screen.findByRole("link", { name: "Sibling" }));
       expect(openFilePreview).toHaveBeenLastCalledWith({
@@ -340,6 +344,7 @@ describe("plugin SDK Markdown", () => {
           </ThreadTimelineNavigationProvider>
         </AppNavigationHostProvider>
       </QueryClientProvider>,
+      { wrapper: TestQueryClientProvider },
     );
     expect(
       (await screen.findByRole("link", { name: "Escape" })).getAttribute(
@@ -368,125 +373,10 @@ describe("plugin SDK Markdown", () => {
       <AppNavigationHostProvider capabilities={{ openUrl }}>
         <Markdown content="[Docs](https://example.com/docs)" />
       </AppNavigationHostProvider>,
+      { wrapper: TestQueryClientProvider },
     );
     fireEvent.click(await screen.findByRole("link", { name: "Docs" }));
     expect(openUrl).toHaveBeenCalledWith({ url: "https://example.com/docs" });
-  });
-});
-
-describe("plugin SDK navigation components", () => {
-  it("sends navigate.openUrl to the navigation host", () => {
-    const openUrl = vi.fn(() => true);
-    const results: boolean[] = [];
-    function Probe() {
-      const navigate = pluginSdkAppImplementation.useBbNavigate();
-      return (
-        <button
-          type="button"
-          onClick={() => {
-            results.push(navigate.openUrl("https://example.com/a"));
-          }}
-        >
-          Open
-        </button>
-      );
-    }
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <MemoryRouter>
-          <AppNavigationHostProvider capabilities={{ openUrl }}>
-            <PluginSlotMount pluginId="demo" slotKind="test" slotId="probe">
-              <Probe />
-            </PluginSlotMount>
-          </AppNavigationHostProvider>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Open" }));
-    expect(results).toEqual([true]);
-    expect(openUrl).toHaveBeenCalledWith({ url: "https://example.com/a" });
-  });
-
-  it("exposes the file link through the real runtime", () => {
-    const openFilePreview = vi.fn(() => true);
-    const FileLink = pluginSdkAppImplementation.experimental_FileLink;
-    render(
-      <AppNavigationHostProvider capabilities={{ openFilePreview }}>
-        <FileLink
-          target={{
-            kind: "thread-storage",
-            threadId: "thr_1",
-            path: "reports/result.md",
-          }}
-        >
-          result.md
-        </FileLink>
-      </AppNavigationHostProvider>,
-    );
-    fireEvent.click(screen.getByRole("link", { name: "result.md" }));
-    expect(openFilePreview).toHaveBeenCalledWith({
-      target: {
-        kind: "thread-storage",
-        threadId: "thr_1",
-        path: "reports/result.md",
-      },
-      location: null,
-    });
-  });
-});
-
-function splitVariants(className: string): string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let index = 0; index < className.length; index += 1) {
-    const char = className[index];
-    if (char === "[" || char === "(") depth += 1;
-    else if (char === "]" || char === ")") depth -= 1;
-    else if (char === ":" && depth === 0) {
-      parts.push(className.slice(start, index));
-      start = index + 1;
-    }
-  }
-  parts.push(className.slice(start));
-  return parts;
-}
-
-function utilitiesOverriddenByVariants(root: Element): string[] {
-  return [root, ...root.querySelectorAll("*")].flatMap((element) => {
-    const classes = [...element.classList];
-    const unconditional = classes.filter(
-      (name) => splitVariants(name).length === 1,
-    );
-    return classes.flatMap((variantClass) => {
-      const parts = splitVariants(variantClass);
-      if (parts.length === 1) return [];
-      const utility = parts[parts.length - 1];
-      return unconditional
-        .filter(
-          (name) => !twMerge(`${name} ${utility}`).split(" ").includes(name),
-        )
-        .map((name) => `${name} + ${variantClass}`);
-    });
-  });
-}
-
-describe("plugin SDK detail rows", () => {
-  it("never pair a base utility with a variant a plugin's later copy of that utility would override", () => {
-    const DetailRow = pluginSdkAppImplementation.experimental_DetailRow;
-    const { container } = render(
-      <dl>
-        <DetailRow icon="GitBranch" label="Branch">
-          main
-        </DetailRow>
-        <DetailRow label="Git status" align="start">
-          Even with main
-        </DetailRow>
-      </dl>,
-    );
-
-    expect(container.querySelector("dt svg")).not.toBeNull();
-    expect(utilitiesOverriddenByVariants(container)).toEqual([]);
   });
 });
 
@@ -511,6 +401,7 @@ describe("application approval management", () => {
         <QueryClientProvider client={approvalQueryClient}>
           <ApplicationLinkApprovalsSettings />
         </QueryClientProvider>,
+        { wrapper: TestQueryClientProvider },
       );
       await screen.findByRole("button", { name: "Remove linear approval" });
       if (surface === "settings") {

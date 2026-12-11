@@ -37,7 +37,7 @@ signatures (see "Looking up the exact API" in distribution.md).
 - `threadSections`: `list` `create` `update` `delete`
 - `projects`: `list` `get` `create` `update` `delete` `reorder` `paths`
   `files` `fileContent` `branches` `commands` `defaultExecutionOptions`
-  `promptHistory` `sidebarBootstrap` `machineEnvironment`
+  `newThreadExecution` `promptHistory` `sidebarBootstrap` `machineEnvironment`
   `replaceMachineEnvironment` `setMachineEnvironmentVariable`
   `deleteMachineEnvironmentVariable`; sub-areas `attachments` (`upload` `read`
   `copy`), `sources` (`add` `update` `delete`)
@@ -131,6 +131,13 @@ const handlers = {
   },
 };
 ```
+
+The context's `experimental_user` is `{ id }`, the bb user the call acts for:
+the person behind a signed-in device, the person who started the calling
+agent's thread, and otherwise this bb's owner. Calls from plugins and from bb
+itself act for the owner. A personal bb has one user. Tests set it with
+`harness.callRpc(method, input, { experimental_user })`; the default is
+`{ id: "usr_fake_owner" }`.
 
 The context's `experimental_signal` aborts when the caller stops waiting
 (its HTTP request disconnects) or when this plugin generation is reloaded,
@@ -239,7 +246,9 @@ prompts, provider or host payloads, or model input.
 
 `threads.spawn` takes `prompt` (a string) or `input` (structured prompt
 inputs) — never both. `threads.spawn` and `threads.fork` auto-fill attribution:
-`origin: "plugin"` and `originPluginId: <your id>` unless you set them. Seeding
+`origin: "plugin"` unless you set another origin, and for that origin
+`originPluginId` is always your id; the server rejects naming another plugin
+by using yours instead. Seeding
 `pluginMetadata` always attributes the new thread to your plugin, overriding an
 explicit `origin` or `originPluginId`. Your `bb.events` handlers get no event
 for a thread your `spawn` or `fork` may have created until that call returns;
@@ -268,6 +277,12 @@ match pages with `offset` until a page comes back shorter than its `limit`
 (`environments.list` pages the same way). `threadIds` (at most 200) narrows it to
 those threads and leaves out unknown or deleted IDs, so it also answers which
 of a set of threads still exist.
+`threads.count` counts the matching threads in the database without listing
+them, filtered by `status`, `hostId`, `providerId`, `projectId` and
+`parentThreadId` (`"none"` for threads with no parent) and grouped with
+`groupBy`. It leaves out archived threads unless `includeArchived` is true
+and hidden threads unless `includeHidden` is true; deleted threads are never
+counted.
 `threads.update` writes `title`, `sectionId`, `parentThreadId`, `model`,
 `reasoningLevel`, and `visibility`. Use `threads.timeline` (or
 `threads.output` for the last assistant text) to read a thread's messages.
@@ -284,6 +299,20 @@ For raw history, `threads.events.list` defaults to ascending order and supports
 exclusive `afterSeq` / `beforeSeq` cursors, `order: "asc" | "desc"`, and a
 non-empty typed `types` array. Combine `order: "desc"` with `beforeSeq` to page
 backward from the newest matching events without reading unrelated payloads.
+A page holds at most 100 events: `limit` is a number or a decimal string from
+1 to 100 (the default), and a larger value is refused rather than cut down.
+The cursors take the `seq` of an event as it is; like every size, sequence
+number and wait in the SDK, they may be a number or a decimal string.
+`threads.timeline` pages backward with `beforeAnchorSeq` and `beforeAnchorId`
+together, both taken unchanged from the previous page's
+`timelinePage.olderCursor`; for the messages around one event sequence use
+`threads.message`.
+Its flags `includeNestedRows` and `deferContent` take `true` or `false`, as
+does every flag in the SDK; the ones that travel in a URL query (these two,
+`deferContent` of `threads.timelineTurnSummaryDetails`, `includeArchived`
+and `includeHidden` of `threads.count`, and `includeFiles` and
+`includeDirectories` of `threads.storagePaths`, `projects.paths` and
+`environments.paths`) may also be the string `"true"` or `"false"`.
 
 Use `visibility: "hidden"` for background workers. Hidden threads stay
 out of sidebar organization and do not contribute unread/pending favicon
@@ -393,10 +422,10 @@ depth or an exact root-relative path with `/` separators. `.git` and symlinks ar
 `move` refuses to replace an existing destination, and `remove` requires
 `recursive: true` for non-empty directories.
 
-Project and environment workspace file searches honor Git ignore rules, retaining
+Project and environment file searches honor Git ignore rules, retaining
 tracked and non-ignored untracked files, including hidden files. Generic
 `files.list` and `files.listPaths` retain filesystem listing behavior so tools
-can inspect ignored files. Non-Git workspaces use filesystem listings.
+can inspect ignored files. Non-Git folders use filesystem listings.
 
 `bb.sdk.files.createPreview({ hostId?, rootPath, ttlMs? })` returns a temporary
 path-shaped `baseUrl`. Append individually encoded relative path segments to

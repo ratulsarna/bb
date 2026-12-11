@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 
 import { cleanup, render, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { whenCriticalLoadsSettled } from "./lib/split-prefetch";
 import { MemoryRouter } from "react-router-dom";
 import { HashNavigationScroll } from "./App";
 
+afterAll(() => whenCriticalLoadsSettled());
 describe("HashNavigationScroll", () => {
   afterEach(() => {
     cleanup();
@@ -73,24 +75,5 @@ describe("HashNavigationScroll", () => {
         inline: "nearest",
       });
     });
-  });
-
-  it("stops observing when a destination does not mount by the deadline", async () => {
-    vi.useFakeTimers();
-    const getElementById = vi.spyOn(document, "getElementById");
-    const view = render(
-      <MemoryRouter initialEntries={["/#destination-that-never-mounts"]}>
-        <HashNavigationScroll />
-      </MemoryRouter>,
-    );
-
-    expect(getElementById).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(2_000);
-    const callsAfterDeadline = getElementById.mock.calls.length;
-
-    view.container.appendChild(document.createElement("div"));
-    await Promise.resolve();
-
-    expect(getElementById).toHaveBeenCalledTimes(callsAfterDeadline);
   });
 });

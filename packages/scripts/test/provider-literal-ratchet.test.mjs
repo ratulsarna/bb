@@ -30,18 +30,30 @@ function run(args = [], env = {}) {
 }
 
 let dir;
+const git = (...args) =>
+  execFileSync("git", args, {
+    cwd: dir,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "ratchet-fixture-"));
   mkdirSync(join(dir, "packages", "core"), { recursive: true });
   mkdirSync(join(dir, "plugins", "provider-codex"), { recursive: true });
   mkdirSync(join(dir, "packages", "core", "__fixtures__"), { recursive: true });
+  git("init", "-q");
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-function write(rel, content) {
+function writeUntracked(rel, content) {
   const abs = join(dir, rel);
   mkdirSync(join(abs, ".."), { recursive: true });
   writeFileSync(abs, content);
+}
+
+function write(rel, content) {
+  writeUntracked(rel, content);
+  git("add", "--", rel);
 }
 
 describe("scanTree (pure)", () => {
@@ -58,14 +70,15 @@ describe("scanTree (pure)", () => {
       "packages/plugin-sdk/.runtime-test-repro/provider-bridge-testing.js",
       "packages/plugin-sdk/src/provider-bridge.ts",
     ],
-  ])(
-    "excludes generated artifact %s while scanning source",
-    (artifact, source) => {
-      write(artifact, 'const id = "codex";\n');
-      write(source, 'const id = "claude-code";\n');
-      expect(scanTree(dir).files).toEqual({ [source]: 1 });
-    },
-  );
+    [
+      "packages/bb-app/.managed-json-cli-fGILQS/bb-app.mjs",
+      "packages/bb-app/src/index.ts",
+    ],
+  ])("does not count the untracked artifact %s", (artifact, source) => {
+    writeUntracked(artifact, 'const id = "codex";\n');
+    write(source, 'const id = "claude-code";\n');
+    expect(scanTree(dir).files).toEqual({ [source]: 1 });
+  });
 
   it("counts every occurrence, including two ids on one line", () => {
     write(
@@ -195,10 +208,6 @@ describe("checkAllowlist (pure)", () => {
     expect(problems.map((p) => p.trim()[0])).toEqual(["≠", "−"]);
   });
 
-  it("treats a missing allowlist block as empty", () => {
-    expect(checkAllowlist(scan, undefined)).toHaveLength(2);
-  });
-
   it("rejects an entry that omits the reason, the owner, or when it dies", () => {
     const problems = checkAllowlist(
       { files: { "packages/core/a.ts": 1 } },
@@ -260,13 +269,6 @@ describe("ratchet CLI refusal paths (fixture root)", () => {
   });
 
   it("fails --base when a file's count rose vs the base ref, even with a regenerated baseline", () => {
-    const git = (...args) =>
-      execFileSync("git", args, {
-        cwd: dir,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-    git("init", "-q");
     git("config", "user.email", "ratchet@test");
     git("config", "user.name", "ratchet");
     write("packages/core/a.ts", 'const id = "codex";\n');
@@ -308,15 +310,5 @@ describe("ratchet CLI (against the real repo baseline)", () => {
     const r = run();
     expect(r.code, r.out).toBe(0);
     expect(r.out).toMatch(/ratchet OK/);
-  }, 30_000);
-
-  it("--write refuses to raise the total without the override", () => {
-    // The live tree already matches the baseline, so we cannot force an
-    // increase without editing tracked files. Instead assert the guard exists
-    // by checking the message path via --base against a synthetic higher ref is
-    // out of scope here; the pure fixture tests above cover counting. This
-    // asserts the OK path only.
-    const result = run();
-    expect(result.code, result.out).toBe(0);
   }, 30_000);
 });

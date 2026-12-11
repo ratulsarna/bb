@@ -8,7 +8,10 @@ import {
   createThread,
   getThread,
   insertThreadPluginMetadata,
+  setExperiments,
+  setRequireSignIn,
   type DbConnection,
+  getOwnerUserId,
 } from "@bb/db";
 import { createMigratedConnection } from "@bb/db/testing";
 import { PERSONAL_PROJECT_ID } from "@bb/domain";
@@ -292,7 +295,7 @@ describe("plugin bb.sdk bind gate", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("preserves no-context spawn and fork attribution", async () => {
+  it("attributes no-context spawns and forks to the calling plugin, even when they name another", async () => {
     const rootDir = await writePlugin(workDir, {
       name: "bb-plugin-metadata-attribution",
       serverSource: `export default function plugin() {}`,
@@ -342,54 +345,13 @@ describe("plugin bb.sdk bind gate", () => {
       });
       expect(requests[1]).toMatchObject({
         origin: "plugin",
-        originPluginId: "legacy-plugin",
+        originPluginId: "metadata-attribution",
       });
 
       await operation({ origin: "sdk" });
       expect(requests[2]).toMatchObject({ origin: "sdk" });
       expect(requests[2]).not.toHaveProperty("originPluginId");
     }
-  });
-
-  it("serves the current public app URL without the SDK bind gate", async () => {
-    const rootDir = await writePlugin(workDir, {
-      name: "bb-plugin-app-url",
-      serverSource: `export default function plugin() {}`,
-    });
-    await service.installPath(rootDir);
-    const api = requireApi(service, "app-url");
-
-    expect(api.server.experimental_appUrl).toBe("https://bb.example.test");
-    appUrl = null;
-    expect(api.server.experimental_appUrl).toBeNull();
-  });
-
-  it("delivers shared-port declarations through the server control plane", async () => {
-    const rootDir = await writePlugin(workDir, {
-      name: "bb-plugin-shares",
-      serverSource: `export default function plugin() {}`,
-    });
-    await service.installPath(rootDir);
-    const api = requireApi(service, "shares");
-
-    await expect(api.hosts.ensureSharedPortTunnel("host-1")).resolves.toEqual({
-      label: "sawyer-air",
-      baseDomain: "getbb.app",
-    });
-    api.hosts.declareSharedPorts("host-1", [8080, 3000]);
-
-    expect(ensureSharedPortTunnel).toHaveBeenCalledWith("host-1");
-
-    expect(sharedPorts.declareSharedPorts).toHaveBeenCalledWith({
-      ownerId: "shares",
-      hostId: "host-1",
-      ports: [8080, 3000],
-    });
-
-    await service.stop();
-    expect(sharedPorts.clearDeclarationsForOwner).toHaveBeenCalledWith(
-      "shares",
-    );
   });
 
   it("binds typed host calls and ignores worker exits from stale generations", async () => {
@@ -644,6 +606,7 @@ describe("plugin bb.sdk against a running server", () => {
       await server.pluginService.installPath(rootDir);
       const api = requireApi(server.pluginService, "meta-owner");
       const thread = createThread(server.db, server.deps.hub, {
+        createdByUserId: getOwnerUserId(server.db),
         projectId: project.id,
         environmentId: environment.id,
         providerId: "codex",
@@ -749,6 +712,7 @@ describe("plugin bb.sdk against a running server", () => {
       });
       for (const status of ["active", "stopping"] as const) {
         const candidate = createThread(server.db, server.deps.hub, {
+          createdByUserId: getOwnerUserId(server.db),
           projectId: project.id,
           environmentId: environment.id,
           providerId: "codex",
@@ -763,6 +727,7 @@ describe("plugin bb.sdk against a running server", () => {
         ).resolves.toEqual({ status });
       }
       const archived = createThread(server.db, server.deps.hub, {
+        createdByUserId: getOwnerUserId(server.db),
         projectId: project.id,
         environmentId: environment.id,
         providerId: "codex",
@@ -807,6 +772,7 @@ describe("plugin bb.sdk against a running server", () => {
       });
       server.pluginService.bindSdk({ baseUrl: server.baseUrl });
       const thread = createThread(server.db, server.deps.hub, {
+        createdByUserId: getOwnerUserId(server.db),
         projectId: project.id,
         environmentId: environment.id,
         providerId: "codex",
@@ -966,6 +932,7 @@ describe("plugin bb.sdk against a running server", () => {
         projectId: project.id,
       });
       const thread = createThread(server.db, server.deps.hub, {
+        createdByUserId: getOwnerUserId(server.db),
         projectId: project.id,
         environmentId: environment.id,
         providerId: "codex",
@@ -1031,6 +998,8 @@ describe("plugin bb.sdk against a running server", () => {
 
   it("tells rpc handlers which plugin called them and treats every other caller as a client", async () => {
     const server = await startTestServer();
+    setExperiments(server.db, { serverRoutes: true });
+    setRequireSignIn(server.db, true);
     const workDir = await mkdtemp(join(tmpdir(), "bb-plugin-rpc-caller-"));
     try {
       server.pluginService.bindSdk({ baseUrl: server.baseUrl });
@@ -1077,7 +1046,10 @@ describe("plugin bb.sdk against a running server", () => {
         `${server.baseUrl}/api/v1/plugins/callee/rpc/whoami`,
         {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: {
+            authorization: server.localAuthorization,
+            "content-type": "application/json",
+          },
           body: "null",
         },
       );
@@ -1092,6 +1064,7 @@ describe("plugin bb.sdk against a running server", () => {
         {
           method: "POST",
           headers: {
+            authorization: server.localAuthorization,
             "content-type": "application/json",
             "x-bb-plugin-caller": "not-a-real-token",
           },
@@ -1102,7 +1075,7 @@ describe("plugin bb.sdk against a running server", () => {
       expect(whoami.mock.calls.length).toBe(callsBeforeSpoof);
 
       await server.pluginService.reload("caller");
-      await expect(callWhoami()).rejects.toMatchObject({ status: 403 });
+      await expect(callWhoami()).rejects.toMatchObject({ status: 401 });
       await expect(
         requireApi(server.pluginService, "caller").sdk.plugins.callRpc({
           pluginId: "callee",
@@ -1344,6 +1317,7 @@ describe("plugin bb.sdk against a running server", () => {
       expect(JSON.stringify(allThreads)).not.toContain(launchMarker);
 
       const operable = createThread(server.db, server.deps.hub, {
+        createdByUserId: getOwnerUserId(server.db),
         environmentId: environment.id,
         originPluginId: "spawner",
         pluginMetadata: {

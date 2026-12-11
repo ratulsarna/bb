@@ -40,6 +40,7 @@ it.each([false, true])(
       seedDispatchGoal(harness, occupied);
       if (unconfirmedRequest) {
         await acceptThreadSendRequest(harness.deps, {
+          senderUserId: null,
           thread: occupied.thread,
           payload: { input: textInput("Continue the goal"), mode: "auto" },
         });
@@ -94,6 +95,7 @@ it.each([false, true])(
       ]);
       await expect(
         acceptThreadSendRequest(harness.deps, {
+          senderUserId: null,
           thread: waiter,
           payload: { input: textInput("Waiting work"), mode: "auto" },
         }),
@@ -160,6 +162,7 @@ it("settles a stopping goal after a daemon restart without a failure banner", as
     ]);
     await expect(
       acceptThreadSendRequest(harness.deps, {
+        senderUserId: null,
         thread: waiter,
         payload: { input: textInput("Waiting work"), mode: "auto" },
       }),
@@ -276,6 +279,7 @@ it.each([
       ]);
       await expect(
         acceptThreadSendRequest(harness.deps, {
+          senderUserId: null,
           thread: waiter,
           payload: { input: textInput("Waiting work"), mode: "auto" },
         }),

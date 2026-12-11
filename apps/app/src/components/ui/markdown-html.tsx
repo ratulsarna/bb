@@ -1,6 +1,7 @@
 import { parseApplicationUrl } from "@bb/domain/application-url";
 import { visit } from "unist-util-visit";
-import { useMemo } from "react";
+import { Parser } from "parse5";
+import { useMemo, type ComponentType } from "react";
 import ReactMarkdown, { type Options } from "react-markdown";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
@@ -14,6 +15,7 @@ const MARKDOWN_HTML_SCHEMA = {
     ...(defaultSchema.tagNames ?? []),
     "video",
     "bb-thread-mention",
+    "bb-project-mention",
     "bb-prompt-mention",
     "bb-message-directive",
   ],
@@ -53,6 +55,12 @@ const MARKDOWN_HTML_SCHEMA = {
       "dataThreadId",
       "dataRawThreadId",
       "dataRawThreadInlineCode",
+      ["dataMessageSeq", /^(0|[1-9]\d*)$/u] satisfies [string, RegExp],
+    ],
+    "bb-project-mention": [
+      "dataProjectId",
+      "dataRawProjectId",
+      "dataRawProjectInlineCode",
     ],
     "bb-prompt-mention": ["dataMentionIndex"],
     "bb-message-directive": ["dataDirectiveIndex"],
@@ -86,3 +94,22 @@ export function MarkdownHtml({ rehypePlugins, ...props }: Options) {
   );
   return <ReactMarkdown {...props} rehypePlugins={plugins} />;
 }
+
+export function openMarkdownHtmlElements(html: string): readonly string[] {
+  const parser = Parser.getFragmentParser();
+  parser.tokenizer.write(html, true);
+  const { items, stackTop } = parser.openElements;
+  return items
+    .slice(1, stackTop + 1)
+    .map((element) => parser.treeAdapter.getTagName(element));
+}
+
+export interface MarkdownHtmlSupport {
+  openElements: (html: string) => readonly string[];
+  renderer: ComponentType<Options>;
+}
+
+export const MARKDOWN_HTML_SUPPORT: MarkdownHtmlSupport = {
+  openElements: openMarkdownHtmlElements,
+  renderer: MarkdownHtml,
+};

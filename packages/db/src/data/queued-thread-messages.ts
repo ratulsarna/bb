@@ -73,6 +73,7 @@ export interface CreateQueuedThreadMessageInput {
   threadId: string;
   content: PromptInput[];
   senderThreadId?: string | null;
+  senderUserId: string | null;
   /**
    * How the dispatch this row is queued from was requested, and the plugin
    * that requested it, so a drained re-attempt carries the provenance its
@@ -545,6 +546,7 @@ function queuedMessageGroupingEnvelopeMatches(
   return (
     firstQueuedMessage !== null &&
     queuedMessage.senderThreadId === firstQueuedMessage.senderThreadId &&
+    queuedMessage.senderUserId === firstQueuedMessage.senderUserId &&
     queuedMessage.model === firstQueuedMessage.model &&
     queuedMessage.reasoningLevel === firstQueuedMessage.reasoningLevel &&
     queuedMessage.permissionMode === firstQueuedMessage.permissionMode &&
@@ -762,7 +764,8 @@ function applyQueuedThreadMessageGroupBoundary(
     const groupedMessages = queuedMessages.slice(0, boundaryIndex + 1);
     const hasMixedSender = groupedMessages.some(
       (queuedMessage) =>
-        queuedMessage.senderThreadId !== firstQueuedMessage?.senderThreadId,
+        queuedMessage.senderThreadId !== firstQueuedMessage?.senderThreadId ||
+        queuedMessage.senderUserId !== firstQueuedMessage?.senderUserId,
     );
     if (hasMixedSender) {
       return { kind: "invalid_sender" };
@@ -900,6 +903,7 @@ export function createQueuedThreadMessageInTransaction(
       threadId: input.threadId,
       content: JSON.stringify(input.content),
       senderThreadId: input.senderThreadId ?? null,
+      senderUserId: input.senderUserId,
       origin: input.origin ?? null,
       originPluginId: input.originPluginId ?? null,
       requestedByInitiator: input.requestedBy?.initiator ?? null,
@@ -2807,6 +2811,29 @@ export function listThreadIdsWithHostOfflineQueueWaits(
         eq(environments.hostId, hostId),
         liveThread,
         sql`json_extract(${queuedThreadMessages.waitingOn}, '$.kind') = 'host-offline'`,
+        automaticallyDrainableQueuedThreadMessage(),
+      ),
+    )
+    .all()
+    .map((row) => row.threadId);
+}
+
+/**
+ * Threads of one provider with live rows parked on a `provisioning` wait.
+ */
+export function listThreadIdsWithProvisioningQueueWaitsForProvider(
+  db: DbQueryConnection,
+  providerId: string,
+): string[] {
+  return db
+    .selectDistinct({ threadId: queuedThreadMessages.threadId })
+    .from(queuedThreadMessages)
+    .innerJoin(threads, eq(threads.id, queuedThreadMessages.threadId))
+    .where(
+      and(
+        eq(threads.providerId, providerId),
+        liveThread,
+        sql`json_extract(${queuedThreadMessages.waitingOn}, '$.kind') = 'provisioning'`,
         automaticallyDrainableQueuedThreadMessage(),
       ),
     )

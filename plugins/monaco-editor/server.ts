@@ -52,7 +52,7 @@ export const rpcContract = defineRpcContract({
     ]),
   },
   tree: {
-    input: z.object({ source: sourceSchema }).strict(),
+    input: fileSchema,
     output: z.object({
       root: z.string(),
       entries: z.array(
@@ -81,8 +81,14 @@ export const rpcContract = defineRpcContract({
 
 function workspacePath(rootPath: string, relativePath: string): string {
   const path = joinHostPath({ rootPath, relativePath });
-  if (path === null) throw new Error("Workspace path must be absolute");
+  if (path === null) throw new Error("Folder path must be absolute");
   return path;
+}
+
+function hostFileTarget(filePath: string, hostId: string | null | undefined) {
+  const rootPath = getHostPathDirname(filePath);
+  if (rootPath === null) throw new Error("Host file paths must be absolute");
+  return { path: filePath, rootPath, ...(hostId ? { hostId } : {}) };
 }
 
 function isBundleStale(moduleDir: string, bundleDir: string): boolean {
@@ -193,6 +199,9 @@ export default async function plugin(bb: BbPluginApi) {
       };
     }
     if (source.environmentId === null) {
+      if (source.kind === "host" && source.experimental_hostId) {
+        return hostFileTarget(filePath, source.experimental_hostId);
+      }
       throw new Error("This file has no environment to resolve it against");
     }
     const environment = await bb.sdk.environments.get({
@@ -200,18 +209,11 @@ export default async function plugin(bb: BbPluginApi) {
     });
 
     if (source.kind === "host") {
-      const rootPath = getHostPathDirname(filePath);
-      if (rootPath === null)
-        throw new Error("Host file paths must be absolute");
-      return {
-        path: filePath,
-        rootPath,
-        ...(environment.hostId ? { hostId: environment.hostId } : {}),
-      };
+      return hostFileTarget(filePath, environment.hostId);
     }
 
     if (!environment.path) {
-      throw new Error("This environment has no workspace path");
+      throw new Error("This environment has no folder path");
     }
     return {
       path: workspacePath(environment.path, filePath),
@@ -258,8 +260,8 @@ export default async function plugin(bb: BbPluginApi) {
       };
     },
 
-    async tree({ source }) {
-      const target = await resolveTarget(source, ".");
+    async tree({ path: filePath, source }) {
+      const target = await resolveTarget(source, filePath);
       const result = await bb.sdk.files.listPaths({
         path: target.rootPath,
         includeFiles: true,

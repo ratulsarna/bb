@@ -1,4 +1,5 @@
 import { AppPanelTabsPublisher } from "@/lib/app-panel-tabs";
+import { PluginDetailLoading } from "@/components/plugin/PluginDetailLoading";
 import { useOpenNewThread } from "@/hooks/useOpenNewThread";
 import { AppNavigationSurfaceProvider } from "@/lib/app-navigation-host";
 import {
@@ -14,7 +15,10 @@ import {
   takeLegacyPluginWorkspaceTabs,
 } from "@/components/plugin/plugin-workspace-state";
 import { PluginDetailTabContent } from "@/components/plugin/plugin-detail-navigation";
-import { usePanelTabPresenter } from "@/components/secondary-panel/usePanelTabPresenter";
+import {
+  NO_WORKSPACE_TAGS,
+  usePanelTabPresenter,
+} from "@/components/secondary-panel/usePanelTabPresenter";
 import { useThreadFileTabs } from "@/components/secondary-panel/useThreadFileTabs";
 import {
   useFixedPanelTabsState,
@@ -38,7 +42,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { matchPath, useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import "@bb/shared-ui/icon-extended";
 import { useMutation } from "@tanstack/react-query";
 import { buildPluginEditThreadPrompt } from "@/lib/resource-edit-prompt";
@@ -75,21 +79,18 @@ import {
   type PluginCatalogSearchEntry,
 } from "@/hooks/queries/plugin-catalog-queries";
 import {
-  removePlugin,
   usePluginList,
   type PluginListItem,
 } from "@/hooks/queries/plugin-settings-queries";
+import { removePlugin } from "@/hooks/queries/plugin-management-queries";
 import { useLocalOpenTargets } from "@/hooks/useLocalOpenTargets";
 import { pluginAdminErrorMessage } from "@/lib/plugin-admin-error";
 import {
-  REGISTRY_SKILLS_ROUTE_PATH,
-  SKILLS_ROUTE_PATH,
   getPluginDetailRoutePath,
   getPluginsRoutePath,
 } from "@/lib/route-paths";
-import { getToolsOwnedCollectionRoutePath } from "@/components/tools/tools-navigation";
+import { getInstalledPluginsCollectionRoutePath } from "@/components/tools/tools-navigation";
 import { cn } from "@bb/shared-ui/lib/utils";
-import { SkillsLibrary } from "@/components/tools/SkillsLibrary";
 import { pluginToast } from "@/components/plugin/PluginNotificationDescription";
 import {
   SecondaryPanelLayout,
@@ -268,7 +269,7 @@ function PluginDetailToolView({ detailKey }: { detailKey: string }) {
         "catalog",
       );
       setDeleteTarget(null);
-      void navigate(getToolsOwnedCollectionRoutePath("plugins"));
+      void navigate(getInstalledPluginsCollectionRoutePath());
       return listQuery.refetch();
     },
     onError: (error, plugin) => {
@@ -340,14 +341,7 @@ function PluginDetailToolView({ detailKey }: { detailKey: string }) {
       />
     );
   } else if (isLoading) {
-    detailContent = (
-      <ResourceListState
-        state="loading"
-        message="Loading plugin"
-        layout="detail"
-        maxWidthClassName="max-w-5xl"
-      />
-    );
+    detailContent = <PluginDetailLoading />;
   } else if (selectedPlugin !== null && configurationOpen) {
     detailContent = (
       <PluginSettingsPage
@@ -393,14 +387,7 @@ function PluginDetailToolView({ detailKey }: { detailKey: string }) {
       />
     );
   } else if (catalogQuery.isFetching && catalogQuery.data === undefined) {
-    detailContent = (
-      <ResourceListState
-        state="loading"
-        message="Loading plugin"
-        layout="detail"
-        maxWidthClassName="max-w-5xl"
-      />
-    );
+    detailContent = <PluginDetailLoading />;
   } else if (selectedCatalogEntry?.installed) {
     detailContent = (
       <ResourceListState
@@ -479,7 +466,7 @@ export function PluginDetailPaneView({ pluginId }: { pluginId: string }) {
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <div className="min-h-0 flex-1 overflow-hidden">
-        <Suspense fallback={<ResourceBodyFallback />}>
+        <Suspense fallback={<PluginDetailLoading />}>
           <PluginDetailToolView detailKey={pluginId} />
         </Suspense>
       </div>
@@ -513,6 +500,7 @@ export function PluginsView({ detailKey }: { detailKey?: string } = {}) {
     closeTab: closePanelTab,
     openPluginDetail,
     orderedSecondaryFileTabs,
+    renamePluginDetailTab,
     reorderTab,
   } = useThreadFileTabs({
     panelStateId: PLUGINS_BROWSE_PANEL_STATE_ID,
@@ -641,6 +629,8 @@ export function PluginsView({ detailKey }: { detailKey?: string } = {}) {
     tabs: detailTabs,
     terminalsById: NO_TERMINALS,
     pluginActions: [],
+    workspaceTags: NO_WORKSPACE_TAGS,
+    onPluginDetailTitleResolved: renamePluginDetailTab,
   });
   const panelTabs = useMemo<readonly SecondaryPanelRenderableTab[]>(
     () =>
@@ -737,24 +727,5 @@ export function PluginsView({ detailKey }: { detailKey?: string } = {}) {
         />
       </div>
     </AppNavigationSurfaceProvider>
-  );
-}
-
-export function SkillsView() {
-  const location = useLocation();
-  const isCollection =
-    matchPath(SKILLS_ROUTE_PATH, location.pathname) !== null ||
-    location.pathname === REGISTRY_SKILLS_ROUTE_PATH;
-
-  return (
-    <div className="-mx-4 -mb-4 -mt-4 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:-mx-5 md:-mb-5 md:-mt-5">
-      <div className="min-h-0 flex-1 overflow-hidden">
-        <Suspense fallback={<ResourceBodyFallback />}>
-          <ResourceScrollPage fillViewport={isCollection}>
-            <SkillsLibrary />
-          </ResourceScrollPage>
-        </Suspense>
-      </div>
-    </div>
   );
 }

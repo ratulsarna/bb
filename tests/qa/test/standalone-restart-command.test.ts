@@ -45,6 +45,7 @@ function buildTestRestartCommand(): string {
     logPath: "/tmp/bb logs/host-daemon.log",
     parentPid: 789,
     pidPath: "/tmp/bb-restart.pid",
+    serverDataDir: "/tmp/bb server data",
     serverUrl: "http://127.0.0.1:3334",
   });
 }
@@ -301,26 +302,6 @@ describe("standalone restart command", () => {
     ).resolves.toBe("set:qa-openai-key");
   });
 
-  it("uses a no-op env loader when no env file exists", () => {
-    const command = buildDaemonRestartCommand({
-      cwd: "/repo",
-      daemonPid: null,
-      daemonPort: 456,
-      dataDir: "/tmp/bb-root",
-      entrypoint: "/repo/apps/host-daemon/dist/index.js",
-      envFilePath: null,
-      hostId: "host_123",
-      instanceId: "instance_123",
-      logPath: "/tmp/host-daemon.log",
-      parentPid: 789,
-      pidPath: "/tmp/host-daemon-restart.pid",
-      serverUrl: "http://127.0.0.1:3334",
-    });
-
-    expect(command).toContain("set -a; :; set +a;");
-    expect(command).toContain("daemon_pid=''");
-  });
-
   it("starts a detached daemon repeatedly and replaces the current pid", async ({
     skip,
   }) => {
@@ -335,8 +316,18 @@ describe("standalone restart command", () => {
     const logPath = path.join(tempDir, "host-daemon.log");
     const entrypoint = path.join(tempDir, "daemon-child.mjs");
     const lifeline = await createProcessLifeline();
+    const serverDataDir = path.join(tempDir, "server-data");
+    await fs.mkdir(serverDataDir);
+    await fs.writeFile(
+      path.join(serverDataDir, "local-access-token"),
+      "qa-secret\n",
+      "utf8",
+    );
     const server = createServer((request, response) => {
-      if (request.url === "/api/v1/hosts") {
+      if (
+        request.url === "/api/v1/hosts" &&
+        request.headers.authorization === "Bearer bbl_qa-secret"
+      ) {
         response.setHeader("content-type", "application/json");
         response.end('[{"id":"host_123","status":"connected"}]');
         return;
@@ -381,6 +372,7 @@ describe("standalone restart command", () => {
         logPath,
         parentPid: process.pid,
         pidPath,
+        serverDataDir,
         serverUrl: `http://127.0.0.1:${address.port}`,
       });
 

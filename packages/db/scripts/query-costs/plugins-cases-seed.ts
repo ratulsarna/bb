@@ -23,19 +23,24 @@ import {
   setPluginSettingsValues,
 } from "../../src/data/plugin-storage.js";
 import {
-  markInstalledPluginRemoved,
+  deleteInstalledPlugin,
   setInstalledPluginLastFailure,
   upsertInstalledPlugin,
   type PluginExactResolution,
   type PluginProvenance,
   type PluginSourceIntent,
 } from "../../src/data/plugins.js";
+import {
+  recordUserPluginRemoval,
+  upsertPluginSourceInstall,
+} from "../../src/data/plugin-source-installs.js";
 import { createThread, getThread } from "../../src/data/threads.js";
 import type { HistoryFixture } from "../../src/history-fixture.js";
 import { noopNotifier } from "../../src/notifier.js";
 import { installedPlugins, pluginArtifacts } from "../../src/schema.js";
 import { scaled } from "./case.js";
 
+import { getOwnerUserId } from "../../src/data/users.js";
 const DAY_MS = 86_400_000;
 export const PLUGINS_DATA_DIR = "/Users/query-costs/.bb";
 export const PLUGINS_CACHE_ROOT = `${PLUGINS_DATA_DIR}/plugins/cache`;
@@ -356,7 +361,6 @@ function seedPlugins(
       rootDir: active?.path ?? rootDirOf(spec),
       version: active?.npmResolvedVersion ?? "1.0.0",
       enabled: index % 9 !== 4,
-      enabledFollowsDefault: spec.provenance.kind === "builtin",
     });
     if (index % 13 === 6) {
       setInstalledPluginLastFailure(db, spec.id, {
@@ -489,6 +493,7 @@ function seedThreads(
   for (let index = 0; index < count; index += 1) {
     ids.push(
       createThread(db, noopNotifier, {
+        createdByUserId: getOwnerUserId(db),
         projectId: fixture.projectId,
         environmentId: fixture.environmentId,
         providerId: thread.providerId,
@@ -681,7 +686,20 @@ export function seedPluginsWorld(
       .filter((spec) => spec.sourceIntent.kind === "npm")
       .map((spec) => spec.id);
     const removed = npmIds.slice(-scaled(5, scale));
-    for (const id of removed) markInstalledPluginRemoved(db, id);
+    for (const id of removed) {
+      deleteInstalledPlugin(db, id);
+      recordUserPluginRemoval(db, id, seededAt);
+    }
+    for (const spec of specs) {
+      if (spec.sourceIntent.kind !== "builtin") continue;
+      upsertPluginSourceInstall(db, {
+        pluginId: spec.id,
+        sourceId: "bb",
+        sourceName: "bb",
+        installedBy: spec.provenance.kind === "builtin" ? "source" : "user",
+        updatedAt: seededAt,
+      });
+    }
     const pathIds = specs
       .filter((spec) => spec.sourceIntent.kind === "path")
       .map((spec) => spec.id);

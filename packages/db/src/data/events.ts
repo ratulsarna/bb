@@ -40,6 +40,7 @@ import type {
 import {
   LOCAL_AGENT_TASK_TYPE,
   LOCAL_BASH_TASK_TYPE,
+  LOCAL_SCRIPT_TASK_TYPE,
   LOCAL_SUBAGENT_TASK_TYPE,
   LOCAL_WORKFLOW_TASK_TYPE,
   THREAD_CONTEXT_CLEAR_OPERATION,
@@ -73,10 +74,7 @@ import {
   threads,
 } from "../schema.js";
 import { createEventId } from "../ids.js";
-import {
-  COMPLETED_EVENT_OUTPUT_TRUNCATION_THRESHOLD_CHARS,
-  RETAINED_EVENT_OUTPUT_TARGETS,
-} from "../retained-event-output.js";
+import { COMPLETED_EVENT_OUTPUT_TRUNCATION_THRESHOLD_CHARS } from "../retained-event-output.js";
 import { truncatedEventDataColumn } from "./event-output-truncation.js";
 import {
   bumpThreadEventRewriteGeneration,
@@ -96,6 +94,7 @@ import {
   copyRetainedEventOutputs,
   insertPreparedRetainedEventOutput,
   prepareCompletedEventOutputData,
+  storedEventOutputMayBeCapped,
 } from "./retained-event-outputs.js";
 import { queryInSqliteVariableBatches } from "./sqlite-variable-batches.js";
 
@@ -434,6 +433,7 @@ export interface ListThreadIdsWithLatestHostDaemonRestartInterruptionArgs {
 
 interface InsertStoredEventRowArgs {
   attachmentOwnership: ProjectAttachmentOwnershipMode;
+  writtenAt: number;
   conflict: "error" | "ignore";
   createdAt: number;
   data: string;
@@ -533,7 +533,10 @@ function insertStoredEventRow(
       args.attachmentOwnership,
     );
   }
-  if (prepared.retainedOutput !== null) {
+  if (
+    prepared.retainedOutput !== null &&
+    prepared.retainedOutput.expiresAt > args.writtenAt
+  ) {
     insertPreparedRetainedEventOutput(db, {
       eventId: id,
       output: prepared.retainedOutput,
@@ -566,6 +569,7 @@ export function insertEvents(
         const createdAt = input.createdAt ?? Date.now();
         const turnId = getThreadEventScopeTurnId(input.scope) ?? null;
         const insertResult = insertStoredEventRow(tx, {
+          writtenAt: createdAt,
           attachmentOwnership: "required",
           conflict: "ignore",
           createdAt,
@@ -928,6 +932,7 @@ export function appendDaemonEventsInTransaction(
       attachmentOwnership: "required",
       conflict: "error",
       createdAt: now,
+      writtenAt: now,
       data: input.data,
       environmentId: input.environmentId,
       itemId: input.itemId,
@@ -989,15 +994,6 @@ export interface CopyStoredThreadEventsArgs {
 
 const COPY_EVENT_BATCH_SIZE = 1_000;
 
-function copyMayRewriteEventData(row: StoredEventRowMetadata): boolean {
-  return (
-    row.type === "item/completed" &&
-    RETAINED_EVENT_OUTPUT_TARGETS.some(
-      (target) => target.itemKind === row.itemKind,
-    )
-  );
-}
-
 function copyReadsEventData(row: StoredEventRowMetadata): boolean {
   return (
     row.type === "client/turn/requested" || canProduceThreadSearchSegments(row)
@@ -1008,7 +1004,7 @@ function listRewritableCopySourceIds(
   db: DbQueryConnection,
   rows: readonly StoredEventRowMetadata[],
 ): Set<string> {
-  const ids = rows.filter(copyMayRewriteEventData).map((row) => row.id);
+  const ids = rows.filter(storedEventOutputMayBeCapped).map((row) => row.id);
   if (ids.length === 0) {
     return new Set();
   }
@@ -1132,6 +1128,7 @@ export function copyStoredThreadEventsInTransaction(
       flush();
       const insertResult = insertStoredEventRow(db, {
         ...values,
+        writtenAt: now,
         attachmentOwnership: "best-effort",
         conflict: "error",
         data,
@@ -1241,6 +1238,7 @@ export function appendStoredThreadEventsInTransaction(
       attachmentOwnership: "required",
       conflict: "error",
       createdAt: now,
+      writtenAt: now,
       data: JSON.stringify(args.data),
       environmentId: args.environmentId ?? null,
       itemId: itemFields.itemId,
@@ -2382,21 +2380,27 @@ export function listStoredDelegatingItemRowsByItemIds(
     .all();
 }
 
-export function isTimelineCursorSequencePresent(
-  db: DbConnection,
-  args: TimelineCursorSequenceLookupArgs,
-): boolean {
-  const row = db
+const prepareTimelineCursorSequence = (db: DbQueryConnection) =>
+  db
     .select({ sequence: events.sequence })
     .from(events)
     .where(
       and(
-        eq(events.threadId, args.threadId),
-        eq(events.sequence, args.sequence),
+        eq(events.threadId, placeholder("threadId")),
+        eq(events.sequence, placeholder("sequence")),
       ),
     )
     .limit(1)
-    .get();
+    .prepare();
+
+export function isTimelineCursorSequencePresent(
+  db: DbQueryConnection,
+  args: TimelineCursorSequenceLookupArgs,
+): boolean {
+  const row = prepareCachedQuery(db, prepareTimelineCursorSequence).get({
+    sequence: args.sequence,
+    threadId: args.threadId,
+  });
   return row !== undefined;
 }
 
@@ -3142,8 +3146,10 @@ function activeBackgroundTaskCountsQuery(
       ) AS activeBackgroundAgentCount,
       SUM(
         CASE
-          WHEN json_extract(active_event.data, '$.item.taskType') =
-            ${LOCAL_BASH_TASK_TYPE}
+          WHEN json_extract(active_event.data, '$.item.taskType') IN (
+            ${LOCAL_BASH_TASK_TYPE},
+            ${LOCAL_SCRIPT_TASK_TYPE}
+          )
           THEN 1
           ELSE 0
         END
@@ -3159,7 +3165,8 @@ function activeBackgroundTaskCountsQuery(
         ${LOCAL_WORKFLOW_TASK_TYPE},
         ${LOCAL_AGENT_TASK_TYPE},
         ${LOCAL_SUBAGENT_TASK_TYPE},
-        ${LOCAL_BASH_TASK_TYPE}
+        ${LOCAL_BASH_TASK_TYPE},
+        ${LOCAL_SCRIPT_TASK_TYPE}
       )
       AND ${
         includeSkippedTranscript
@@ -3196,7 +3203,7 @@ export function listActiveBackgroundTaskCountsByThreadIds(
       ? queryBatch(undefined)
       : queryInSqliteVariableBatches({
           dedupeKey: (threadId) => threadId,
-          fixedVariableCount: 14,
+          fixedVariableCount: 16,
           queryBatch,
           values: args.threadIds,
           variableCountPerValue: 1,
@@ -3363,6 +3370,26 @@ export function hasStoredTurnStarted(
     .get();
 
   return row !== undefined;
+}
+
+export function getLatestStoredInputAcceptedProviderThreadId(
+  db: DbQueryConnection,
+  threadId: string,
+): string | null {
+  const row = db
+    .select({ providerThreadId: events.providerThreadId })
+    .from(events)
+    .where(
+      and(
+        eq(events.threadId, threadId),
+        eq(events.type, "turn/input/accepted"),
+      ),
+    )
+    .orderBy(desc(events.sequence))
+    .limit(1)
+    .get();
+
+  return row?.providerThreadId ?? null;
 }
 
 export function hasStoredTurnCompleted(
@@ -3942,23 +3969,30 @@ export function advanceTimelineWindowBudgetFloorSequence(
   return row?.sequence;
 }
 
-export function listTimelineInterruptionRows(
-  db: DbConnection,
-  args: { threadId: string; sequenceStart: number; maxSeq: number },
-): StoredEventRow[] {
-  return db
+const prepareTimelineInterruptionRows = (db: DbQueryConnection) =>
+  db
     .select(storedEventRowSqlFields(null))
     .from(sql`${events} INDEXED BY events_thread_type_sequence_idx`)
     .where(
       and(
-        eq(events.threadId, args.threadId),
+        eq(events.threadId, placeholder("threadId")),
         eq(events.type, "system/thread/interrupted"),
-        gte(events.sequence, args.sequenceStart),
-        lte(events.sequence, args.maxSeq),
+        gte(events.sequence, placeholder("sequenceStart")),
+        lte(events.sequence, placeholder("maxSeq")),
       ),
     )
     .orderBy(events.sequence)
-    .all();
+    .prepare();
+
+export function listTimelineInterruptionRows(
+  db: DbQueryConnection,
+  args: { threadId: string; sequenceStart: number; maxSeq: number },
+): StoredEventRow[] {
+  return prepareCachedQuery(db, prepareTimelineInterruptionRows).all({
+    maxSeq: args.maxSeq,
+    sequenceStart: args.sequenceStart,
+    threadId: args.threadId,
+  });
 }
 
 const TIMELINE_ORDERING_CONTEXT_EVENT_TYPES = [
@@ -4131,20 +4165,32 @@ export function selectAppendedTimelineWindowRows(
   return rows.filter((row) => !excludedTypes.has(row.type));
 }
 
+const prepareTimelineWindowHintsDescending = (db: DbQueryConnection) =>
+  db
+    .select({ sequence: sql<number>`${events.sequence}` })
+    .from(sql`${events} INDEXED BY events_thread_type_sequence_idx`)
+    .where(
+      and(
+        eq(events.threadId, placeholder("threadId")),
+        eq(events.type, "client/turn/requested"),
+        gte(events.sequence, placeholder("sequenceStart")),
+        lt(events.sequence, placeholder("beforeSequence")),
+      ),
+    )
+    .orderBy(desc(events.sequence))
+    .limit(placeholder("limit"))
+    .prepare();
+
 export function listTimelineWindowHintsDescending(
-  db: DbConnection,
+  db: DbQueryConnection,
   args: ListTimelineWindowHintsDescendingArgs,
 ): TimelineWindowHint[] {
-  return db.all<TimelineWindowHint>(sql`
-    SELECT sequence
-    FROM events INDEXED BY events_thread_type_sequence_idx
-    WHERE thread_id = ${args.threadId}
-      AND type = 'client/turn/requested'
-      AND sequence >= ${args.sequenceStart}
-      AND sequence < ${args.beforeSequence}
-    ORDER BY sequence DESC
-    LIMIT ${args.limit}
-  `);
+  return prepareCachedQuery(db, prepareTimelineWindowHintsDescending).all({
+    beforeSequence: args.beforeSequence,
+    limit: args.limit,
+    sequenceStart: args.sequenceStart,
+    threadId: args.threadId,
+  });
 }
 
 export interface TimelineCursorSequenceLookupArgs {
@@ -4926,6 +4972,34 @@ const prepareActiveTurnCompleted = (db: DbQueryConnection) =>
     .limit(1)
     .prepare();
 
+const prepareLatestInputAcceptedTurn = (db: DbQueryConnection) =>
+  db
+    .select({ turnId: events.turnId })
+    .from(events)
+    .where(
+      and(
+        eq(events.threadId, placeholder("threadId")),
+        eq(events.type, "turn/input/accepted"),
+        isNotNull(events.turnId),
+      ),
+    )
+    .orderBy(desc(events.sequence))
+    .limit(1)
+    .prepare();
+
+function openStoredTurnId(
+  db: DbQueryConnection,
+  threadId: string,
+  turnId: string | null | undefined,
+): string | null {
+  if (!turnId) return null;
+  const completed = prepareCachedQuery(db, prepareActiveTurnCompleted).get({
+    threadId,
+    turnId,
+  });
+  return completed ? null : turnId;
+}
+
 export function getActiveStoredTurnId(
   db: DbQueryConnection,
   threadId: string,
@@ -4933,12 +5007,13 @@ export function getActiveStoredTurnId(
   const latestStarted = prepareCachedQuery(db, prepareActiveTurnStarted).get({
     threadId,
   });
-  if (!latestStarted?.turnId) return null;
-  const completed = prepareCachedQuery(db, prepareActiveTurnCompleted).get({
-    threadId,
-    turnId: latestStarted.turnId,
-  });
-  return completed ? null : latestStarted.turnId;
+  const openStarted = openStoredTurnId(db, threadId, latestStarted?.turnId);
+  if (openStarted) return openStarted;
+  const latestAccepted = prepareCachedQuery(
+    db,
+    prepareLatestInputAcceptedTurn,
+  ).get({ threadId });
+  return openStoredTurnId(db, threadId, latestAccepted?.turnId);
 }
 
 export function isStoredTurnMainRunIdle(

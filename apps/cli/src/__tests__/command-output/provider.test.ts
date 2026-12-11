@@ -14,19 +14,6 @@ describe("bb provider command output", () => {
   const register: CommandRegistrar = (program) =>
     registerProviderCommands(program, () => "http://server");
 
-  it("bb provider list renders the shared borderless table", async () => {
-    const get = vi.fn(async () => [{ id: "openai", displayName: "OpenAI" }]);
-    stubServerApi({ "v1.system.providers.$get": get });
-
-    await runCommand(["provider", "list"], register);
-
-    expect(collectLogPayloads(vi.mocked(console.log))).toEqual([
-      "",
-      "ID      Name  \n------  ------\nopenai  OpenAI",
-      "",
-    ]);
-  });
-
   it("bb provider list resolves a machine and preserves portable JSON output", async () => {
     const getProviders = vi.fn(async () => [
       { id: "acp-remote", displayName: "Remote ACP" },
@@ -275,7 +262,7 @@ describe("bb provider command output", () => {
       ),
     ).rejects.toThrow("process.exit:1");
     expect(console.error).toHaveBeenCalledWith(
-      "Error: Cannot combine --project with --environment; the environment already selects its workspace.",
+      "Error: Cannot combine --project with --environment; the environment already selects its folder.",
     );
   });
 

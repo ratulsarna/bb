@@ -36,6 +36,7 @@ import {
   threadParentNotificationsSchema,
   threadVisibilitySchema,
   threadWithRuntimeSchema,
+  threadWorkEnvironmentIdsSchema,
 } from "@bb/domain";
 import type { CallerExecutionInputSource } from "@bb/domain";
 import { THREAD_EVENT_LIST_PAGE_SIZE } from "../common.js";
@@ -82,6 +83,7 @@ export {
 } from "./thread-signals.js";
 export {
   DEFAULT_TURN_RETRY_REASON,
+  IDEMPOTENCY_KEY_HEADER,
   THREAD_MENTION_RESOLVE_MAX_IDS,
   PLUGIN_THREAD_METADATA_LIST_MAX_IDS,
   THREAD_ANCESTORS_LIST_MAX_IDS,
@@ -95,6 +97,7 @@ export {
 export const sendMessageModeSchema = z.enum([
   "queue-if-active",
   "steer-if-active",
+  "steer-if-supported",
   "auto",
   "start",
   "steer",
@@ -145,6 +148,13 @@ export const createThreadRequestSchema = z
     sessionOptions: sessionOptionSelectionsSchema.optional(),
     permissionMode: permissionModeInputSchema.optional(),
     executionInputSources: createExecutionInputSourcesSchema.optional(),
+    /**
+     * Where the thread works. For a provider that runs in the bb server
+     * (`placement: "server"`) the thread has no environment, so this is not
+     * made or reused: anything but `project-default` is a hint the agent is
+     * told once, with the first message, and `project-default` leaves the
+     * agent to decide.
+     */
     environment: createThreadEnvironmentArgsSchema,
     parentThreadId: z.string().min(1).optional(),
     senderThreadId: z.string().min(1).optional(),
@@ -429,6 +439,29 @@ export const retryTurnResponseSchema = z.discriminatedUnion("delivery", [
 ]);
 export type RetryTurnResponse = z.infer<typeof retryTurnResponseSchema>;
 
+/**
+ * The failed turn `POST /threads/:id/retry` would re-submit, reported on the
+ * thread so a surface can offer Retry without guessing from the timeline.
+ */
+export const threadFailedTurnSchema = z
+  .object({
+    /** The failed request itself: what `retry --turn` asserts. */
+    turnRequestId: clientTurnRequestIdSchema,
+    /**
+     * Whether the provider accepted the turn's input before it failed. False
+     * means the provider never saw the message, so a retry re-sends it and a
+     * new message would not; true means a retry asks the agent to continue.
+     */
+    inputAccepted: z.boolean(),
+    /**
+     * Whether a retry of this turn is already queued or being sent. A retry
+     * call refuses with `retry_already_queued` while this is true.
+     */
+    retryQueued: z.boolean(),
+  })
+  .strict();
+export type ThreadFailedTurn = z.infer<typeof threadFailedTurnSchema>;
+
 export const sendQueuedMessageModeSchema = z.enum(["auto", "steer"]);
 export type SendQueuedMessageMode = z.infer<typeof sendQueuedMessageModeSchema>;
 
@@ -516,6 +549,28 @@ export type SendQueuedMessageResponse = z.infer<
 export const threadListResponseSchema = z.array(threadListEntrySchema);
 export type ThreadListResponse = z.infer<typeof threadListResponseSchema>;
 
+export const sidebarThreadPageQuerySchema = z.object({
+  cursor: z
+    .string()
+    .max(512)
+    .regex(/^[A-Za-z0-9_-]+$/)
+    .optional(),
+  sectionId: z.string().min(1).optional(),
+  unsectioned: z.literal("true").optional(),
+  limit: z.string().regex(/^\d+$/).optional(),
+});
+export type SidebarThreadPageQuery = z.infer<
+  typeof sidebarThreadPageQuerySchema
+>;
+
+export const sidebarThreadPageResponseSchema = z.object({
+  threads: threadListResponseSchema,
+  nextCursor: z.string().nullable(),
+});
+export type SidebarThreadPageResponse = z.infer<
+  typeof sidebarThreadPageResponseSchema
+>;
+
 export const resolveThreadMentionsRequestSchema = z
   .object({
     threadIds: z.array(rawThreadIdSchema).max(THREAD_MENTION_RESOLVE_MAX_IDS),
@@ -596,12 +651,19 @@ export const threadResponseSchema = threadWithRuntimeSchema.extend({
   canRestoreEnvironment: z.boolean(),
   canEditMessages: z.boolean(),
   canSpawnChild: z.boolean(),
+  /**
+   * The turn whose failure put this thread in `error`, when a retry can
+   * re-submit it. Null for a thread that is not in error, is archived, failed
+   * while setting up its environment, or failed before dispatching any turn.
+   */
+  failedTurn: threadFailedTurnSchema.nullable(),
   // How many messages are waiting on this thread's queue right now — waiting on
   // the clock, on the running turn, on provisioning, on an interaction, or on
   // a plugin. The count alone drives the pending-region and thread-row badges;
   // `GET /threads/:id/queued-messages` supplies the reasons once a surface
   // actually renders them.
   queuedMessageCount: z.number().int().nonnegative(),
+  workEnvironmentIds: threadWorkEnvironmentIdsSchema,
 });
 export type ThreadResponse = z.infer<typeof threadResponseSchema>;
 
@@ -636,13 +698,22 @@ export type ThreadPluginMetadataQuery = z.infer<
   typeof threadPluginMetadataQuerySchema
 >;
 
+function threadIdListSchema(maxIds: number) {
+  return z
+    .array(z.string().min(1), {
+      error: (issue) =>
+        issue.input === undefined
+          ? `threadIds is required: an array of 1 to ${maxIds} thread IDs, [id] for one thread`
+          : undefined,
+    })
+    .min(1)
+    .max(maxIds);
+}
+
 export const pluginThreadMetadataListRequestSchema = z
   .object({
     pluginId: pluginIdSchema,
-    threadIds: z
-      .array(z.string().min(1))
-      .min(1)
-      .max(PLUGIN_THREAD_METADATA_LIST_MAX_IDS),
+    threadIds: threadIdListSchema(PLUGIN_THREAD_METADATA_LIST_MAX_IDS),
   })
   .strict();
 export type PluginThreadMetadataListRequest = z.infer<
@@ -663,10 +734,7 @@ export type PluginThreadMetadataListResponse = z.infer<
 
 export const threadAncestorsListRequestSchema = z
   .object({
-    threadIds: z
-      .array(z.string().min(1))
-      .min(1)
-      .max(THREAD_ANCESTORS_LIST_MAX_IDS),
+    threadIds: threadIdListSchema(THREAD_ANCESTORS_LIST_MAX_IDS),
   })
   .strict();
 export type ThreadAncestorsListRequest = z.infer<
@@ -687,10 +755,7 @@ export type ThreadAncestorsListResponse = z.infer<
 
 export const threadDescendantsListRequestSchema = z
   .object({
-    threadIds: z
-      .array(z.string().min(1))
-      .min(1)
-      .max(THREAD_DESCENDANTS_LIST_MAX_IDS),
+    threadIds: threadIdListSchema(THREAD_DESCENDANTS_LIST_MAX_IDS),
     includeArchived: z.boolean().optional(),
     includeHidden: z.boolean().optional(),
   })
@@ -714,10 +779,7 @@ export const threadCascadeActionSchema = z.enum(["archive", "delete"]);
 export type ThreadCascadeAction = z.infer<typeof threadCascadeActionSchema>;
 export const threadCascadeListRequestSchema = z
   .object({
-    threadIds: z
-      .array(z.string().min(1))
-      .min(1)
-      .max(THREAD_CASCADE_LIST_MAX_IDS),
+    threadIds: threadIdListSchema(THREAD_CASCADE_LIST_MAX_IDS),
     action: threadCascadeActionSchema,
   })
   .strict();
@@ -1071,6 +1133,9 @@ export const timelinePageMetadataSchema = z
   .strict();
 export type TimelinePageMetadata = z.infer<typeof timelinePageMetadataSchema>;
 
+export const THREAD_TIMELINE_ANCHOR_PAIR_MESSAGE =
+  "beforeAnchorSeq and beforeAnchorId must be provided together: they are the anchorSeq and anchorId of the timelinePage.olderCursor of the page read before. Leave both out for the latest page";
+
 export const threadTimelineQuerySchema = z
   .object({
     includeNestedRows: z.enum(["true", "false"]),
@@ -1091,7 +1156,7 @@ export const threadTimelineQuerySchema = z
 
     context.addIssue({
       code: "custom",
-      message: "beforeAnchorSeq and beforeAnchorId must be provided together",
+      message: THREAD_TIMELINE_ANCHOR_PAIR_MESSAGE,
       path: hasBeforeAnchorSeq ? ["beforeAnchorId"] : ["beforeAnchorSeq"],
     });
   });
@@ -1118,7 +1183,7 @@ export const threadEventsQuerySchema = z
       .regex(/^\d+$/)
       .refine(
         (value) => Number(value) <= THREAD_EVENT_LIST_PAGE_SIZE,
-        `Thread event limit cannot exceed ${THREAD_EVENT_LIST_PAGE_SIZE}`,
+        `limit cannot exceed ${THREAD_EVENT_LIST_PAGE_SIZE} events per request: read further pages with afterSeq or beforeSeq`,
       ),
     order: z.enum(["asc", "desc"]),
     types: z.string().refine(

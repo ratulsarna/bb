@@ -131,6 +131,7 @@ describe("checkpoint identity through runtime, ingestion, and editing", () => {
               execution,
               initiator: "user",
               senderThreadId: null,
+              senderUserId: null,
               input,
               target: { kind: "new-turn" },
               requestMethod: "turn/start",
@@ -139,6 +140,7 @@ describe("checkpoint identity through runtime, ingestion, and editing", () => {
             requests.push(request.sequence);
             const start = events.length;
             await runtime.runTurn({
+              additionalDirectories: [],
               additionalWorkspaceWriteRoots: [],
               threadId: source.id,
               input,
@@ -160,6 +162,7 @@ describe("checkpoint identity through runtime, ingestion, and editing", () => {
           const thread = getThread(harness.db, source.id);
           if (!thread) throw new Error("Missing source thread");
           const edit = editThreadMessage(harness.deps, {
+            senderUserId: null,
             environment,
             thread,
             payload: {

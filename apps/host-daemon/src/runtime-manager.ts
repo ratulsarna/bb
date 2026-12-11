@@ -130,7 +130,7 @@ export interface RuntimeEntry {
   terminals: Set<string>;
 }
 
-export interface ResolveThreadWorkspaceWriteRootsArgs {
+export interface ResolveThreadWorkspaceRootsArgs {
   additionalWorkspaceFolders: readonly string[];
   entry: RuntimeEntry;
   threadId: string;
@@ -315,14 +315,17 @@ export class RuntimeManager {
     this.ensureDataDirSkillsWatcher();
   }
 
-  async resolveThreadWorkspaceWriteRoots(
-    args: ResolveThreadWorkspaceWriteRootsArgs,
-  ): Promise<string[]> {
+  async resolveThreadWorkspaceRoots(
+    args: ResolveThreadWorkspaceRootsArgs,
+  ): Promise<{
+    additionalWorkspaceWriteRoots: string[];
+    additionalDirectories: string[];
+  }> {
     for (const folderPath of args.additionalWorkspaceFolders) {
       if (!path.isAbsolute(folderPath)) {
         throw new WorkspaceError(
           "invalid_path",
-          `Additional workspace folder must be an absolute path: ${folderPath}`,
+          `Extra folder must be an absolute path: ${folderPath}`,
         );
       }
     }
@@ -338,14 +341,22 @@ export class RuntimeManager {
     if (threadStoragePath) {
       await mkdir(threadStoragePath, { recursive: true });
     }
-    return [
+    const additionalDirectories = [
       ...new Set([
-        ...args.entry.workspaceWriteRoots,
         ...args.additionalWorkspaceFolders,
-        ...folderGitRoots.flat(),
         ...(threadStoragePath ? [threadStoragePath] : []),
       ]),
     ];
+    return {
+      additionalWorkspaceWriteRoots: [
+        ...new Set([
+          ...args.entry.workspaceWriteRoots,
+          ...additionalDirectories,
+          ...folderGitRoots.flat(),
+        ]),
+      ],
+      additionalDirectories,
+    };
   }
 
   private async folderGitWriteRoots(folderPath: string): Promise<string[]> {
@@ -1084,7 +1095,7 @@ export class RuntimeManager {
     const workspace = await this.provisionHostWorkspace(args.provision);
     if (workspace.path !== args.workspacePath) {
       throw new Error(
-        `Workspace refresh for ${args.environmentId} returned ${workspace.path}, not ${args.workspacePath}`,
+        `Folder refresh for ${args.environmentId} returned ${workspace.path}, not ${args.workspacePath}`,
       );
     }
     if (entry) {
@@ -1289,7 +1300,7 @@ export class RuntimeManager {
 
     if (!provision) {
       throw new Error(
-        `Missing workspace path for environment ${args.environmentId}`,
+        `Missing folder path for environment ${args.environmentId}`,
       );
     }
 

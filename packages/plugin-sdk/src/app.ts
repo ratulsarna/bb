@@ -124,6 +124,9 @@ export const UrlLink = runtimeComponent("UrlLink");
 export const experimental_NewThreadComposer = runtimeComponent(
   "experimental_NewThreadComposer",
 );
+export const experimental_FollowUpComposer = runtimeComponent(
+  "experimental_FollowUpComposer",
+);
 export const experimental_VoiceInputTextarea = runtimeComponent(
   "experimental_VoiceInputTextarea",
 );
@@ -285,6 +288,9 @@ export const experimental_readPromptMentionClipboard = runtimeFunction(
 export const experimental_PluginIcon = runtimeComponent(
   "experimental_PluginIcon",
 );
+export const experimental_WideBlock = runtimeComponent(
+  "experimental_WideBlock",
+);
 export const experimental_ThreadTitleText = runtimeComponent(
   "experimental_ThreadTitleText",
 );
@@ -338,6 +344,8 @@ export {
   experimental_THREAD_INFO_SECTION_GROUPS,
 } from "./thread-info-groups.js";
 export { experimental_threadDisplayTitle } from "./thread-display-title.js";
+export { experimental_machineIconName } from "./machine-icon-name.js";
+export { experimental_matchFileName } from "./file-name-match.js";
 export const experimental_useExperiment = runtimeFunction(
   "experimental_useExperiment",
 );

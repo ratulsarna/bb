@@ -22,24 +22,25 @@ bb status --json
 
 ## Find the chapter
 
-| Task                                                                    | Read                           |
-| ----------------------------------------------------------------------- | ------------------------------ |
-| Spawn, hand off, or fork threads; edit a sent message                   | `bb guide threads`             |
-| List, inspect, wait on, or open threads                                 | `bb guide thread-inspection`   |
-| Message threads, answer interactions, manage queues                     | `bb guide thread-messaging`    |
-| Stop, clear, compact, retry, archive, or delete threads                 | `bb guide thread-lifecycle`    |
-| Worktree setup hooks, environment inspection, commits, pull requests    | `bb guide environments`        |
-| Enroll, create, update, suspend, or remove machines; move the server    | `bb guide machines`            |
-| Projects, sources, attachments, project files                           | `bb guide projects`            |
-| Providers, models, service tiers, custom models                         | `bb guide providers`           |
-| Run a command on another machine; dev servers and long-running commands | `bb guide terminals`           |
-| Settings, keyboard shortcuts, sidebar preferences, themes, files, voice | `bb guide customization`       |
-| `AGENTS.md` and skills                                                  | `bb guide agent-configuration` |
-| Plugins and marketplaces                                                | `bb guide plugins`             |
-| Scheduled work                                                          | the `automations` skill        |
-| Built-in browser tabs                                                   | `bb guide browser`             |
-| `--json` output shapes and the error envelope                           | `bb guide json`                |
-| Writing theme CSS                                                       | references/theming.md          |
+| Task                                                                      | Read                           |
+| ------------------------------------------------------------------------- | ------------------------------ |
+| Spawn, hand off, or fork threads; edit a sent message                     | `bb guide threads`             |
+| List, inspect, wait on, or open threads                                   | `bb guide thread-inspection`   |
+| Message threads, answer interactions, manage queues                       | `bb guide thread-messaging`    |
+| Stop, clear, compact, retry, archive, or delete threads                   | `bb guide thread-lifecycle`    |
+| Worktree setup hooks, environment inspection, commits, pull requests      | `bb guide environments`        |
+| Enroll, create, update, suspend, or remove machines; move the server      | `bb guide machines`            |
+| Sign other browsers, phones, or CLIs in; list or revoke signed-in devices | `bb guide machines`            |
+| Projects, sources, attachments, project files                             | `bb guide projects`            |
+| Providers, models, service tiers, custom models                           | `bb guide providers`           |
+| Run a command on another machine; dev servers and long-running commands   | `bb guide terminals`           |
+| Settings, keyboard shortcuts, sidebar preferences, themes, files, voice   | `bb guide customization`       |
+| `AGENTS.md` and skills                                                    | `bb guide agent-configuration` |
+| Plugins and marketplaces                                                  | `bb guide plugins`             |
+| Scheduled work                                                            | the `automations` skill        |
+| Built-in browser tabs                                                     | `bb guide browser`             |
+| `--json` output shapes and the error envelope                             | `bb guide json`                |
+| Writing theme CSS                                                         | references/theming.md          |
 
 A plugin's commands and settings are documented in that plugin's own skill.
 `bb plugin list` shows which commands each plugin contributes.
@@ -50,7 +51,7 @@ A plugin's commands and settings are documented in that plugin's own skill.
 - Pass the project explicitly. Pass an environment or machine selector when the
   default host is uncertain, and query provider models on the machine that will
   run the thread.
-- Keep file paths on the machine that owns the selected workspace.
+- Keep file paths on the machine that owns the selected environment.
 - Use `--json` when output controls later work. Parse stdout only: a failure
   prints the error envelope on stdout and the message on stderr, so `2>&1`
   corrupts the JSON.
@@ -111,12 +112,15 @@ A plugin's commands and settings are documented in that plugin's own skill.
 bb project list --json
 bb machine list --json
 bb environment providers --json
-bb provider list --environment "$BB_ENVIRONMENT_ID" --json
+bb provider list --json  # add --environment <id> when the thread has one
 bb thread show "$BB_THREAD_ID" --json
 bb thread context --self --json
 bb plugin list --json
-bb skill list --environment "$BB_ENVIRONMENT_ID" --json
+bb skill list --json  # add --environment <id> when the thread has one
 ```
+
+A server-placed bb harness thread has no `BB_ENVIRONMENT_ID` or `BB_THREAD_STORAGE`.
+Use a named environment or machine for environment-specific commands.
 
 ## Completion
 

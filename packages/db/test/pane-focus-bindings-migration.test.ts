@@ -14,6 +14,8 @@ import {
   dropThreadParentNotificationsColumn,
   dropQueuedMessageDeliveryColumns,
   dropPluginFailureLabelColumns,
+  dropAccessCredentialsTable,
+  rewindPluginSourceInstalls,
   dropPluginMarketplaceEnabledColumn,
   rewindMachineTeardownRecoveryColumns,
   dropEnvironmentHoldColumns,
@@ -22,6 +24,8 @@ import {
   dropProjectFolderSchema,
   dropThreadSearchOrderIndex,
   rewindThreadFailureKindColumn,
+  rewindHostOwnerThreadColumn,
+  rewindHostMachineKindColumns,
   rewindThreadPurgeStartedColumn,
   dropQueuedMessageSourcesAndCompactFirstColumns,
   dropThreadRunStateTables,
@@ -65,6 +69,7 @@ function upgradeDatabase(overrides: AppKeybindingOverrides | undefined) {
   migrate(db);
   dropIdleLifecycleIndexes(db);
   rewindThreadPruningWork(db);
+  rewindPluginSourceInstalls(db);
   dropPluginEnabledFollowsDefaultColumn(db);
   dropQueuedMessageEditHeldUntilColumn(db);
   dropMarketplaceSourceGitSubdirectoryColumn(db);
@@ -75,6 +80,7 @@ function upgradeDatabase(overrides: AppKeybindingOverrides | undefined) {
   dropServerAccessRouteTables(db);
   dropPluginFailureLabelColumns(db);
   rewindMachineTeardownRecoveryColumns(db);
+  dropAccessCredentialsTable(db);
   dropPluginMarketplaceEnabledColumn(db);
   dropQueuedMessageRecheckAtColumn(db);
   dropProjectFolderSchema(db);
@@ -82,6 +88,8 @@ function upgradeDatabase(overrides: AppKeybindingOverrides | undefined) {
   dropEnvironmentHoldColumns(db);
   dropThreadSearchOrderIndex(db);
   rewindThreadFailureKindColumn(db);
+  rewindHostOwnerThreadColumn(db);
+  rewindHostMachineKindColumns(db);
   rewindThreadPurgeStartedColumn(db);
   dropQueuedMessageSourcesAndCompactFirstColumns(db);
   db.$client

@@ -39,6 +39,10 @@ import type {
 } from "@bb/server-contract";
 import type { JsonValue, ReadonlyJsonValue } from "./json-value.js";
 import type {
+  PluginProviderPlacement,
+  PluginServerBridgeFactory,
+} from "./server-bridge-contract.js";
+import type {
   ExperimentalPluginRpcHandlersWithContext,
   PluginRpcContract,
   StandardSchemaV1,
@@ -990,11 +994,33 @@ export type ExperimentalPluginWebSocketHandler = (
   context: ExperimentalPluginWebSocketContext,
 ) => ExperimentalPluginWebSocketHandlers;
 
+export interface PluginHttpRouteOptions {
+  auth?: PluginHttpAuthMode;
+  /**
+   * Also admit OAuth clients that a gate in front of bb (bb connect, or a
+   * tunnel plugin using `bb.server.experimental_tunnelMarker`) let in with
+   * this scope in `x-bb-gate-oauth-scope`. Only with auth "local". Core
+   * answers a client whose grant lacks the scope with 403 before the
+   * handler runs.
+   */
+  experimental_oauthScope?: string;
+}
+
+export type ExperimentalPluginHttpCaller =
+  | { kind: "machine"; hostId: string | null }
+  | { kind: "owner"; serverHostId: string | null }
+  | { kind: "other" };
+
 export interface PluginHttp {
+  /** Identity resolved by core, not by the route or its token. An unmapped Connect machine has no hostId. */
+  experimental_caller(context: Context): ExperimentalPluginHttpCaller;
+
   /**
    * Register an HTTP route, mounted at
    * `/api/v1/plugins/<id>/http/<path>`. Auth modes (default "local"):
-   * - "local": Origin/Host must be a local BB app origin; non-GET requires
+   * - "local": the caller must be signed in to bb (this machine, a signed-in
+   *   device, or an enrolled machine), or any caller while Require sign-in
+   *   is off. A browser Origin must be a bb app origin, and non-GET requires
    *   content-type application/json (forces a CORS preflight).
    * - "token": requires the per-plugin token (`bb plugin token <id>`) via
    *   the x-bb-plugin-token header or ?token=.
@@ -1004,7 +1030,7 @@ export interface PluginHttp {
     method: string,
     path: string,
     handler: PluginHttpHandler,
-    opts?: { auth?: PluginHttpAuthMode },
+    opts?: PluginHttpRouteOptions,
   ): void;
 
   /**
@@ -1041,6 +1067,7 @@ export interface PluginRpc {
    * `{ ok: false, error: { code, message, issues? } }`. Each handler gets
    * the call's context as its second argument; `experimental_caller` names
    * the plugin that called through `bb.sdk.plugins.callRpc`, or `client`,
+   * `experimental_user` is the bb user the call acts for,
    * and `experimental_signal` aborts when the caller stops waiting or this
    * plugin instance is reloaded, disabled or removed.
    */
@@ -1331,6 +1358,16 @@ export interface PluginAgentToolRegistrationBase {
    * BB's standard rendering. See docs/api_to_audit.md.
    */
   presentation?: PluginRowPresentation;
+  /**
+   * Some agents keep only part of a long tool list (Antigravity caps the total
+   * size of its MCP tool definitions). For those, bb lists only a few tools
+   * directly and serves the rest through `bb_search_tools` and
+   * `bb_call_tool`. Set this for a tool the agent must see without searching,
+   * such as a question tool. Keep it small: bb lists marked tools only while
+   * they fit its direct-listing budget, and defers the rest. Other agents list
+   * every tool either way.
+   */
+  experimental_alwaysListed?: boolean;
 }
 
 /** Stable, plain-data context resolved by the server for one agent session. */
@@ -1354,6 +1391,11 @@ export interface PluginAgentConfigurationContext {
     name: string;
     gitRemoteUrl: string | null;
   };
+  /**
+   * `null` for a thread of a provider whose agent runs in the bb server
+   * (`experimental_placement: "server"`): such a thread has no environment.
+   * Experimental: `null` appears only with those providers.
+   */
   environment: {
     id: string;
     name: string | null;
@@ -1361,11 +1403,15 @@ export interface PluginAgentConfigurationContext {
     branchName: string | null;
     /** @deprecated Use environment provider identity and capabilities instead. */
     workspaceProvisionType: WorkspaceProvisionType | null;
-  };
+  } | null;
+  /**
+   * `null` for a thread of a provider whose agent runs in the bb server: it
+   * runs on no host. Experimental, as for `environment`.
+   */
   host: {
     id: string;
     name: string;
-  };
+  } | null;
   provider: {
     id: string;
     model: string;
@@ -1418,6 +1464,45 @@ export interface PluginAgentConfiguration {
   /** Optional dynamic instructions. Output is truncated to 32768 characters. */
   instructions?: string;
 }
+
+/**
+ * One HTTP MCP server a plugin adds to an agent session. See
+ * {@link PluginAgents.experimental_contributeMcpServers}.
+ */
+export type ExperimentalPluginMcpServer = {
+  /**
+   * The server's name in the agent: 1 to 64 characters of `[a-zA-Z0-9_-]`.
+   * Agents build tool names from it (`mcp__<name>__<tool>` in Claude Code).
+   */
+  name: string;
+  /**
+   * Headers the agent sends with every request to the server. Values reach
+   * the agent's process and its MCP client, so send a credential that is
+   * scoped to the thread and expires, not a long-lived secret.
+   */
+  headers?: Readonly<Record<string, string>>;
+} & (
+  | {
+      /**
+       * Path of one of this plugin's `bb.http.route` routes, such as
+       * `"/mcp"`, optionally with a query string. bb turns it into an
+       * address the agent's machine can reach: on a machine that is not the
+       * server's, requests go through that machine's bb daemon, which signs
+       * them as the machine. The daemon sets `Authorization` itself, so that
+       * header is refused here; identify the thread with a header of your own.
+       */
+      route: string;
+      url?: never;
+    }
+  | {
+      /**
+       * An absolute `http:` or `https:` address, used as given. It must be
+       * reachable from the machine the agent runs on.
+       */
+      url: string;
+      route?: never;
+    }
+);
 
 // ---------------------------------------------------------------------------
 // Agent provider declarations.
@@ -1585,6 +1670,9 @@ export type PluginProviderModelCatalogScope = "host" | "workspace";
 /** See {@link PluginProviderDeclaration.completedTurnDisplay}. */
 export type PluginProviderCompletedTurnDisplay = "collapse" | "flat";
 
+/** See {@link PluginProviderDeclaration.experimental_activeTurnDisplay}. */
+export type PluginProviderActiveTurnDisplay = "rows" | "rollup";
+
 /**
  * One cold-cache fallback model. The provider's live `model/list` result is
  * the only real model source; this list stands in only while no probe has
@@ -1691,6 +1779,23 @@ export interface PluginProviderDeclaration {
    */
   experimental_visibility?: "always" | "installed";
   /**
+   * Where the provider's agent runs. `"host"` (the default) is the plugin's
+   * `bb.host` provider bridge on the machine of the thread's environment.
+   * `"server"` runs `experimental_serverBridge` in the bb server process: a
+   * thread on the provider is created with no environment, needs no machine
+   * to start, and keeps working with no daemon connected. A server-placed
+   * provider needs no `bb.host` entry.
+   */
+  experimental_placement?: PluginProviderPlacement;
+  /**
+   * The in-process bridge of a `"server"`-placed provider. Core calls the
+   * factory once per registration with the host object the bridge emits
+   * `thread/delta` batches through, and routes the provider's thread
+   * commands to the returned handlers. Required when
+   * `experimental_placement` is `"server"`, refused otherwise.
+   */
+  experimental_serverBridge?: PluginServerBridgeFactory;
+  /**
    * The sessionless maintenance requests the provider's bridge implements
    * (docs/provider-plugin-api.md §1). Each defaults to false when omitted.
    */
@@ -1711,6 +1816,16 @@ export interface PluginProviderDeclaration {
    * `bb settings completed-turns`, and that choice wins.
    */
   completedTurnDisplay?: PluginProviderCompletedTurnDisplay;
+  /**
+   * How the thread timeline shows this provider's turn while it runs.
+   * `"rows"` (the default) shows each piece of work as it happens, with
+   * consecutive work of one kind bundled into a row the timeline opens.
+   * `"rollup"` folds the work since the agent last spoke into one closed
+   * row whose title is the row the agent is working on now, so it changes in
+   * place as the agent moves on; opening it shows the rows. A finished turn
+   * is shown as {@link completedTurnDisplay} says either way.
+   */
+  experimental_activeTurnDisplay?: PluginProviderActiveTurnDisplay;
   // -------------------------------------------------------------------------
   // Target-state declaration fields (docs/provider-plugin-api.md §1). Each is
   // validated and carried on the normalized declaration; WS2a projects them
@@ -1896,6 +2011,33 @@ export interface PluginAgents {
   contributeInstructions(
     provider: (ctx: { threadId: string; projectId: string }) => string | null,
   ): void;
+  /**
+   * Add HTTP MCP servers to agent sessions. The callback gets the context
+   * `configure` gets and returns the servers for that thread, or `null` for
+   * none. It is synchronous and runs where `configure` runs (`thread.start`
+   * and `turn.submit`), and the result takes effect when the provider session
+   * is next constructed: a running session keeps the servers and headers it
+   * started with, so a credential in a header must outlive the session.
+   * Return the same value for the same thread while nothing changed: some
+   * providers rebuild a session whose servers differ on resume.
+   *
+   * The servers reach providers that run an agent on a machine and whose
+   * bridge accepts HTTP MCP servers: Claude Code, Codex, and ACP agents that
+   * declare HTTP MCP support. Other providers get nothing, and a provider
+   * whose agent runs in the bb server is never asked. Decide per
+   * `context.provider.id` which providers to serve.
+   *
+   * At most 16 servers, with names unique within the result. A name another
+   * plugin already contributed for the same session is dropped and logged. A
+   * throw or a malformed result contributes nothing for that resolution and
+   * is logged against the plugin. One callback per factory execution.
+   * Experimental: see docs/api_to_audit.md.
+   */
+  experimental_contributeMcpServers(
+    provider: (
+      context: PluginAgentConfigurationContext,
+    ) => readonly ExperimentalPluginMcpServer[] | null,
+  ): void;
 }
 
 /**
@@ -1953,6 +2095,12 @@ export interface ExperimentalPluginProviderEnvEntry {
   name: string;
   value: string | { serverPath: string };
   reason: string;
+  /**
+   * Record the value in `provider.env-resolved` timeline events. Values are
+   * left out by default; set this only for values that are not secret, such
+   * as URLs and paths, and never for a value that embeds a credential.
+   */
+  recordValue?: boolean;
 }
 
 export interface ExperimentalPluginProviderEnvHealthContext {
@@ -2103,11 +2251,29 @@ export interface PluginServerApi {
   /**
    * This BB server's own loopback base URL (e.g. "http://127.0.0.1:38886"),
    * which serves the SPA + /api + /ws. For plugins that proxy or relay
-   * traffic back to the server itself (e.g. a tunnel). Bind-gated like
-   * `bb.sdk`: reading it before the server is listening throws, so prefer
-   * reading it from handlers, services, and timers.
+   * traffic back to the server itself (e.g. a tunnel). The server trusts no
+   * request for coming from loopback: call its API through `bb.sdk`, which
+   * signs requests as this plugin, or pass the server's credentials along.
+   * Bind-gated like `bb.sdk`: reading it before the server is listening
+   * throws, so prefer reading it from handlers, services, and timers.
    */
   readonly loopbackBaseUrl: string;
+
+  /**
+   * For plugins that run a gate in front of bb and tunnel what it admits to
+   * `loopbackBaseUrl`. The server makes `value` at start. Stamp `header:
+   * value` on every request the tunnel forwards: the server then honours the
+   * gate's `x-bb-gate-*` verdict on it (`x-bb-gate-auth: session` for the
+   * owner's browser, `machine` with `x-bb-gate-machine-id`, or `oauth` with
+   * `x-bb-gate-oauth-scope`), and treats a forwarded request without a
+   * verdict as signed out. On any request without the current value, the
+   * server deletes every `x-bb-gate-*` header before routes or plugins see
+   * it. Never send the value anywhere but `loopbackBaseUrl`.
+   */
+  readonly experimental_tunnelMarker: {
+    readonly header: string;
+    readonly value: string;
+  };
 
   /**
    * This server's data directory — the one holding `config.json`, `bb.db` and
@@ -2374,13 +2540,22 @@ export interface BbPluginApi {
    */
   readonly experimental_aiServices: PluginAiServices;
   /**
+   * Whether the bb experiment `key` is on (Settings → Experiments,
+   * `bb settings experiment <key>`). False for a key this bb does not know.
+   * Read it in the factory to decide what to register: bb reloads the plugin
+   * when the value of a key its factory read changes, so a plugin that
+   * registers nothing while its experiment is off needs no listener.
+   * Experimental: see docs/api_to_audit.md.
+   */
+  experimental_experiment(key: string): boolean;
+  /**
    * The full BB SDK, bound to this server over loopback.
    * Bind-gated: reading this before the host binds the SDK throws. The real
    * server binds it before loading plugins, so it is available from the
    * moment factories run there — but isolated harnesses may not, so prefer
    * using it from handlers, services, and timers for portability.
-   * `threads.spawn` and `threads.fork` default `origin` to "plugin" and, for
-   * that origin, `originPluginId` to this plugin's id unless you set them.
+   * `threads.spawn` and `threads.fork` default `origin` to "plugin", and for
+   * that origin `originPluginId` is always this plugin's id.
    * Seeding `pluginMetadata` always attributes the new thread to this plugin,
    * overriding an explicit `origin` or `originPluginId`.
    */

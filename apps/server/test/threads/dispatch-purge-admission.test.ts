@@ -57,6 +57,7 @@ async function queueCapacityWaiter(
   ]);
   await expect(
     acceptThreadSendRequest(harness.deps, {
+      senderUserId: null,
       thread,
       payload: { input: textInput("Waiting work"), mode: "auto" },
     }),

@@ -170,6 +170,8 @@ import {
   type ProjectBranchesResponse,
   type ProjectCommandsQuery,
   type ProjectDefaultExecutionOptionsQuery,
+  type ProjectNewThreadExecutionQuery,
+  type NewThreadExecution,
   type ProjectFilesQuery,
   type ProjectListQuery,
   type ProjectPathsQuery,
@@ -202,7 +204,10 @@ import {
   type SetQueuedMessageGroupBoundaryRequest,
   type SendQueuedMessageRequest,
   type SendQueuedMessageResponse,
+  type SidebarBootstrapQuery,
   type SidebarBootstrapResponse,
+  type SidebarThreadPageQuery,
+  type SidebarThreadPageResponse,
   type SystemAttentionResponse,
   type SystemConfigReloadResponse,
   type SystemConfigResponse,
@@ -354,6 +359,7 @@ import {
   projectBranchesQuerySchema,
   projectCommandsQuerySchema,
   projectDefaultExecutionOptionsQuerySchema,
+  projectNewThreadExecutionQuerySchema,
   projectFilesQuerySchema,
   projectListQuerySchema,
   projectPathsQuerySchema,
@@ -393,6 +399,8 @@ import {
   threadCountQuerySchema,
   threadRunningQuerySchema,
   threadListQuerySchema,
+  sidebarBootstrapQuerySchema,
+  sidebarThreadPageQuerySchema,
   threadOpenRequestSchema,
   threadPaneActionRequestSchema,
   threadSearchQuerySchema,
@@ -424,6 +432,11 @@ import {
   updateThreadTabsRequestSchema,
 } from "./api/thread-tabs.js";
 import {
+  attachThreadEnvironmentRequestSchema,
+  type AttachThreadEnvironmentRequest,
+  type ThreadEnvironmentLinksResponse,
+} from "./api/thread-environments.js";
+import {
   serverMoveCheckRequestSchema,
   serverMoveStartRequestSchema,
   type DeleteOldServerCopyResponse,
@@ -438,6 +451,24 @@ import type {
   ServerSweepFailuresResponse,
   ServerSweepRetryResponse,
 } from "./api/server-sweeps.js";
+import {
+  createLocalSessionRequestSchema,
+  redeemAccessPairingRequestSchema,
+  setRequireSignInRequestSchema,
+  type SetRequireSignInRequest,
+  type SetRequireSignInResponse,
+  type CreateLocalSessionRequest,
+  type RenewAccessTokenResponse,
+  type SessionCookieResponse,
+  type WebsocketTicketResponse,
+  type AccessCredentialListResponse,
+  type AccessPairing,
+  type AccessSessionResponse,
+  type AccessSignOutResponse,
+  type RedeemAccessPairingRequest,
+  type RedeemAccessPairingResponse,
+  type RevokeAccessCredentialResponse,
+} from "./api/access.js";
 import {
   updateUiPreferenceRequestSchema,
   type PathUiPreferenceKey,
@@ -459,8 +490,85 @@ type PathThreadInteractionId = {
 type PathThreadBackgroundTaskId = {
   param: { id: string; itemId: string };
 };
+type PathThreadEnvironmentId = {
+  param: { id: string; environmentId: string };
+};
 
 export const publicApiRoutes = {
+  access: {
+    session: defineRoute({
+      path: "/access/session",
+      method: "get",
+      request: noRequest(),
+      response: jsonResponse<AccessSessionResponse>(),
+    }),
+    createPairing: defineRoute({
+      path: "/access/pairings",
+      method: "post",
+      request: noRequest(),
+      response: jsonResponse<AccessPairing>(),
+    }),
+    redeemPairing: defineRoute({
+      path: "/access/pairings/redeem",
+      method: "post",
+      request: jsonRequest<EmptyInput, RedeemAccessPairingRequest>(
+        redeemAccessPairingRequestSchema,
+      ),
+      response: jsonResponse<RedeemAccessPairingResponse>(),
+    }),
+    listCredentials: defineRoute({
+      path: "/access/credentials",
+      method: "get",
+      request: noRequest(),
+      response: jsonResponse<AccessCredentialListResponse>(),
+    }),
+    revokeCredential: defineRoute({
+      path: "/access/credentials/:id",
+      method: "delete",
+      request: noRequest<PathId>(),
+      response: jsonResponse<RevokeAccessCredentialResponse>(),
+    }),
+    signOut: defineRoute({
+      path: "/access/sign-out",
+      method: "post",
+      request: noRequest(),
+      response: jsonResponse<AccessSignOutResponse>(),
+    }),
+    renewToken: defineRoute({
+      path: "/access/token",
+      method: "post",
+      request: noRequest(),
+      response: jsonResponse<RenewAccessTokenResponse>(),
+    }),
+    createLocalSession: defineRoute({
+      path: "/access/local-sessions",
+      method: "post",
+      request: jsonRequest<EmptyInput, CreateLocalSessionRequest>(
+        createLocalSessionRequestSchema,
+      ),
+      response: jsonResponse<SessionCookieResponse>(),
+    }),
+    createDeviceBrowserSession: defineRoute({
+      path: "/access/device-browser-sessions",
+      method: "post",
+      request: noRequest(),
+      response: jsonResponse<SessionCookieResponse>(),
+    }),
+    createWebsocketTicket: defineRoute({
+      path: "/access/websocket-tickets",
+      method: "post",
+      request: noRequest(),
+      response: jsonResponse<WebsocketTicketResponse>(),
+    }),
+    setRequireSignIn: defineRoute({
+      path: "/access/require-sign-in",
+      method: "put",
+      request: jsonRequest<EmptyInput, SetRequireSignInRequest>(
+        setRequireSignInRequestSchema,
+      ),
+      response: jsonResponse<SetRequireSignInResponse>(),
+    }),
+  },
   promptHistory: {
     list: defineRoute({
       path: "/prompt-history",
@@ -524,7 +632,9 @@ export const publicApiRoutes = {
     sidebarBootstrap: defineRoute({
       path: "/sidebar-bootstrap",
       method: "get",
-      request: noRequest(),
+      request: optionalQueryRequest<EmptyInput, SidebarBootstrapQuery>(
+        sidebarBootstrapQuerySchema,
+      ),
       response: jsonResponse<SidebarBootstrapResponse>(),
     }),
     get: defineRoute({
@@ -562,6 +672,15 @@ export const publicApiRoutes = {
         projectDefaultExecutionOptionsQuerySchema,
       ),
       response: jsonResponse<ProjectExecutionDefaults | null>(),
+    }),
+    newThreadExecution: defineRoute({
+      path: "/projects/:id/new-thread-execution",
+      method: "get",
+      request: optionalQueryRequest<
+        PathProjectId,
+        ProjectNewThreadExecutionQuery
+      >(projectNewThreadExecutionQuerySchema),
+      response: jsonResponse<NewThreadExecution>(),
     }),
     promptHistory: defineRoute({
       path: "/projects/:id/prompt-history",
@@ -1387,6 +1506,14 @@ export const publicApiRoutes = {
   },
 
   threads: {
+    sidebarPage: defineRoute({
+      path: "/threads/sidebar-page",
+      method: "get",
+      request: optionalQueryRequest<EmptyInput, SidebarThreadPageQuery>(
+        sidebarThreadPageQuerySchema,
+      ),
+      response: jsonResponse<SidebarThreadPageResponse>(),
+    }),
     list: defineRoute({
       path: "/threads",
       method: "get",
@@ -1731,6 +1858,26 @@ export const publicApiRoutes = {
         threadPaneActionRequestSchema,
       ),
       response: jsonResponse<ThreadPaneActionResponse>(),
+    }),
+    environments: defineRoute({
+      path: "/threads/:id/environments",
+      method: "get",
+      request: noRequest<PathId>(),
+      response: jsonResponse<ThreadEnvironmentLinksResponse>(),
+    }),
+    attachEnvironment: defineRoute({
+      path: "/threads/:id/environments",
+      method: "post",
+      request: jsonRequest<PathId, AttachThreadEnvironmentRequest>(
+        attachThreadEnvironmentRequestSchema,
+      ),
+      response: jsonResponse<ThreadEnvironmentLinksResponse>(),
+    }),
+    detachEnvironment: defineRoute({
+      path: "/threads/:id/environments/:environmentId",
+      method: "delete",
+      request: noRequest<PathThreadEnvironmentId>(),
+      response: jsonResponse<ThreadEnvironmentLinksResponse>(),
     }),
     tabs: defineRoute({
       path: "/threads/:id/tabs",

@@ -99,6 +99,7 @@ it("batches bulk runtime status notifications into one release check and wakes a
       ]);
       await expect(
         acceptThreadSendRequest(harness.deps, {
+          senderUserId: null,
           thread: waiter,
           payload: { input: textInput("Waiting work"), mode: "auto" },
         }),
@@ -199,6 +200,7 @@ it.each(["active", "background", "goal", "reservation"] as const)(
         ]);
         await expect(
           acceptThreadSendRequest(harness.deps, {
+            senderUserId: null,
             thread: waiter,
             payload: { input: textInput("Waiting work"), mode: "auto" },
           }),
@@ -245,6 +247,7 @@ it.each([
       });
       if (release === "final start failure") {
         await acceptThreadSendRequest(harness.deps, {
+          senderUserId: null,
           thread: occupied.thread,
           payload: { input: textInput("Start"), mode: "auto" },
         });
@@ -276,6 +279,7 @@ it.each([
       ]);
       await expect(
         acceptThreadSendRequest(harness.deps, {
+          senderUserId: null,
           thread: waiter,
           payload: { input: textInput("Waiting work"), mode: "auto" },
         }),
@@ -363,6 +367,7 @@ it("rechecks a wait when capacity is released during its hook decision", async (
       },
     ]);
     const sending = acceptThreadSendRequest(harness.deps, {
+      senderUserId: null,
       thread: waiter,
       payload: { input: textInput("Waiting work"), mode: "auto" },
     });

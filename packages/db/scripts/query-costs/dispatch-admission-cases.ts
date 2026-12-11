@@ -13,6 +13,7 @@ import {
   type AppendStoredThreadEventArgs,
 } from "../../src/data/events.js";
 import { createThread } from "../../src/data/threads.js";
+import { getOwnerUserId } from "../../src/data/users.js";
 import { noopNotifier } from "../../src/notifier.js";
 import { registerCostGroup, scaled } from "./case.js";
 
@@ -24,6 +25,7 @@ export const DISPATCH_ADMISSION_COST_GROUP = registerCostGroup({
   name: "dispatch-admission",
   seed: (db, fixture, scale) => {
     const thread = createThread(db, noopNotifier, {
+      createdByUserId: getOwnerUserId(db),
       projectId: fixture.projectId,
       environmentId: fixture.environmentId,
       providerId: "test",

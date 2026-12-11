@@ -334,6 +334,7 @@ it("holds an idle active goal until Stop confirms and counts it again after an a
     expect((await stopResponse).status).toBe(200);
     expect(await running(harness, true)).toEqual([]);
     await acceptThreadSendRequest(harness.deps, {
+      senderUserId: null,
       thread: getThread(harness.db, thread.id)!,
       payload: {
         input: textInput("Later"),
@@ -343,6 +344,7 @@ it("holds an idle active goal until Stop confirms and counts it again after an a
     });
     expect(await running(harness, true)).toEqual([]);
     await acceptThreadSendRequest(harness.deps, {
+      senderUserId: null,
       thread: getThread(harness.db, thread.id)!,
       payload: { input: textInput("Restart"), mode: "auto" },
     });

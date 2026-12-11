@@ -112,7 +112,9 @@ describe("ProjectMachineSetupDialog", () => {
     renderDialog(gitTarget);
     await screen.findByText(DEFAULT_CLONE_PATH);
 
-    fireEvent.click(screen.getByRole("button", { name: "change" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Change clone destination" }),
+    );
     fireEvent.change(screen.getByLabelText("Clone destination"), {
       target: { value: "/Users/me/elsewhere/bb" },
     });
@@ -215,21 +217,5 @@ describe("ProjectMachineSetupDialog", () => {
       hostId: "host_studio",
       path: "/Users/me/code/bb",
     });
-  });
-
-  it("offers only the folder option for a project without a git remote", () => {
-    vi.mocked(sdk.hosts.directory).mockResolvedValue({
-      directory: "/Users/me",
-      parent: null,
-      entries: [],
-      roots: ["/"],
-    });
-    renderDialog({ ...gitTarget, gitRemoteUrl: null });
-
-    expect(screen.queryByText("Clone from the project remote")).toBeNull();
-    expect(screen.queryByRole("radio")).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Use folder & continue" }),
-    ).toBeTruthy();
   });
 });

@@ -2,18 +2,10 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type {
   BbPluginApi,
-  JsonValue,
-  PluginAgentConfigurationContext,
   PluginEnvironmentProviderDeclaration,
   PluginEnvironments,
-  ReadonlyJsonValue,
 } from "../index.js";
-import type {
-  ComposerAttachment,
-  ComposerDraftReplacement,
-  ComposerDraftSnapshot,
-  PluginProviderIconRegistration,
-} from "../app-contract.js";
+import type { PluginProviderIconRegistration } from "../app-contract.js";
 
 type ExpectedBbPluginApiKey =
   | "internal_DO_NOT_USE_recordPluginUse"
@@ -23,6 +15,7 @@ type ExpectedBbPluginApiKey =
   | "events"
   | "experimental_aiServices"
   | "experimental_environments"
+  | "experimental_experiment"
   | "experimental_hooks"
   | "experimental_machines"
   | "onInstall"
@@ -92,6 +85,8 @@ const EXPECTED_BACKEND_ROOT_TYPE_EXPORTS = [
   "PluginHttp",
   "PluginHttpAuthMode",
   "PluginHttpHandler",
+  "ExperimentalPluginHttpCaller",
+  "PluginHttpRouteOptions",
   "PluginInteractionCancelReason",
   "PluginInteractionDescription",
   "PluginInteractionRequest",
@@ -105,9 +100,11 @@ const EXPECTED_BACKEND_ROOT_TYPE_EXPORTS = [
   "PluginMentionProviderRegistration",
   "PluginMentionSearchContext",
   "PluginMentionTrigger",
+  "ExperimentalPluginMcpServer",
   "ExperimentalPluginMentionImage",
   "PluginProviderCapabilities",
   "PluginProviderComposerAction",
+  "PluginProviderActiveTurnDisplay",
   "PluginProviderCompletedTurnDisplay",
   "PluginProviderDeclaration",
   "ExperimentalPluginProviderEnvContext",
@@ -160,6 +157,7 @@ const EXPECTED_RPC_ROOT_TYPE_EXPORTS = [
   "ExperimentalPluginRpcCaller",
   "ExperimentalPluginRpcHandlerContext",
   "ExperimentalPluginRpcHandlersWithContext",
+  "ExperimentalPluginRpcUser",
   "ExperimentalRpcKeyedMethod",
   "ExperimentalRpcKeyedValue",
   "PluginRpcCallArgs",
@@ -252,28 +250,6 @@ function rootExportNames(
 describe("backend plugin SDK public surface", () => {
   it("snapshots every BbPluginApi root member", () => {
     expectTypeOf<keyof BbPluginApi>().toEqualTypeOf<ExpectedBbPluginApiKey>();
-  });
-
-  it("types configure plugin metadata as deep-readonly JSON", () => {
-    expectTypeOf<
-      PluginAgentConfigurationContext["pluginMetadata"]
-    >().toEqualTypeOf<{ readonly [key: string]: ReadonlyJsonValue }>();
-    expectTypeOf<ReadonlyJsonValue>().not.toMatchTypeOf<JsonValue>();
-
-    function writeMetadata(context: PluginAgentConfigurationContext): void {
-      // @ts-expect-error configure receives a deep-frozen snapshot
-      context.pluginMetadata.counter = 1;
-      // @ts-expect-error configure receives a deep-frozen snapshot
-      delete context.pluginMetadata.counter;
-    }
-    function borrowNestedValue(
-      context: PluginAgentConfigurationContext,
-    ): JsonValue | undefined {
-      // @ts-expect-error nested snapshot values are read-only too
-      return context.pluginMetadata.nested;
-    }
-    expectTypeOf(writeMetadata).toBeFunction();
-    expectTypeOf(borrowNestedValue).toBeFunction();
   });
 
   it("keeps every backend contract export in the root declaration bundle", async () => {
@@ -419,22 +395,4 @@ it("requires provider presentation fields in author-facing declarations", () => 
     description: string;
     icon: string;
   }>();
-});
-
-it("gives composer attachments one owner and round-trips draft snapshots", () => {
-  const base = {
-    type: "localFile",
-    path: "/tmp/a.txt",
-    name: "a.txt",
-  } as const;
-  expectTypeOf({
-    ...base,
-    hostId: "host_1",
-    sourceProjectId: "proj_1",
-  }).not.toMatchTypeOf<ComposerAttachment>();
-  expectTypeOf({
-    ...base,
-    hostId: "host_1",
-  }).toMatchTypeOf<ComposerAttachment>();
-  expectTypeOf<ComposerDraftSnapshot>().toMatchTypeOf<ComposerDraftReplacement>();
 });

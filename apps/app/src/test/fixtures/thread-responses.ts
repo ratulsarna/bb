@@ -24,7 +24,9 @@ export function makeThreadResponse(
     canRestoreEnvironment: false,
     canEditMessages: true,
     canSpawnChild: true,
+    failedTurn: null,
     queuedMessageCount: 0,
+    workEnvironmentIds: [],
     ...overrides,
     runtime: thread.runtime,
   };

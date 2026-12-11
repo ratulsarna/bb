@@ -16,6 +16,7 @@ import {
   resetNotificationStore,
 } from "@/lib/notifications/notification-store";
 import { UpdatePluginDialog } from "./UpdatePluginDialog";
+import { formatAbsoluteDate } from "./plugin-ui";
 import { makePluginListItem } from "@/test/fixtures/plugins";
 
 function plugin(updateState: Partial<PluginUpdateState>): PluginListItem {
@@ -66,29 +67,6 @@ afterEach(async () => {
 });
 
 describe("UpdatePluginDialog", () => {
-  it("always shows the rollback promise for a compatible update and keeps details collapsed", () => {
-    vi.stubGlobal("fetch", vi.fn());
-    const { wrapper } = createDialogTestHarness();
-    render(
-      <UpdatePluginDialog
-        plugin={plugin({ availableVersion: "1.7.0", availableLabel: "1.7.0" })}
-        open
-        onOpenChange={() => {}}
-      />,
-      { wrapper },
-    );
-
-    expect(screen.getByText("Update Linear to 1.7.0?")).toBeTruthy();
-    expect(screen.getByTestId("rollback-note").textContent).toContain(
-      "if 1.7.0 fails to start, bb restores 1.6.2",
-    );
-    expect(
-      screen
-        .getByRole("button", { name: /details — source/i })
-        .getAttribute("aria-expanded"),
-    ).toBe("false");
-  });
-
   it("renders the incompatible variant pre-expanded with Update disabled", () => {
     vi.stubGlobal("fetch", vi.fn());
     const { wrapper } = createDialogTestHarness();
@@ -159,7 +137,9 @@ describe("UpdatePluginDialog", () => {
     );
 
     expect(screen.getByRole("heading", { name: "Update failed" })).toBeTruthy();
-    expect(screen.getByText("Failed on Jul 22, 2026.")).toBeTruthy();
+    expect(
+      screen.getByText(`Failed on ${formatAbsoluteDate(failedAt)}.`),
+    ).toBeTruthy();
     expect(
       screen.getByText(
         "bb couldn’t activate 1.7.0. It restored 1.6.2 and its data.",
@@ -173,29 +153,6 @@ describe("UpdatePluginDialog", () => {
 
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
-  });
-
-  it("keeps a persisted failure actionable without offering an unavailable retry", () => {
-    vi.stubGlobal("fetch", vi.fn());
-    const { wrapper } = createDialogTestHarness();
-    render(
-      <UpdatePluginDialog
-        plugin={plugin({
-          lastFailure: {
-            version: "1.7.0",
-            label: "1.7.0",
-            at: null,
-            detail: "factory threw during activation",
-          },
-        })}
-        open
-        onOpenChange={() => {}}
-      />,
-      { wrapper },
-    );
-
-    expect(screen.getByText(/Try again when a compatible update/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Retry update/ })).toBeNull();
   });
 
   it("closes on job acceptance without waiting for the update to finish", async () => {

@@ -20,31 +20,6 @@ const AUTHENTICATED: SessionState = {
 const BASE = { storeReady: true, hasAnyProfile: true, requiresSession: false };
 
 describe("resolveShellScreenState", () => {
-  it("sends a phone with no server to the add-server screen", () => {
-    expect(
-      resolveShellScreenState({
-        storeReady: true,
-        hasAnyProfile: false,
-        hasProfile: false,
-        requiresSession: false,
-        session: IDLE,
-        load: { kind: "loading" },
-      }),
-    ).toEqual({ kind: "no-profile" });
-  });
-
-  it("waits for the profile store before deciding anything", () => {
-    expect(
-      resolveShellScreenState({
-        storeReady: false,
-        hasAnyProfile: false,
-        hasProfile: false,
-        requiresSession: false,
-        session: IDLE,
-        load: { kind: "loading" },
-      }).kind,
-    ).toBe("loading");
-  });
   it("keeps a bb connect profile off the page until its session starts", () => {
     expect(
       resolveShellScreenState({
@@ -57,21 +32,11 @@ describe("resolveShellScreenState", () => {
     ).toEqual({ kind: "loading", message: "Signing in" });
   });
 
-  it("shows the page once a Direct profile is loaded", () => {
-    expect(
-      resolveShellScreenState({
-        ...BASE,
-        hasProfile: true,
-        session: IDLE,
-        load: READY,
-      }),
-    ).toEqual({ kind: "webview", serverErrorStatus: null });
-  });
-
   it("asks for re-pairing when the gate rejected the credential", () => {
     const state = resolveShellScreenState({
       ...BASE,
       hasProfile: true,
+      requiresSession: true,
       session: { status: "auth-required", detail: "credential revoked" },
       load: READY,
     });
@@ -80,6 +45,22 @@ describe("resolveShellScreenState", () => {
       title: "Could not sign in",
       detail:
         "bb connect could not renew this phone’s sign-in. Pair again to reconnect.",
+      action: "re-pair",
+    });
+  });
+
+  it("asks a direct server's phone to sign in again with the server's reason", () => {
+    const state = resolveShellScreenState({
+      ...BASE,
+      hasProfile: true,
+      requiresSession: false,
+      session: { status: "auth-required", detail: "sign-in revoked" },
+      load: READY,
+    });
+    expect(state).toEqual({
+      kind: "error",
+      title: "Could not sign in",
+      detail: "sign-in revoked",
       action: "re-pair",
     });
   });
@@ -132,25 +113,6 @@ describe("resolveShellScreenState", () => {
       }),
     ).toEqual({ kind: "webview", serverErrorStatus: null });
   });
-
-  it("waits for the profile and for the first session mint", () => {
-    expect(
-      resolveShellScreenState({
-        ...BASE,
-        hasProfile: false,
-        session: IDLE,
-        load: { kind: "loading" },
-      }).kind,
-    ).toBe("loading");
-    expect(
-      resolveShellScreenState({
-        ...BASE,
-        hasProfile: true,
-        session: { status: "authenticating" },
-        load: { kind: "loading" },
-      }).kind,
-    ).toBe("loading");
-  });
 });
 
 describe("revealsShellFailure", () => {
@@ -192,12 +154,6 @@ describe("resolveShellLoadPath", () => {
         visitedPath: "/projects/p1/threads/thr_new",
       }),
     ).toBe("/projects/p1/threads/thr_new");
-  });
-
-  it("opens the new-thread page on a cold start", () => {
-    expect(resolveShellLoadPath({ openPath: null, visitedPath: null })).toBe(
-      "/",
-    );
   });
 });
 

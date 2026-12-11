@@ -2,18 +2,21 @@
 
 ## Running and resuming
 
-`bb_workflow_run` and `bb workflows validate` accept exactly one source mode:
+`bb_workflow_run` and `bb workflows validate` require an origin thread
+with an execution environment, even for inline scripts. They cannot run
+from a server-placed bb harness thread yet. For supported threads, these
+commands accept exactly one source mode:
 
 - `script`: inline JavaScript.
 - `scriptPath`: a relative path or an absolute path confined to the workflow
-  origin environment's workspace.
+  origin environment's folder.
 - `name`: a lowercase kebab-case name resolved as
-  `.bb/workflows/<name>.js` in the current project workspace.
+  `.bb/workflows/<name>.js` in the current project folder.
 
 The existing `source` field remains a supported alias for inline `script`, but
 do not provide both. File and name resolution happens through the origin
-environment's `hostId` and workspace root. Traversal, outside absolute/UNC
-paths, missing workspace roots, non-UTF-8 files, and sources over 512 KiB are
+environment's `hostId` and folder root. Traversal, outside absolute/UNC
+paths, missing folder roots, non-UTF-8 files, and sources over 512 KiB are
 rejected. QuickJS receives source text only; it never gets filesystem access.
 Plugin-bundled workflow discovery is not supported.
 
@@ -35,21 +38,19 @@ JSONL page on the execution host, then use normal file-navigation tools:
 
 ```bash
 run=<run-id>
-mkdir -p "$BB_THREAD_STORAGE/workflows"
-bb workflows history "$run" --cursor 0 --limit 100 \
-  > "$BB_THREAD_STORAGE/workflows/$run.jsonl"
-jq -c 'select(.type == "page")' "$BB_THREAD_STORAGE/workflows/$run.jsonl"
+history_file=$(mktemp "${TMPDIR:-/tmp}/bb-workflow-history.XXXXXX")
+bb workflows history "$run" --cursor 0 --limit 100 > "$history_file"
+# Inspect this file on the selected machine without printing full prompts.
 ```
 
 The last `page` record supplies `nextCursor`; fetch that cursor and append the
 next page. Pages are snapshots, so rewrite from cursor `0` to refresh an active
-run. Redirection is performed by your shell, which places the file in the
-correct local or remote thread storage without giving the plugin arbitrary
+run. Redirection is performed by your shell, which places the file in a file on the machine where you ran the command without giving the plugin arbitrary
 host filesystem access.
 
 To resume after a pause, stop, restart, or script edit, relaunch with the same
 current source and `resumeRunId`. Resume requires a terminal prior run in the
-same project and environment workspace and always creates a new run. The
+same project and environment and always creates a new run. The
 longest unchanged prefix of successful `agent()` calls returns cached results;
 the first edited or new call and everything after it runs live. The cache key
 includes call order, prompt, resolved provider/model/reasoning/permission,
@@ -59,7 +60,7 @@ title changes do not invalidate it.
 Parallel calls receive cache identities in deterministic invocation order, so
 concurrency alone does not stop replay. Successful calls that edited files or
 performed other writes are cached too: resume is restricted to the same
-environment workspace, where their side effects remain. Failed, cancelled,
+environment, where their side effects remain. Failed, cancelled,
 incomplete, and null-result calls are not reusable; the first such call and the
 entire suffix run live. Legacy runs without replay-safety metadata replay
 nothing. A plugin restart applies the same longest-prefix rule.
@@ -98,7 +99,7 @@ bb provider models <provider-id> --environment "$BB_ENVIRONMENT_ID" --json
 
 The CLI's `--file` maps to the agent tool's `scriptPath`, but a relative CLI
 path starts at the invoking CLI's current directory. Both that directory and
-the resolved file must remain inside the origin workspace. `--source` remains
+the resolved file must remain inside the origin folder. `--source` remains
 an inline alias for `--script`. Run and validate require exactly one of
 `--script`, `--file`, or `--name` (counting `--source` as `--script`).
 

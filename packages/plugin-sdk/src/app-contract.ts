@@ -172,6 +172,8 @@ export interface PluginNavPanelProps {
    * panel-internal history.
    */
   subPath: string;
+  /** For the main panel body and its page-title hook: this pane's URL search, including the leading `?`, if present. */
+  experimental_search?: string;
 }
 
 /**
@@ -1582,12 +1584,28 @@ export interface PluginSidebarThread {
     workspaceDisplayKind: EnvironmentWorkspaceDisplayKind | null;
   } | null;
   /**
+   * The environments the thread works in apart from `environment`, because
+   * it made them or because they were attached to it: ready ones first, then
+   * the newest first. A thread whose agent runs on the bb server has no
+   * `environment` and works in these. Empty when it has none. The same list
+   * as {@link ExperimentalThread}'s `workEnvironmentIds`.
+   */
+  experimental_workEnvironmentIds: readonly string[];
+  /**
    * The machine this thread's work runs on, with the name resolved for you.
    * Null when the thread has no environment yet, or when its host is not in
    * the known-hosts list. Useful where a thread has no branch to show — a
    * personal-project thread has a machine but no worktree.
    */
-  host: { id: string; name: string } | null;
+  host: {
+    id: string;
+    name: string;
+    /**
+     * The machine's icon: its kind (laptop, desktop, server or cloud) with
+     * its operating system's mark. Pass it to `experimental_Icon`.
+     */
+    experimental_icon: string;
+  } | null;
 
   createdAt: number;
   updatedAt: number;
@@ -1630,6 +1648,13 @@ export interface PluginSidebarSection {
 }
 
 export interface PluginSidebarThreadsState {
+  /** The bounded active list, when explicitly requested by the caller. */
+  experimental_page?: {
+    hasNextPage: boolean;
+    isFetchingNextPage: boolean;
+    isFetchNextPageError: boolean;
+    fetchNextPage(): Promise<void>;
+  };
   /** Null when archived threads were not requested. */
   experimental_archived: {
     status: "loading" | "ready" | "error";
@@ -1746,8 +1771,8 @@ export type ExperimentalSaveFileOutcome = "started" | "failed";
 /**
  * The `threads` area of {@link PluginBrowserBbSdk}: bb's public thread API
  * with the calling plugin's identity filled in. `spawn` and `fork` stamp
- * `origin: "plugin"` and `originPluginId` unless the call names another
- * origin, and the plugin-metadata calls default `pluginId`. The same
+ * `origin: "plugin"` and this plugin's `originPluginId` unless the call names
+ * another origin, and the plugin-metadata calls default `pluginId`. The same
  * narrowing the backend `bb.sdk` applies.
  */
 export type PluginBoundThreadsArea = Omit<
@@ -2074,13 +2099,22 @@ export interface ExperimentalThreadInfoProps {
 /**
  * A thread as {@link PluginSdkApp.experimental_useThread} reports it: the
  * fields `useSdk().threads.get` returns, without `activeBackgroundAgentCount`,
- * `canRestoreEnvironment`, `canEditMessages`, `canSpawnChild` and
- * `queuedMessageCount`, which only that request computes. Read those from
+ * `canRestoreEnvironment`, `canEditMessages`, `canSpawnChild`, `failedTurn`
+ * and `queuedMessageCount`, which only that request computes. Read those from
  * `threads.get` when you need them. `runtime.failure` is `"provisioning"`
  * while the thread is in `error` because setting up its environment failed,
  * and null otherwise; the thread's next status change clears it.
+ *
+ * `workEnvironmentIds` names the environments the thread works in apart
+ * from the one it runs in (`environmentId`), because it made them or because
+ * they were attached to it: ready ones first, then the newest first. Several
+ * threads can name the same one. A thread whose agent runs on the bb server
+ * runs in no environment and works in these; read each with
+ * `experimental_useEnvironment`. Empty when the thread has none.
  */
-export type ExperimentalThread = ThreadWithRuntime;
+export type ExperimentalThread = ThreadWithRuntime & {
+  workEnvironmentIds: readonly string[];
+};
 
 /**
  * What {@link PluginSdkApp.experimental_useThread} knows about one thread.
@@ -2106,6 +2140,23 @@ export type ExperimentalEnvironment = Environment & {
    * have), or "Working locally"/"Working remotely".
    */
   label: string;
+  /**
+   * A short name that tells this working copy from others, the one bb uses
+   * where a thread has several: its folder and branch as `repo/branch`, with
+   * `machine:` in front when bb names the machine (`host.named`). Before the
+   * environment has a path it is the environment's name, or its id.
+   */
+  workspaceTag: string;
+  /**
+   * bb's word for why this working copy cannot be used right now, null when
+   * it is ready on a connected, running machine: "Setting up", "Failed" or
+   * "Removed" for the environment itself, else "Paused", "Pausing",
+   * "Resuming", "Removing", "Cleanup failed", "Machine removed" or "Offline"
+   * for its machine. bb runs nothing on a machine in one of those states and
+   * does not resume a paused one for a read, so a view can show this word
+   * instead of asking and reporting the refusal.
+   */
+  unavailableLabel: string | null;
   /** The machine the environment runs on; null when bb has no record of it. */
   host: ExperimentalEnvironmentHost | null;
 };
@@ -2136,6 +2187,12 @@ export interface ExperimentalEnvironmentHost {
     icon: string;
     logoUrl: string | null;
   } | null;
+  /**
+   * The machine's icon for `experimental_Icon`: its kind with its operating
+   * system's mark, the icon bb shows beside the machine everywhere. A removed
+   * machine bb no longer knows gets a plain computer.
+   */
+  icon: string;
 }
 
 /**
@@ -3211,9 +3268,10 @@ export interface ExperimentalSidebarNavigationRegistration {
 }
 
 /**
- * Register this plugin as a viewer/editor for file extensions. Exclusive per
- * extension (see "Exclusive slots" in the Plugin Guide); the user's picks are
- * `fileOpener.byExtension`, which can also choose BB's preview
+ * Register this plugin as a viewer/editor for file extensions and file names.
+ * Exclusive per extension and per file name (see "Exclusive slots" in the
+ * Plugin Guide); the user's picks are `fileOpener.byExtension` and
+ * `fileOpener.byFilename`, which can also choose BB's preview
  * (`__builtin__`). The file tab's "Open with" menu can override that
  * choice for one open, and so can the plugin by passing the opener's id as
  * `experimental_openFilePreview`'s `opener`. A plugin can also use its own
@@ -3233,6 +3291,17 @@ export interface PluginFileOpenerRegistration {
    * only when the plugin names it in `experimental_openFilePreview`.
    */
   extensions: readonly string[];
+  /**
+   * File names this opener handles regardless of extension: whole names such
+   * as `Dockerfile` or `.env`, or patterns where `*` stands for any run of
+   * characters, such as `.env.*`. Matched case-insensitively against the
+   * file's name, before `extensions`: a file whose name some opener claims is
+   * routed by name only, to the openers of the most specific matching entry
+   * (see `experimental_matchFileName`). No `/` or `\`, and not only `*`.
+   *
+   * @experimental Audit before relying on this as a stable contract.
+   */
+  experimental_filenames?: readonly string[];
   component: ComponentType<PluginFileOpenerProps>;
 }
 
@@ -3497,6 +3566,12 @@ export interface ExperimentalComposerHistory {
 
 export type ExperimentalVoiceDelivery = "insert" | "send";
 
+/** Live microphone loudness for a voice recording. */
+export interface ExperimentalVoiceLevels {
+  /** The current RMS amplitude of the recorded audio from 0 to 1, or `null` while no audio is flowing. */
+  read(): number | null;
+}
+
 /** A voice recording whose transcription failed, kept for retry. */
 export interface ExperimentalFailedVoiceRecording {
   id: string;
@@ -3517,7 +3592,7 @@ export interface ExperimentalComposerVoice {
   isSupported: boolean;
   /** Why voice input is unavailable, as a message safe to show; read it only while `isSupported` is false. */
   unsupportedMessage: string;
-  stream: MediaStream | null;
+  levels: ExperimentalVoiceLevels | null;
   failedRecordings: readonly ExperimentalFailedVoiceRecording[];
   start(): void | Promise<void>;
   stop(): void;
@@ -3544,8 +3619,9 @@ export interface ExperimentalComposerPromptAction {
  * Everything the host passes to a composer box for one surface. Read and
  * write the draft with `useComposer().draft` and `replace`, and submit with
  * `useComposer().submit()`; inside a composer box they are bound to this box.
- * The box decides where bb's controls (`executionControls`, `handoff`,
- * `compactBeforeSend`) go, or whether to show them.
+ * The box decides where bb's controls (`executionControls`,
+ * `compactBeforeSend`) go, or whether to show them. `destination` is not
+ * optional to show: render it whenever the host passes it.
  */
 export interface ExperimentalComposerInput {
   id?: string;
@@ -3559,8 +3635,16 @@ export interface ExperimentalComposerInput {
   autoFocus?: boolean;
   /** bb's model, reasoning effort and mode controls for this composer. */
   executionControls?: ReactNode;
-  /** The "Handoff to new thread" banner, while a handoff is active. */
-  handoff?: ReactNode;
+  /**
+   * Where this message goes when that is not simply the box's thread or the
+   * New thread screen: the "Handoff to new thread" banner during a handoff,
+   * or the recipients a plugin passes to `experimental_FollowUpComposer`.
+   * Every composer must render it while present, above or beside the editor,
+   * at the box's full width; without it the user cannot tell where Enter
+   * sends. Composers built against SDKs before 0.6.227 read the same node as
+   * `handoff`, which bb still passes and no longer documents.
+   */
+  destination?: ReactNode;
   /** bb's chip offering to compact the context before sending. */
   compactBeforeSend?: ReactNode;
   submission: ExperimentalComposerSubmission;
@@ -3860,7 +3944,7 @@ export interface ExperimentalVoiceRecordingBarProps {
   isCompact: boolean;
   state: "recording" | "transcribing";
   delivery: ExperimentalVoiceDelivery;
-  stream: MediaStream | null;
+  levels: ExperimentalVoiceLevels | null;
   microphoneWarning: string | null;
   submitIcon: BbIconName;
   onConfirm(): void;
@@ -3921,6 +4005,21 @@ export interface ExperimentalPromptMentionClipboardPill {
 export interface ExperimentalPromptMentionIconProps {
   mention: ExperimentalComposerMentionTarget;
   className?: string;
+}
+
+/**
+ * Props of `experimental_WideBlock`: lets a block in assistant message
+ * Markdown grow past the text column, the way bb's wide tables do.
+ */
+export interface ExperimentalWideBlockProps {
+  /**
+   * `"fill"` takes the full width available, for frames and charts with no
+   * natural width. `"content"` sizes to the child and centers it, like a wide
+   * table.
+   */
+  fit: "content" | "fill";
+  className?: string;
+  children: ReactNode;
 }
 
 /** Props of `experimental_PluginIcon`: a plugin's branding icon. */
@@ -4481,10 +4580,24 @@ export interface PluginAppCommands {
 }
 
 /**
+ * What `experimental_machineIconName` needs from a machine: the `kind` and
+ * `os` fields of a host from `useSdk().hosts`.
+ */
+export interface ExperimentalMachineIconInput {
+  kind: "laptop" | "desktop" | "server" | "cloud" | null;
+  os: {
+    family: "macos" | "windows" | "linux" | "other";
+    id: string | null;
+    idLike: readonly string[];
+  } | null;
+}
+
+/**
  * Supply an inline React mark for a provider. Agent, machine, and environment
  * icon renderers select the mark by provider kind and id.
- * Only surfaces using the provider icon renderer consult this slot. Persistent
- * machine labels use a laptop glyph directly.
+ * Only surfaces using the provider icon renderer consult this slot. Machines the
+ * user enrolled show their kind and operating system instead; see
+ * `experimental_machineIconName`.
  *
  * Provider logo assets use a currentColor mask. Inline components can also
  * render multiple colors and inherit the app's theme and sizing classes.
@@ -5093,6 +5206,18 @@ export type PluginComposerScope =
       kind: "new-thread";
       /** Root compose's effective selected project; null only while unresolved. */
       projectId: string | null;
+    }
+  | {
+      /**
+       * An `experimental_FollowUpComposer` whose message goes to several
+       * existing threads at once.
+       */
+      kind: "threads";
+      threadIds: readonly string[];
+      /** The project every thread shares; null when they differ. */
+      projectId: string | null;
+      /** The environment every thread shares; null when they differ or have none. */
+      environmentId: string | null;
     };
 
 /** One plugin-owned composer customization registration. */
@@ -5716,10 +5841,15 @@ export interface ExperimentalProviderModelPickerValue {
   serviceTier?: ServiceTier;
 }
 
-/** Where the picker resolves the live provider and model catalog. */
+/**
+ * Where the picker resolves the live provider and model catalog. `project`
+ * uses the machine new threads in that project default to, as decided by the
+ * server.
+ */
 export type ExperimentalProviderModelPickerRouting =
   | { kind: "host"; hostId: string }
-  | { kind: "environment"; environmentId: string };
+  | { kind: "environment"; environmentId: string }
+  | { kind: "project"; projectId: string };
 
 /**
  * Props of the host-owned `experimental_ProviderModelPicker` component.
@@ -5740,6 +5870,13 @@ export interface ExperimentalProviderModelPickerProps {
   align?: "start" | "center" | "end";
   /** Render the shared selection summary without allowing changes. */
   disabled?: boolean;
+  /**
+   * Show "Mixed" with no model checked, for a picker that stands for several
+   * threads whose settings differ. `value` still seeds the menu. The picker
+   * reports nothing until the user picks a model; clear `mixed` once
+   * `onChange` reports that pick.
+   */
+  mixed?: boolean;
   className?: string;
 }
 
@@ -6007,6 +6144,95 @@ export interface NewThreadComposerProps {
   onSubmit: (request: NewThreadRequest) => void | Promise<void>;
 }
 
+// ---------------------------------------------------------------------------
+// experimental_FollowUpComposer — the host-owned compose surface for existing
+// threads.
+// ---------------------------------------------------------------------------
+
+/**
+ * What `experimental_FollowUpComposer` submits. Forward each field unchanged
+ * to `bb.sdk.threads.send` for every thread it is meant for.
+ */
+export interface FollowUpRequest {
+  input: PromptInput[];
+  /**
+   * `"queue-if-active"` for Enter; `"steer-if-active"` for the steer action,
+   * which the composer offers only while `steerable` is true.
+   */
+  mode: "queue-if-active" | "steer-if-active";
+  /**
+   * Epoch ms the message should send at. Present only when a plugin's
+   * `useComposer().submit` scheduled it, such as Send later's.
+   */
+  sendAt?: number;
+  /**
+   * The `experimental_data` a plugin passed to `useComposer().submit` from
+   * this composer, such as Drafts' "Save draft", stamped with that plugin's
+   * id. Forward it unchanged so that plugin's dispatch hook can act on it.
+   */
+  pluginSubmission?: { pluginId: string; data: JsonValue };
+}
+
+/**
+ * Props of the host-owned `experimental_FollowUpComposer` component — bb's
+ * composer box (editor with @-mentions and slash commands, attachments,
+ * voice, other plugins' composer customizations, and submit) for a message
+ * to threads that already exist. The plugin decides which threads receive
+ * it and sends it with `bb.sdk.threads.send`; the composer reports the
+ * `"threads"` composer scope to other plugins.
+ *
+ * It is the follow-up counterpart to `experimental_NewThreadComposer`, with
+ * the same exception to the no-host-components rule.
+ */
+export interface FollowUpComposerProps {
+  /** The threads the message goes to, reported in the composer scope. */
+  threadIds: readonly string[];
+  /**
+   * The project every thread shares, or null when they differ. Attachments
+   * and @-mentions of project files need it; without it the composer offers
+   * neither.
+   */
+  projectId: string | null;
+  /** The environment every thread shares, or null. Scopes @-mentions. */
+  environmentId: string | null;
+  /** The provider every thread shares, or null. Scopes slash commands. */
+  providerId: string | null;
+  /**
+   * Names where bb keeps this composer's draft, across closing and reopening
+   * it, scoped to the calling plugin. Defaults to the plugin's id.
+   */
+  draftKey?: string;
+  placeholder?: string;
+  /** Tooltip and accessible name of the send button. */
+  submitLabel?: string;
+  /**
+   * Rendered inside the box above the editor, such as a recipients row with
+   * its own controls. Every composer renders it (see
+   * `ExperimentalComposerInput.destination`).
+   */
+  destination?: ReactNode;
+  /**
+   * Rendered in the composer's toolbar where bb puts its model picker, such
+   * as an `experimental_ProviderModelPicker`.
+   */
+  executionControls?: ReactNode;
+  /**
+   * Offer the steer action, which submits with `mode: "steer-if-active"`.
+   * Enter and ⌘ Enter then follow the user's follow-up setting as in a
+   * thread's own composer: Enter queues and ⌘ Enter steers, or the reverse
+   * when the user chose to steer on Enter.
+   */
+  steerable?: boolean;
+  autoFocus?: boolean;
+  /**
+   * Called on Enter and on other plugins' `useComposer().submit`. The
+   * composer clears its draft at once and puts it back if the returned
+   * promise rejects, so a plugin can reject after a failed send to keep the
+   * message for another try.
+   */
+  onSubmit(request: FollowUpRequest): void | Promise<void>;
+}
+
 /**
  * Props of the host-owned `Markdown` component — bb's chat message renderer
  * (the same typography, spacing, and code styling as timeline messages).
@@ -6019,11 +6245,18 @@ export interface MarkdownProps {
   content: string;
   className?: string;
   /** Resolve local destinations from this document; omission keeps message routing. */
-  experimental_document?: {
-    threadId: string;
-    rootPath: string;
-    target: Exclude<ExperimentalLiveFileTarget, { kind: "host" }>;
-  };
+  experimental_document?:
+    | {
+        threadId: string;
+        rootPath: string;
+        target: Exclude<ExperimentalLiveFileTarget, { kind: "host" }>;
+      }
+    | {
+        /** Route only images within rootPath, without a local-file link opener. */
+        threadId: null;
+        rootPath: string;
+        target: Extract<ExperimentalLiveFileTarget, { kind: "host" }>;
+      };
   /**
    * The chat message this Markdown shows. With it, the code-fence renderers
    * and message directives plugins register render here as they do in the
@@ -6256,6 +6489,7 @@ export type ExperimentalSettingsSection =
   | "projects"
   | "machines"
   | "mobile"
+  | "devices"
   | "environment-variables"
   | "updates"
   | "plugins"
@@ -6297,7 +6531,12 @@ export interface BbNavigate {
    */
   toPluginPanel(
     path: string,
-    options?: { subPath?: string; replace?: boolean },
+    options?: {
+      subPath?: string;
+      replace?: boolean;
+      /** Serialized URLSearchParams, with or without a leading `?`. Omit to clear. */
+      experimental_search?: string;
+    },
   ): void;
   /**
    * Navigate to the root compose surface (the new-thread screen). Pass
@@ -6367,6 +6606,12 @@ export interface BbNavigate {
    * returns to them. Experimental: see docs/api_to_audit.md.
    */
   experimental_toSettings(target?: ExperimentalSettingsTarget): void;
+  /**
+   * Open an installed plugin's management page, like selecting it in the
+   * installed list. Pass its installed id, not a marketplace listing key.
+   * Experimental: see docs/api_to_audit.md.
+   */
+  experimental_toPluginManagement(pluginId: string): void;
   /**
    * The app-relative href of the location `toThread(threadId, options)`
    * opens: the thread, or its message at `messageSeq`. When bb
@@ -6752,10 +6997,11 @@ export interface PluginSdkApp {
   experimental_useActiveComposer(): PluginComposerApi | null;
   /**
    * The sidebar's live thread view (see {@link PluginSidebarThreadsState}).
-   * Reads the host's own cache and realtime subscriptions, so it costs no
-   * extra request and updates exactly when the built-in sidebar does.
+   * Shares the host's query cache and realtime subscriptions with readers
+   * using the same options.
    *
-   * Active threads are uncapped. Opting into archived threads uses the host
+   * Active threads are uncapped unless experimental_paginateActive is set.
+   * Opting into archived threads uses the host
    * archive query; request more pages through `experimental_archived`.
    * `threads` contains the selected lifecycles across loaded pages. Thread
    * objects keep their identity across updates while the underlying entry is
@@ -6768,7 +7014,18 @@ export interface PluginSdkApp {
    */
   experimental_useSidebarThreads(options?: {
     /** Defaults to active threads only. An empty selection also means active. */
-    experimental_lifecycles: readonly ("active" | "archived")[];
+    experimental_lifecycles?: readonly ("active" | "archived")[];
+    /** Read pinned trees and one page of recent active roots. */
+    experimental_paginateActive?: boolean;
+    /** Unpinned active roots per page (default 50, max 100); only used when paginating. */
+    limit?: number;
+    experimental_enabled?: boolean;
+    /** Read only active threads in one project, optionally related to a thread. */
+    experimental_projectFilter?: {
+      projectId: string | undefined;
+      parentThreadId?: string;
+      sourceThreadId?: string;
+    };
   }): PluginSidebarThreadsState;
   /**
    * Thread actions bound to the host's mutations (see
@@ -7002,7 +7259,9 @@ export interface PluginSdkApp {
    * rollups on collapsed groups. One subscription for the whole list; prefer
    * {@link PluginSdkApp.useSidebarThreadDraft} inside a row.
    */
-  useSidebarThreadDraftIds(): ReadonlySet<string>;
+  useSidebarThreadDraftIds(
+    threads?: readonly Pick<PluginSidebarThread, "id" | "projectId">[],
+  ): ReadonlySet<string>;
   /**
    * The row status another plugin set on this thread (see
    * {@link PluginSidebarThreadRowStatus}), or null. Draw it where bb's row
@@ -7085,6 +7344,26 @@ export interface PluginSdkApp {
   experimental_threadDisplayTitle(
     thread: ExperimentalThreadDisplayTitleInput,
   ): string;
+  /**
+   * The icon bb shows beside a machine, as a name for `experimental_Icon`:
+   * the machine's kind (laptop, desktop, server or cloud) with its operating
+   * system's mark cut into the corner, or a plain computer when its kind and
+   * OS are not known. Pass a host from `useSdk().hosts`. A pure function,
+   * not a hook. Experimental: see docs/api_to_audit.md.
+   */
+  experimental_machineIconName(machine: ExperimentalMachineIconInput): string;
+  /**
+   * The entry of `names` that best matches the file at `path`, by the file's
+   * name and ignoring case, or null: an exact name such as `Dockerfile`, else
+   * the `*` pattern (such as `.env.*`) with the most characters besides `*`.
+   * bb routes a file to the file openers whose `experimental_filenames`
+   * contain this entry. A pure function, not a hook. Experimental: see
+   * docs/api_to_audit.md.
+   */
+  experimental_matchFileName(
+    path: string,
+    names: readonly string[],
+  ): string | null;
   /**
    * Every `experimental_threadRowMetadata` contribution for one thread row (see
    * {@link ExperimentalThreadRowMetadataRegistration}), the items bb's sidebar
@@ -7224,6 +7503,11 @@ export interface PluginSdkApp {
    * docs/api_to_audit.md for what to audit before the prefix drops.
    */
   experimental_NewThreadComposer: ComponentType<NewThreadComposerProps>;
+  /**
+   * The host-owned compose surface for a message to existing threads (see
+   * {@link FollowUpComposerProps}). Experimental: see docs/api_to_audit.md.
+   */
+  experimental_FollowUpComposer: ComponentType<FollowUpComposerProps>;
   /**
    * BB's textarea with voice input (see
    * {@link ExperimentalVoiceInputTextareaProps}): the same microphone
@@ -7458,6 +7742,14 @@ export interface PluginSdkApp {
     element: Element,
   ): ExperimentalPromptMentionClipboardPill | null;
   experimental_PluginIcon: ComponentType<ExperimentalPluginIconProps>;
+  /**
+   * Wraps a block rendered by a message directive or code fence renderer so
+   * it can grow past the text column, up to 1100px and the room the timeline
+   * leaves. Where bb keeps blocks in the column (user messages, reasoning,
+   * outside message Markdown) it renders the child at column width with
+   * horizontal scroll. Experimental: see docs/api_to_audit.md.
+   */
+  experimental_WideBlock: ComponentType<ExperimentalWideBlockProps>;
   experimental_ThreadTitleText: ComponentType<ExperimentalThreadTitleTextProps>;
   /** @internal Superseded by `useComposer()`; kept for plugins built against older SDKs. */
   useComposerView(): ComposerView;

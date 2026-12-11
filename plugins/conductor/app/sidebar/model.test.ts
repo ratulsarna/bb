@@ -6,7 +6,6 @@ import type {
 import {
   buildWorkspaceSidebarModel,
   findWorkspaceKeyForThread,
-  formatLineCount,
   resolveOpenThread,
 } from "./model.js";
 
@@ -91,6 +90,7 @@ function thread(
     lastReadAt: null,
     latestAttentionAt: 0,
     experimental_statusChangedAt: 0,
+    experimental_workEnvironmentIds: [],
   };
 }
 
@@ -196,14 +196,5 @@ describe("workspace navigation", () => {
     expect(resolveOpenThread(workspace, "a2").id).toBe("a2");
     expect(resolveOpenThread(workspace, "archived-one").id).toBe("a1");
     expect(resolveOpenThread(workspace, undefined).id).toBe("a1");
-  });
-});
-
-describe("formatLineCount", () => {
-  it("abbreviates thousands the way Conductor does", () => {
-    expect(formatLineCount(527)).toBe("527");
-    expect(formatLineCount(3100)).toBe("3.1k");
-    expect(formatLineCount(4000)).toBe("4k");
-    expect(formatLineCount(123456)).toBe("123k");
   });
 });

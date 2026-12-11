@@ -319,6 +319,7 @@ function PromptVariant({
       <AgentAutomationDefinition
         execution={execution}
         editing={editing}
+        projectId={value.projectId}
         personalProject={value.projectId === "proj_personal"}
         projectContextLabel={
           projectLabel ??
@@ -518,7 +519,7 @@ export function DetailStates() {
   return (
     <StoryCard>
       <StoryRow
-        label="Personal workspace prompt"
+        label="Personal folder prompt"
         hint="Read-only prompt using a personal workspace. The footer shows its configured workspace and permissions."
       >
         <PromptVariant value={DETAIL_AUTOMATION} />

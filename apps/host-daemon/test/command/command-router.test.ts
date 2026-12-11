@@ -125,9 +125,11 @@ function createTurnSubmitCommand(
       projectId: "project-router",
       providerId: args.providerId ?? "fake",
       providerThreadId: args.providerThreadId ?? "provider-thread-router",
+      providerThreadPrompted: true,
       instructions: "Be a helpful coding agent.",
       additionalWorkspaceFolders: [],
       dynamicTools: [],
+      mcpServers: [],
       contributedEnv: [],
       injectedSkillSources: [],
       instructionMode: "append",
@@ -162,6 +164,7 @@ function createThreadStartCommand(): ThreadStartCommand {
     instructions: "Be a helpful coding agent.",
     additionalWorkspaceFolders: [],
     dynamicTools: [],
+    mcpServers: [],
     contributedEnv: [],
     injectedSkillSources: [],
     instructionMode: "append",
@@ -225,7 +228,7 @@ describe("CommandRouter", () => {
       provisionWorkspace: async () => {
         throw new WorkspaceError(
           "provision_cancelled",
-          "Workspace provisioning was cancelled",
+          "Environment setup was cancelled",
         );
       },
     });
@@ -240,7 +243,7 @@ describe("CommandRouter", () => {
     expect(response).toMatchObject({
       ok: false,
       errorCode: "provision_cancelled",
-      errorMessage: "Workspace provisioning was cancelled",
+      errorMessage: "Environment setup was cancelled",
     });
     expect(logger.warn).not.toHaveBeenCalled();
   });

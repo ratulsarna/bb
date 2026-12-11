@@ -3,6 +3,7 @@ import {
   definePluginApp,
   type PluginPendingInteractionProps,
 } from "@get-bb/plugin-sdk/app";
+import { ActivityMotion } from "@/components/ui/activity-motion";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -99,6 +100,11 @@ function SecretRequestInteraction({
         ) : null}
         <p className="min-w-0 text-xs text-muted-foreground">
           Secrets will be written directly to{" "}
+          {payload.destination.machine ? (
+            <>
+              <strong>{payload.destination.machine}</strong> at{" "}
+            </>
+          ) : null}
           <code className="break-all rounded bg-surface-raised px-1.5 py-0.5 font-mono text-foreground">
             {payload.destination.path}
           </code>
@@ -199,11 +205,9 @@ function SecretRequestInteraction({
           disabled={busy}
         >
           {pendingAction === "submit" ? (
-            <HugeiconsIcon
-              icon={Loading03Icon}
-              className="size-3 animate-spin"
-              aria-hidden="true"
-            />
+            <ActivityMotion motion="spin" className="inline-flex" aria-hidden>
+              <HugeiconsIcon icon={Loading03Icon} className="size-3" />
+            </ActivityMotion>
           ) : null}
           Add secrets
         </Button>

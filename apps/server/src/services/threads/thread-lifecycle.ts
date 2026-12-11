@@ -1,3 +1,4 @@
+import { SERVER_PLACEMENT_HOST_ID } from "../providers/server-bridge-runtime.js";
 import {
   advanceEnvironmentProvisioning,
   providerEnvironmentHasPendingWork,
@@ -355,7 +356,12 @@ export function settleTurnSubmitCommandResult(
         startLiveHostCommand(deps, {
           command: {
             ...command,
-            target: { mode: "auto", expectedTurnId: null },
+            target: {
+              mode: "auto",
+              expectedTurnId: null,
+              interrupt:
+                command.target.mode === "start" || command.target.interrupt,
+            },
           },
           hostId: args.execution.hostId,
           timeoutMs: LIVE_DAEMON_COMMAND_TIMEOUT_MS,
@@ -384,7 +390,9 @@ export function ensureThreadCanStartRequest(thread: Thread): void {
 
 export async function prepareReadyThreadTurnCommand(
   deps: LoggedWorkSessionDeps,
-  args: Omit<ThreadStartCommandArgs, "fork"> & { mayJoinRunningTurn: boolean },
+  args: Omit<ThreadStartCommandArgs, "fork"> & {
+    joinRunningTurn: { interrupt: boolean } | null;
+  },
 ): Promise<PreparedReadyThreadTurnCommand> {
   await ensureHostSessionReadyForWork(deps, {
     hostId: args.environment.hostId,
@@ -403,9 +411,14 @@ export async function prepareReadyThreadTurnCommand(
         : {}),
       permissionEscalation: args.permissionEscalation,
       providerThreadId,
-      target: args.mayJoinRunningTurn
-        ? { mode: "auto", expectedTurnId: null }
-        : { mode: "start" },
+      target:
+        args.joinRunningTurn === null
+          ? { mode: "start" }
+          : {
+              mode: "auto",
+              expectedTurnId: null,
+              interrupt: args.joinRunningTurn.interrupt,
+            },
       thread: args.thread,
     });
     return {
@@ -496,6 +509,7 @@ export function settleThreadStorageDeleteCommandResult(
     return emptyCommandResultSideEffects();
   }
   settleDanglingBackgroundTasksForStoppedThreadInTransaction(args.deps, {
+    keepScripts: false,
     threadId: args.command.threadId,
   });
   markThreadStorageDeleted(args.deps.db, {
@@ -741,8 +755,9 @@ export function turnStartDeadlineSweep(
         candidate.hostId,
       );
       if (
-        daemonConnectedAt === null ||
-        now - daemonConnectedAt < TURN_START_DEADLINE_RECONNECT_GRACE_MS
+        candidate.hostId !== SERVER_PLACEMENT_HOST_ID &&
+        (daemonConnectedAt === null ||
+          now - daemonConnectedAt < TURN_START_DEADLINE_RECONNECT_GRACE_MS)
       ) {
         return;
       }
@@ -851,7 +866,11 @@ function requestThreadStopInTransaction(
       environmentId: environment.id,
       threadId: thread.id,
     });
-  if (discarded && environment.environmentProviderId !== null && selection !== null) {
+  if (
+    discarded &&
+    environment.environmentProviderId !== null &&
+    selection !== null
+  ) {
     updateThread(deps.db, deps.hub, thread.id, { environmentId: null });
     context.request.environmentIntent = {
       type: "provider",
@@ -1292,12 +1311,12 @@ export async function reconcileDaemonReportedThreads(
     hostId: args.hostId,
     statuses: ["active", "starting", "stopping", "idle", "error"],
   }).filter(
-      (thread) =>
-        running.has(thread.id) ||
-        thread.status === "active" ||
-        thread.status === "starting" ||
-        thread.status === "stopping",
-    );
+    (thread) =>
+      running.has(thread.id) ||
+      thread.status === "active" ||
+      thread.status === "starting" ||
+      thread.status === "stopping",
+  );
   const threadIds = new Set([
     ...candidates.map((thread) => thread.id),
     ...listThreadIdsWithTurnRequestsForHost(deps.db, { hostId: args.hostId }),

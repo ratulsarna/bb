@@ -229,6 +229,52 @@ describe("pi delta translation equivalence", () => {
     },
   );
 
+  const undisplayedSessionEvents: AgentSessionEvent[] = [
+    {
+      type: "entry_appended",
+      entry: {
+        type: "custom",
+        id: "entry-2",
+        parentId: "entry-1",
+        timestamp: "2026-12-03T22:34:51.833Z",
+        customType: "agent-session-bridge-state",
+        data: { mirrorSessionId: "session-1" },
+      },
+    },
+    { type: "thinking_level_changed", level: "medium" },
+    { type: "queue_update", steering: ["steer"], followUp: [] },
+    { type: "session_info_changed", name: "Renamed" },
+    {
+      type: "summarization_retry_scheduled",
+      attempt: 1,
+      maxAttempts: 3,
+      delayMs: 1000,
+      errorMessage: "overloaded",
+    },
+    {
+      type: "summarization_retry_attempt_start",
+      source: "compaction",
+      reason: "threshold",
+    },
+    { type: "summarization_retry_finished" },
+  ];
+
+  it.each(
+    undisplayedSessionEvents.flatMap((event) =>
+      [false, true].map((activeTurn) => ({ event, activeTurn })),
+    ),
+  )(
+    "drops $event.type as internal noise (active turn: $activeTurn)",
+    ({ event, activeTurn }) => {
+      const harness = createHarness();
+      if (activeTurn) {
+        harness.translate(sdkMessage(loadFixture("agent-start.json")));
+      }
+
+      expect(harness.translate(sdkMessage(event))).toEqual([]);
+    },
+  );
+
   it("keeps turn_start as internal noise while agent_start owns the bb turn", () => {
     const harness = createHarness();
     harness.translate(loadFixture("agent-start.json"));
@@ -1786,6 +1832,69 @@ describe("pi delta translation equivalence", () => {
       }),
     ]);
     expect(harness.openTurnId()).toBe("");
+  });
+
+  it("omits noTurnFallback on tool_execution_update deltas while keeping it on tool_execution_start", () => {
+    const translator = createPiDeltaTranslator({
+      resolveModelContextWindow: builtinCatalogResolver,
+    });
+    const context = { threadId: THREAD_ID };
+
+    const startDeltas = translator.translate(
+      {
+        type: "tool_execution_start",
+        toolCallId: "tool-bash-1",
+        toolName: "bash",
+        args: { command: "echo hi" },
+      },
+      context,
+    );
+    expect(startDeltas).toEqual([
+      expect.objectContaining({
+        kind: "item.open",
+        noTurnFallback: expect.objectContaining({
+          rawType: "sdk/tool_execution_start",
+        }),
+      }),
+    ]);
+
+    const bashUpdateDeltas = translator.translate(
+      {
+        type: "tool_execution_update",
+        toolCallId: "tool-bash-1",
+        toolName: "bash",
+        partialResult: {
+          content: [{ type: "text", text: "hi\n" }],
+        },
+      },
+      context,
+    );
+    expect(bashUpdateDeltas).toEqual([
+      {
+        kind: "command.outputSnapshot",
+        key: { providerItemId: "tool-bash-1" },
+        text: "hi\n",
+      },
+    ]);
+
+    const readUpdateDeltas = translator.translate(
+      {
+        type: "tool_execution_update",
+        toolCallId: "tool-read-1",
+        toolName: "read",
+        partialResult: {
+          content: [{ type: "text", text: "partial output" }],
+        },
+      },
+      context,
+    );
+    expect(readUpdateDeltas).toEqual([
+      {
+        kind: "item.progress",
+        key: { providerItemId: "tool-read-1" },
+        message: "partial output",
+      },
+    ]);
   });
 
   it("ignores auto retry notifications for now", () => {

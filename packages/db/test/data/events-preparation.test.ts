@@ -1,6 +1,7 @@
 import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
 import { expect, it, vi } from "vitest";
 import { threadScope, turnScope, type ThreadEventType } from "@bb/domain";
+import { truncateWithMarker } from "@bb/text-utils";
 import type { DbConnection, DbQueryConnection } from "../../src/connection.js";
 import {
   findStoredTimelineWindowByteBudgetFloor,
@@ -11,12 +12,15 @@ import {
   getLatestThreadSequence,
   getStoredProviderSession,
   insertEvents,
+  isTimelineCursorSequencePresent,
   isTurnAimedAtByEarlierStop,
   listOpenTurnInputAcceptedRowsByThreadIds,
   listStoredThreadNoticeAndInteractionRows,
   listStoredTimelineThreadWindowEventRows,
   listStoredTimelineTurnEventRows,
+  listTimelineInterruptionRows,
   listTimelineRootWindowTurnIds,
+  listTimelineWindowHintsDescending,
   type InsertEventInput,
   type ListStoredTimelineWindowEventRowsArgs,
 } from "../../src/data/events.js";
@@ -25,6 +29,7 @@ import { createThread } from "../../src/data/threads.js";
 import { noopNotifier } from "../../src/notifier.js";
 import { createMigratedConnection } from "../../src/testing.js";
 
+import { getOwnerUserId } from "../../src/data/users.js";
 const cases: {
   name: string;
   read: (db: DbQueryConnection, threadId: string) => unknown;
@@ -78,6 +83,39 @@ const cases: {
     empty: [],
     populated: ["turn-preparation"],
   },
+  {
+    name: "timeline cursor",
+    read: (db, threadId) =>
+      isTimelineCursorSequencePresent(db, {
+        threadId,
+        sequence: 2,
+      }),
+    empty: false,
+    populated: true,
+  },
+  {
+    name: "timeline interruptions",
+    read: (db, threadId) =>
+      listTimelineInterruptionRows(db, {
+        threadId,
+        sequenceStart: 1,
+        maxSeq: 5,
+      }).map((row) => row.sequence),
+    empty: [],
+    populated: [2],
+  },
+  {
+    name: "timeline window hints",
+    read: (db, threadId) =>
+      listTimelineWindowHintsDescending(db, {
+        threadId,
+        sequenceStart: 1,
+        beforeSequence: 6,
+        limit: 5,
+      }),
+    empty: [],
+    populated: [{ sequence: 1 }],
+  },
 ];
 
 it.each(cases)(
@@ -88,6 +126,7 @@ it.each(cases)(
       const project = ensurePersonalProject(db);
       const makeThread = () =>
         createThread(db, noopNotifier, {
+          createdByUserId: getOwnerUserId(db),
           projectId: project.id,
           providerId: "codex",
           status: "idle",
@@ -260,6 +299,7 @@ it.each(timelineReads)(
       const project = ensurePersonalProject(db);
       const makeThread = () =>
         createThread(db, noopNotifier, {
+          createdByUserId: getOwnerUserId(db),
           projectId: project.id,
           providerId: "codex",
           status: "idle",
@@ -326,11 +366,12 @@ it("keeps output limits apart in cached timeline row reads", () => {
   try {
     const project = ensurePersonalProject(db);
     const thread = createThread(db, noopNotifier, {
+      createdByUserId: getOwnerUserId(db),
       projectId: project.id,
       providerId: "codex",
       status: "idle",
     });
-    const output = "abcdefghijklmnopqrstuvwxyz";
+    const output = "abcdefghijklmnopqrstuvwxyz".repeat(100);
     const data = JSON.stringify({ item: { aggregatedOutput: output } });
     insertEvents(
       db,
@@ -361,10 +402,10 @@ it("keeps output limits apart in cached timeline row reads", () => {
     ];
     for (const [maxInlineOutputChars, expected] of [
       [null, output],
-      [8, "abcdefgh\n…[18 more characters truncated]"],
-      [16, "abcdefghijklmnop\n…[10 more characters truncated]"],
+      [8, truncateWithMarker(output, 8)],
+      [16, truncateWithMarker(output, 16)],
       [null, output],
-      [8, "abcdefgh\n…[18 more characters truncated]"],
+      [8, truncateWithMarker(output, 8)],
     ] as const) {
       for (const read of reads) {
         const rows = read(db, {

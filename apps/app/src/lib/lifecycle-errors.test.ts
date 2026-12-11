@@ -92,42 +92,42 @@ const descriptionCases: Array<[string, LifecycleApiError, Expected]> = [
   [
     "environment_not_ready provisioning",
     environmentNotReady("provisioning"),
-    ["info", "Workspace starting", "Workspace is still starting."],
+    ["info", "Environment starting", "Environment is still starting."],
   ],
   [
     "environment_not_ready ready",
     environmentNotReady("ready"),
-    ["warning", "Workspace unavailable", "Workspace is unavailable."],
+    ["warning", "Environment unavailable", "Environment is unavailable."],
   ],
   [
     "environment_not_ready error",
     environmentNotReady("error"),
-    ["error", "Workspace setup failed", "Workspace setup failed."],
+    ["error", "Environment setup failed", "Environment setup failed."],
   ],
   [
     "environment_not_ready destroyed archived thread",
     environmentNotReady("destroyed"),
-    ["warning", "Workspace unavailable", "Workspace no longer exists."],
+    ["warning", "Environment unavailable", "Environment no longer exists."],
   ],
   [
     "thread_environment_unavailable never attached",
     threadEnvironmentUnavailable("never_attached", null),
-    ["info", "Workspace unavailable", "Workspace is not available yet."],
+    ["info", "Environment unavailable", "Environment is not available yet."],
   ],
   [
     "thread_environment_unavailable destroyed",
     threadEnvironmentUnavailable("destroyed", "destroyed"),
-    ["warning", "Workspace unavailable", "Workspace no longer exists."],
+    ["warning", "Environment unavailable", "Environment no longer exists."],
   ],
   [
     "thread_environment_unavailable provisioning",
     threadEnvironmentUnavailable("provisioning", "provisioning"),
-    ["info", "Workspace starting", "Workspace is still starting."],
+    ["info", "Environment starting", "Environment is still starting."],
   ],
   [
     "thread_environment_unavailable errored",
     threadEnvironmentUnavailable("errored", "error"),
-    ["error", "Workspace setup failed", "Workspace setup failed."],
+    ["error", "Environment setup failed", "Environment setup failed."],
   ],
   [
     "thread_not_writable archived",
@@ -314,19 +314,9 @@ describe("describeLifecycleError", () => {
       }),
     ).toEqual({
       title: "Failed to load diff",
-      body: "Workspace no longer exists.",
+      body: "Environment no longer exists.",
       severity: "warning",
     });
-  });
-
-  it("formats lifecycle descriptions as a single action-oriented message", () => {
-    expect(
-      formatLifecycleErrorDescription({
-        title: "Failed to send message",
-        body: "The thread is still starting.",
-        severity: "info",
-      }),
-    ).toBe("Failed to send message. The thread is still starting.");
   });
 
   it("returns null for non-lifecycle errors", () => {

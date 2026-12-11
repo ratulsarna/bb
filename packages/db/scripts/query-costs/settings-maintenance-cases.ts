@@ -12,6 +12,7 @@ import {
   getDisabledProviderIds,
   getPluginRecommendationId,
   getPluginSafeMode,
+  getRequireSignIn,
   getServerAccessOrigins,
   getSkippedAppUpdate,
   isAppUpdateSendHoldSet,
@@ -24,6 +25,7 @@ import {
   setDisabledProviderIds,
   setPluginRecommendationId,
   setPluginSafeMode,
+  setRequireSignIn,
   setServerAccessOrigins,
   setSkippedAppUpdate,
 } from "../../src/data/app-settings.js";
@@ -65,6 +67,7 @@ import {
   type StoredProviderModelCatalog,
 } from "../../src/data/provider-model-catalogs.js";
 import { pruneRateLimitSnapshotWindow } from "../../src/data/rate-limit-pruning.js";
+import { pruneProviderEnvValueWindow } from "../../src/data/provider-env-value-pruning.js";
 import {
   advanceLiveEventPruning,
   rewindResolvedItemPruning,
@@ -81,8 +84,10 @@ import {
   CLOSED_SESSION_ROW_RETENTION_MS,
   DEFAULT_CLOSED_SESSION_PRUNE_BATCH_SIZE,
   DEFAULT_COMPLETED_EVENT_OUTPUT_MIGRATION_SCAN_LIMIT,
+  DEFAULT_FILE_CHANGE_DIFF_MIGRATION_SCAN_LIMIT,
   DEFAULT_LEGACY_IMAGE_GENERATION_MIGRATION_SCAN_LIMIT,
   migrateNextCompletedEventItemOutput,
+  migrateNextFileChangeDiffOutput,
   migrateNextLegacyImageGenerationOutput,
   pruneClosedSessions,
 } from "../../src/data/sweeps.js";
@@ -132,6 +137,7 @@ const EXPERIMENTS = `${DATA}/experiments.ts`;
 const UI_PREFERENCES = `${DATA}/ui-preferences.ts`;
 const MAINTENANCE = `${DATA}/maintenance.ts`;
 const RATE_LIMIT_PRUNING = `${DATA}/rate-limit-pruning.ts`;
+const PROVIDER_ENV_VALUE_PRUNING = `${DATA}/provider-env-value-pruning.ts`;
 const RESOLVED_ITEM_PRUNING = `${DATA}/resolved-item-pruning.ts`;
 const RETAINED_EVENT_OUTPUTS = `${DATA}/retained-event-outputs.ts`;
 const SWEEPS = `${DATA}/sweeps.ts`;
@@ -157,6 +163,10 @@ const COMMAND_OUTPUT_TARGET = {
 const IMAGE_OUTPUT_TARGET = {
   itemKind: "imageGeneration",
   outputPath: "result",
+} as const;
+const FILE_CHANGE_DIFF_TARGET = {
+  itemKind: "fileChange",
+  outputPath: "changes",
 } as const;
 
 type Case = QueryCostCase<SettingsMaintenanceSeed>;
@@ -215,7 +225,7 @@ function positionMigrationCursor(
   args: {
     policy: string;
     target: {
-      itemKind: "commandExecution" | "imageGeneration";
+      itemKind: "commandExecution" | "fileChange" | "imageGeneration";
       outputPath: string;
     };
     lastCreatedAt: number;
@@ -277,6 +287,29 @@ function positionCommandMigrationBefore(
   });
 }
 
+function positionFileChangeMigrationBefore(
+  db: DbConnection,
+  eventId: string,
+): void {
+  const previous = db.$client
+    .prepare<[string], { created_at: number; id: string }>(
+      `SELECT created_at, id FROM events
+        WHERE type = 'item/completed' AND item_kind = 'fileChange'
+          AND (created_at, id) < (SELECT created_at, id FROM events WHERE id = ?)
+        ORDER BY created_at DESC, id DESC LIMIT 1`,
+    )
+    .get(eventId);
+  if (previous === undefined) {
+    throw new Error("Expected a completed file change before the legacy row");
+  }
+  positionMigrationCursor(db, {
+    policy: "legacy_file_change_diff_sidecar",
+    target: FILE_CHANGE_DIFF_TARGET,
+    lastCreatedAt: previous.created_at,
+    lastEventId: previous.id,
+  });
+}
+
 function positionImageMigrationBefore(db: DbConnection, eventId: string): void {
   const previous = db.$client
     .prepare<[string], { id: string | null }>(
@@ -331,6 +364,10 @@ const SETTINGS_CASES: readonly Case[] = [
   {
     name: `${APP_SETTINGS}#setPluginSafeMode`,
     run: (db) => setPluginSafeMode(db, true),
+  },
+  {
+    name: `${APP_SETTINGS}#setRequireSignIn`,
+    run: (db) => setRequireSignIn(db, true),
   },
   {
     name: `${APP_SETTINGS}#setDisabledProviderIds`,
@@ -395,6 +432,10 @@ const SETTINGS_CASES: readonly Case[] = [
   {
     name: `${APP_SETTINGS}#getPluginSafeMode`,
     run: (db) => getPluginSafeMode(db),
+  },
+  {
+    name: `${APP_SETTINGS}#getRequireSignIn`,
+    run: (db) => getRequireSignIn(db),
   },
   {
     name: `${APP_SETTINGS}#getServerAccessOrigins`,
@@ -567,6 +608,18 @@ const MAINTENANCE_CASES: readonly Case[] = [
       ),
   },
   {
+    name: `${PROVIDER_ENV_VALUE_PRUNING}#pruneProviderEnvValueWindow`,
+    run: (db, _fixture, seed) =>
+      db.transaction((tx) =>
+        pruneProviderEnvValueWindow(tx, {
+          threadId: seed.rateLimitThreadId,
+          afterSequence: 0,
+          throughSequence: seed.rateLimitLatestSequence,
+          limit: RATE_LIMIT_CHUNK_SIZE,
+        }),
+      ),
+  },
+  {
     name: `${RESOLVED_ITEM_PRUNING}#rewindResolvedItemPruning`,
     prepare: (db, fixture) => {
       restResolvedItemCursors(db, fixture, fixture.latestSequence - 1);
@@ -681,6 +734,17 @@ const MAINTENANCE_CASES: readonly Case[] = [
       migrateNextCompletedEventItemOutput(db, {
         ...COMMAND_OUTPUT_TARGET,
         limit: DEFAULT_COMPLETED_EVENT_OUTPUT_MIGRATION_SCAN_LIMIT,
+        migratedAt: Date.now(),
+      }),
+  },
+  {
+    name: `${SWEEPS}#migrateNextFileChangeDiffOutput`,
+    prepare: (db, _fixture, seed) => {
+      positionFileChangeMigrationBefore(db, seed.legacyFileChangeEventId);
+    },
+    run: (db) =>
+      migrateNextFileChangeDiffOutput(db, {
+        limit: DEFAULT_FILE_CHANGE_DIFF_MIGRATION_SCAN_LIMIT,
         migratedAt: Date.now(),
       }),
   },

@@ -1,3 +1,4 @@
+import { ACCESS_CREDENTIALS_COST_GROUP } from "./access-credentials-cases.js";
 import { registerCostGroup, type RegisteredCostGroup } from "./case.js";
 import { DISPATCH_ADMISSION_COST_GROUP } from "./dispatch-admission-cases.js";
 import { CREDENTIALS_ATTACHMENTS_COST_GROUP } from "./credentials-attachments-cases.js";
@@ -35,6 +36,7 @@ const ALL_GROUPS: readonly RegisteredCostGroup[] = [
   DISPATCH_ADMISSION_COST_GROUP,
   CREDENTIALS_ATTACHMENTS_COST_GROUP,
   THREAD_FILES_COST_GROUP,
+  ACCESS_CREDENTIALS_COST_GROUP,
 ];
 
 function selectedGroupNames(): ReadonlySet<string> | null {

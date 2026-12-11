@@ -76,6 +76,11 @@ import {
   type QueuedDispatchMessage,
 } from "./queue-waits.js";
 import { runThreadLifecycleInTransaction } from "./lifecycle/run.js";
+import {
+  isServerPlacedProvider,
+  isServerPlacedProviderSteerable,
+  sendServerPlacedThreadMessage,
+} from "./server-placed-thread.js";
 import { buildExecutionOptions } from "./thread-commands.js";
 import {
   getActiveTurnId,
@@ -254,6 +259,11 @@ export type DispatchAttemptSource =
     }
   | {
       kind: "operation";
+      execution: ResolvedThreadExecutionOptions;
+      dispatch: () => number;
+    }
+  | {
+      kind: "operation";
       environment: EnvironmentRow;
       prepare?: () => Promise<
         Pick<
@@ -283,6 +293,7 @@ export interface DispatchAttemptArgs {
   retryOf?: TurnRequestRetryMarker;
   origin: ThreadCreateOrigin | null;
   originPluginId: string | null;
+  senderUserId: string | null;
   startedOnBehalfOf: StartedOnBehalfOf | null;
   /** Execution defaults resolved by creation, which the thread row lacks. */
   executionDefaults?: Parameters<typeof buildExecutionOptions>[2];
@@ -307,7 +318,10 @@ export function resolveDispatchAttemptKind(
   mode: SendMessageRequest["mode"],
 ): DispatchAttemptKind {
   if (thread.status !== "active") return "start-turn";
-  return mode === "steer" || mode === "steer-if-active" || mode === "auto"
+  return mode === "steer" ||
+    mode === "steer-if-active" ||
+    mode === "steer-if-supported" ||
+    mode === "auto"
     ? "join-turn"
     : "start-turn";
 }
@@ -325,7 +339,8 @@ export function attemptDispatch(
 function deliveryModeForSendMode(
   mode: SendMessageRequest["mode"],
 ): QueuedMessageDeliveryMode {
-  return mode === "queue-if-active" || mode === "start" ? "queue" : "steer";
+  if (mode === "queue-if-active" || mode === "start") return "queue";
+  return mode === "steer-if-supported" ? "steer-if-supported" : "steer";
 }
 
 type DispatchHookWait = Extract<
@@ -351,9 +366,12 @@ async function runOperationDispatch(
   reserve: (row: RunningThreadRow) => void,
 ): Promise<DispatchAttemptOutcome> {
   if (hasMessageDispatchHooks(true)) {
-    const execution = await buildExecutionOptions(deps, args.payload, {
-      threadId: args.thread.id,
-    });
+    const requestedExecution =
+      "execution" in source
+        ? source.execution
+        : await buildExecutionOptions(deps, args.payload, {
+            threadId: args.thread.id,
+          });
     const senderThreadId = resolveMessageSenderThreadId(deps, {
       senderThreadId: args.payload.senderThreadId,
       targetThread: args.thread,
@@ -362,7 +380,7 @@ async function runOperationDispatch(
     const outcome = await runDispatchAttemptHooks(
       deps,
       args,
-      execution,
+      requestedExecution,
       resolveDispatchAuthor({
         retrying: false,
         systemNotice: false,
@@ -387,6 +405,9 @@ async function runOperationDispatch(
       throw new DispatchOperationWaitError(outcome, evaluatedVersion);
     }
   }
+  if ("dispatch" in source) {
+    return { kind: "dispatched", messageSequence: source.dispatch() };
+  }
   const prepared =
     source.prepare === undefined
       ? { thread: args.thread, payload: args.payload }
@@ -395,6 +416,7 @@ async function runOperationDispatch(
     ...prepared,
     environment: source.environment,
     originPluginId: args.originPluginId,
+    senderUserId: args.senderUserId,
     trigger: args.trigger,
   });
   return { kind: "dispatched", messageSequence };
@@ -447,6 +469,18 @@ async function runDispatchAttemptWithAdmission(
     );
   }
   assertThreadHostAcceptsWork(deps.db, thread);
+  await deps.providerRegistry.whenProviderRegistered(thread.providerId);
+  if (
+    args.source.kind !== "drain" &&
+    thread.environmentId === null &&
+    deps.providerRegistry.get(thread.providerId) === null
+  ) {
+    throw new ApiError(
+      409,
+      "invalid_request",
+      `This thread's provider "${thread.providerId}" is not running on this bb server, so the thread can be read but not continued. The plugin that provides it is off, not installed, or behind an experiment that is off.`,
+    );
+  }
   if (
     payload.mode === "queue-if-active" &&
     isActiveTurnMainRunIdle(deps, thread)
@@ -507,6 +541,9 @@ async function runDispatchAttemptWithAdmission(
   const respectManualStopPause =
     args.source.kind === "drain" && args.source.respectManualStopPause;
   const attempt = resolveDispatchAttemptKind(thread, payload.mode);
+  const serverPlaced = isServerPlacedProvider(deps, thread.providerId);
+  const heldUntilTurnEnds =
+    serverPlaced && !isServerPlacedProviderSteerable(deps, thread.providerId);
 
   const execution = await buildExecutionOptions(
     deps,
@@ -526,6 +563,7 @@ async function runDispatchAttemptWithAdmission(
     senderThreadId,
     origin: args.origin,
     originPluginId: args.originPluginId,
+    senderUserId: args.senderUserId,
     requestedBy: args.startedOnBehalfOf,
     payload: args.queuePayload,
     systemNotice,
@@ -638,7 +676,11 @@ async function runDispatchAttemptWithAdmission(
       return;
     }
 
-    if (systemNotice !== null && thread.environmentId === null) {
+    if (
+      systemNotice !== null &&
+      thread.environmentId === null &&
+      !serverPlaced
+    ) {
       continued.outcome = waitOn({ kind: "provisioning" });
       return;
     }
@@ -668,7 +710,8 @@ async function runDispatchAttemptWithAdmission(
 
     if (
       thread.status === "active" &&
-      (attempt === "start-turn" ||
+      (heldUntilTurnEnds ||
+        attempt === "start-turn" ||
         (run.deliveryMode === "queue" &&
           !isActiveTurnMainRunIdle(deps, currentThread)))
     ) {
@@ -726,7 +769,7 @@ async function runDispatchAttemptWithAdmission(
 
     if (payload.compactFirst === true) return;
 
-    if (firstDispatch) {
+    if (firstDispatch && !serverPlaced) {
       admitted.value = await admitPendingThread(deps, {
         author,
         claimed,
@@ -744,6 +787,7 @@ async function runDispatchAttemptWithAdmission(
               },
         respectManualStopPause,
         retryOf: args.retryOf,
+        senderUserId: args.senderUserId,
         startContext: args.startContext ?? retryStartContext,
         thread,
       });
@@ -811,7 +855,7 @@ async function runDispatchAttemptWithAdmission(
 
   if (payload.compactFirst === true) {
     try {
-      await compactThreadContext(deps, thread);
+      await compactThreadContext(deps, thread, args.senderUserId);
     } catch (error) {
       if (claimed !== null && error instanceof DispatchOperationWaitError) {
         return waitOnPlugin(error.outcome, error.evaluatedVersion);
@@ -825,6 +869,78 @@ async function runDispatchAttemptWithAdmission(
       threadId: thread.id,
     });
     return outcome;
+  }
+
+  if (serverPlaced) {
+    const input =
+      senderThreadId === null
+        ? resolvedPayload.input
+        : formatAgentThreadInput({
+            input: resolvedPayload.input,
+            senderThreadId,
+          });
+    const steeredTurnId =
+      attempt === "join-turn" ? getActiveTurnId(deps, thread.id) : null;
+    if (attempt === "join-turn" && steeredTurnId === null) {
+      return reattemptDispatchForThreadChange(
+        deps,
+        args,
+        getThread(deps.db, thread.id),
+        run,
+        waitOn,
+      );
+    }
+    let messageSequence: number;
+    try {
+      messageSequence = sendServerPlacedThreadMessage(deps, {
+        author,
+        beforeAppendInTransaction: ({ tx }) => {
+          if (getThread(tx, thread.id)?.status !== thread.status) {
+            throw new DispatchThreadStatusChangedError();
+          }
+          if (claimed !== null) {
+            consumeClaimedRows(
+              claimed,
+              thread.id,
+              respectManualStopPause,
+            )({ tx });
+          }
+        },
+        execution,
+        input,
+        originPluginId: args.originPluginId,
+        ...(args.retryOf !== undefined ? { retryOf: args.retryOf } : {}),
+        senderUserId: args.senderUserId,
+        steer:
+          steeredTurnId === null
+            ? null
+            : {
+                expectedTurnId: steeredTurnId,
+                mode:
+                  payload.mode === "auto" ||
+                  payload.mode === "steer-if-supported"
+                    ? "auto"
+                    : "steer",
+              },
+        systemNotice,
+        thread,
+      });
+    } catch (error) {
+      if (!(error instanceof DispatchThreadStatusChangedError)) {
+        throw error;
+      }
+      return reattemptDispatchForThreadChange(
+        deps,
+        args,
+        getThread(deps.db, thread.id),
+        run,
+        waitOn,
+      );
+    }
+    if (claimed !== null) {
+      settleQueueRowDispatched({ rows: claimed });
+    }
+    return { kind: "dispatched", messageSequence };
   }
 
   if (firstDispatch) {
@@ -851,6 +967,7 @@ async function runDispatchAttemptWithAdmission(
       environment,
       originPluginId: args.originPluginId,
       payload: resolvedPayload,
+      senderUserId: args.senderUserId,
       thread,
       trigger: args.trigger,
       ...(systemNotice !== null ? { systemNotice } : {}),
@@ -1003,6 +1120,7 @@ interface AdmitPendingThreadArgs {
   payload: SendMessageRequest & { inputGroups?: PromptInput[][] };
   respectManualStopPause: boolean;
   retryOf: TurnRequestRetryMarker | undefined;
+  senderUserId: string | null;
   /** Creation's own record; null on a re-attempt, which reads it back. */
   startContext: PendingThreadStartContext | null;
   thread: Thread;
@@ -1099,6 +1217,7 @@ async function admitPendingThread(
             ? {}
             : { providerInput: startContext.providerInput }),
           ...(args.retryOf !== undefined ? { retryOf: args.retryOf } : {}),
+          senderUserId: args.senderUserId,
           startedOnBehalfOf: startContext.startedOnBehalfOf,
           titleProvided: startContext.titleProvided,
         });
@@ -1190,21 +1309,58 @@ export function assertThreadCanCompact(
 export async function compactThreadContext(
   deps: LoggedPendingInteractionWorkSessionDeps,
   thread: Thread,
+  senderUserId: string | null,
 ): Promise<void> {
   assertThreadCanCompact(deps, thread);
-  const environment = await requireThreadCommandEnvironment(deps, { thread });
+  const input = createStandaloneBuiltinCompactCommandInput();
+  let source: Extract<DispatchAttemptSource, { kind: "operation" }>;
+  if (isServerPlacedProvider(deps, thread.providerId)) {
+    const execution = await buildExecutionOptions(
+      deps,
+      {},
+      { threadId: thread.id },
+    );
+    source = {
+      kind: "operation",
+      execution,
+      dispatch: () =>
+        sendServerPlacedThreadMessage(deps, {
+          author: { initiator: "user", senderThreadId: null },
+          beforeAppendInTransaction: ({ tx }) => {
+            if (getThread(tx, thread.id)?.status !== thread.status) {
+              throw new ApiError(
+                409,
+                "invalid_request",
+                "Context can only be compacted while the thread is idle or errored",
+              );
+            }
+          },
+          execution,
+          input,
+          originPluginId: null,
+          senderUserId,
+          steer: null,
+          systemNotice: null,
+          thread,
+        }),
+    };
+  } else {
+    const environment = await requireThreadCommandEnvironment(deps, { thread });
+    source = { kind: "operation", environment };
+  }
   await attemptDispatch(deps, {
     thread,
     payload: {
-      input: createStandaloneBuiltinCompactCommandInput(),
+      input,
       mode: "start",
     },
-    source: { kind: "operation", environment },
+    source,
     queuePayload: { kind: "inline" },
     pluginSubmission: null,
     systemNotice: null,
     origin: null,
     originPluginId: null,
+    senderUserId,
     startedOnBehalfOf: null,
     trigger: "user",
   });

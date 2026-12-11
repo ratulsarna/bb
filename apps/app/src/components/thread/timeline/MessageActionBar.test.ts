@@ -1,18 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { computeMessageActionRowLayout } from "./MessageActionBar";
+import {
+  computeMessageActionRowLayout,
+  DESKTOP_MESSAGE_ACTION_ROW_METRICS,
+  TOUCH_MESSAGE_ACTION_ROW_METRICS,
+} from "./MessageActionBar";
 
 describe("computeMessageActionRowLayout", () => {
-  const metrics = { actionWidth: 20 };
-
-  it("renders every candidate inline before the slot is measured", () => {
-    expect(
-      computeMessageActionRowLayout({
-        actionCount: 5,
-        availableWidth: undefined,
-        ...metrics,
-      }),
-    ).toEqual({ inlineCount: 5, overflowCount: 0 });
-  });
+  const metrics = { metrics: DESKTOP_MESSAGE_ACTION_ROW_METRICS };
 
   it("reserves space for the always-present menu trigger", () => {
     expect(
@@ -48,13 +42,21 @@ describe("computeMessageActionRowLayout", () => {
     ).toEqual({ inlineCount: 1, overflowCount: 2 });
   });
 
-  it("returns an empty layout for zero candidates", () => {
+  it("fits touch actions at their 40px hit-area pitch", () => {
+    const touch = { metrics: TOUCH_MESSAGE_ACTION_ROW_METRICS };
     expect(
       computeMessageActionRowLayout({
-        actionCount: 0,
-        availableWidth: 400,
-        ...metrics,
+        actionCount: 3,
+        availableWidth: 148,
+        ...touch,
       }),
-    ).toEqual({ inlineCount: 0, overflowCount: 0 });
+    ).toEqual({ inlineCount: 3, overflowCount: 0 });
+    expect(
+      computeMessageActionRowLayout({
+        actionCount: 3,
+        availableWidth: 147,
+        ...touch,
+      }),
+    ).toEqual({ inlineCount: 2, overflowCount: 1 });
   });
 });

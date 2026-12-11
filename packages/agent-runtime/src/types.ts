@@ -32,8 +32,22 @@ export interface AgentRuntimeContributedEnvEntry {
   value: string | { serverPath: string };
   source:
     | { plugin: string }
-    | { core: "machine-git" | "machine-environment" | "project-environment" };
+    | {
+        core:
+          | "machine-git"
+          | "machine-environment"
+          | "project-environment"
+          | "thread-token";
+      };
   reason: string;
+  recordValue: boolean;
+}
+
+export interface AgentRuntimeMcpServer {
+  name: string;
+  url: string | { serverPath: string };
+  headers: Record<string, string>;
+  source: { plugin: string };
 }
 
 export type AgentRuntimeExecutionOptions = RuntimeThreadExecutionOptions;
@@ -122,6 +136,7 @@ export interface EnsureProviderArgs {
 }
 
 export interface StartThreadArgs {
+  additionalDirectories: readonly string[];
   additionalWorkspaceWriteRoots: readonly string[];
   bridgeLaunch: AgentRuntimeBridgeLaunch;
   skillRoots?: readonly AgentRuntimeSkillRoot[];
@@ -135,6 +150,7 @@ export interface StartThreadArgs {
   options: AgentRuntimeExecutionOptions;
   instructions?: string;
   dynamicTools?: DynamicTool[];
+  mcpServers?: readonly AgentRuntimeMcpServer[];
   instructionMode?: InstructionMode;
   fork?: {
     sourceProviderThreadId: string;
@@ -147,6 +163,7 @@ export interface StartThreadResult {
 }
 
 interface PrepareThreadRewindArgs {
+  additionalDirectories: readonly string[];
   additionalWorkspaceWriteRoots: readonly string[];
   bridgeLaunch: AgentRuntimeBridgeLaunch;
   skillRoots?: readonly AgentRuntimeSkillRoot[];
@@ -161,6 +178,7 @@ interface PrepareThreadRewindArgs {
   options: AgentRuntimeExecutionOptions;
   instructions?: string;
   dynamicTools?: DynamicTool[];
+  mcpServers?: readonly AgentRuntimeMcpServer[];
   instructionMode?: InstructionMode;
 }
 
@@ -173,6 +191,7 @@ interface DiscardThreadRewindArgs {
 }
 
 export interface ResumeThreadArgs {
+  additionalDirectories: readonly string[];
   additionalWorkspaceWriteRoots: readonly string[];
   bridgeLaunch: AgentRuntimeBridgeLaunch;
   skillRoots?: readonly AgentRuntimeSkillRoot[];
@@ -180,11 +199,13 @@ export interface ResumeThreadArgs {
   threadId: string;
   projectId?: string;
   providerThreadId: string;
+  providerThreadPrompted: boolean;
   providerId: string;
   contributedEnv?: readonly AgentRuntimeContributedEnvEntry[];
   options: AgentRuntimeExecutionOptions;
   instructions?: string;
   dynamicTools?: DynamicTool[];
+  mcpServers?: readonly AgentRuntimeMcpServer[];
   instructionMode?: InstructionMode;
 }
 
@@ -193,6 +214,7 @@ export interface ResumeThreadResult {
 }
 
 export interface RunTurnArgs {
+  additionalDirectories: readonly string[];
   additionalWorkspaceWriteRoots: readonly string[];
   threadId: string;
   input: PromptInput[];
@@ -205,12 +227,14 @@ export interface RunTurnArgs {
 export type RunTurnResult = { status: "started" } | { status: "unconfirmed" };
 
 export interface SteerTurnArgs {
+  additionalDirectories: readonly string[];
   additionalWorkspaceWriteRoots: readonly string[];
   threadId: string;
   expectedTurnId: string;
   input: PromptInput[];
   clientRequestId: ClientTurnRequestId;
   options: AgentRuntimeExecutionOptions;
+  interrupt: boolean;
   contributedEnv?: readonly AgentRuntimeContributedEnvEntry[];
   instructions?: string;
 }
@@ -357,7 +381,9 @@ export interface AgentRuntime {
 
   clearThreadGoal(args: ClearThreadGoalArgs): Promise<{ cleared: boolean }>;
 
-  stopBackgroundTask(args: StopBackgroundTaskArgs): Promise<{ stopped: boolean }>;
+  stopBackgroundTask(
+    args: StopBackgroundTaskArgs,
+  ): Promise<{ stopped: boolean }>;
 
   renameThread(args: RenameThreadArgs): Promise<void>;
 

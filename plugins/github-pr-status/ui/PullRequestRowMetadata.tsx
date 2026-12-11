@@ -4,6 +4,7 @@ import {
   experimental_useRpcKeyedQuery,
   type ExperimentalThreadRowMetadataDataInput,
   type ExperimentalThreadRowMetadataProps,
+  type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@/components/ui/icon";
 import {
@@ -17,6 +18,7 @@ import {
   PULL_REQUEST_STATE_DISPLAY,
   describePullRequestStatus,
   getPullRequestGithubCheckStatus,
+  getPullRequestMark,
   getPullRequestNextStep,
   type GithubCheckStatus,
 } from "./display";
@@ -66,8 +68,7 @@ export function PullRequestBadge({
   const nextStep = getPullRequestNextStep(pullRequest);
   const action =
     nextStep?.tone === "action" ? nextStep.label.toLowerCase() : null;
-  const glyph =
-    action !== null ? "blocked" : checks === "pending" ? "running" : null;
+  const glyph = getPullRequestMark(pullRequest);
   const label = [
     ...new Set([
       `Pull request #${pullRequest.number}`,
@@ -117,18 +118,19 @@ export function PullRequestBadge({
 
 type PullRequestRows = Record<string, EnvironmentPullRequest> | undefined;
 
+function rowEnvironmentIds(thread: PluginSidebarThread): readonly string[] {
+  if (thread.environment === null) {
+    return thread.experimental_workEnvironmentIds;
+  }
+  const environmentId = thread.environment.id;
+  return environmentId === null ? [] : [environmentId];
+}
+
 export function usePullRequestRows({
   threads,
 }: ExperimentalThreadRowMetadataDataInput): PullRequestRows {
   const keys = useMemo(
-    () => [
-      ...new Set(
-        threads.flatMap((thread) => {
-          const environmentId = thread.environment?.id;
-          return environmentId == null ? [] : [environmentId];
-        }),
-      ),
-    ],
+    () => [...new Set(threads.flatMap(rowEnvironmentIds))],
     [threads],
   );
   const query = experimental_useRpcKeyedQuery({
@@ -149,10 +151,21 @@ export function PullRequestRowMetadata({
   thread,
   data,
 }: ExperimentalThreadRowMetadataProps<PullRequestRows>) {
-  const environmentId = thread.environment?.id ?? null;
-  const row = environmentId === null ? undefined : data?.[environmentId];
-  const pullRequest = row?.outcome === "available" ? row.pullRequest : null;
-  return pullRequest === null ? null : (
-    <PullRequestBadge pullRequest={pullRequest} />
+  const seen = new Set<string>();
+  const pullRequests = rowEnvironmentIds(thread).flatMap((environmentId) => {
+    const row = data?.[environmentId];
+    if (row?.outcome !== "available" || seen.has(row.pullRequest.url)) {
+      return [];
+    }
+    seen.add(row.pullRequest.url);
+    return [row.pullRequest];
+  });
+  if (pullRequests.length === 0) return null;
+  return (
+    <>
+      {pullRequests.map((pullRequest) => (
+        <PullRequestBadge key={pullRequest.url} pullRequest={pullRequest} />
+      ))}
+    </>
   );
 }

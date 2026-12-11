@@ -7,10 +7,8 @@ import {
   useState,
   type KeyboardEventHandler,
 } from "react";
-import type {
-  SystemExecutionOptionsModelLoadError,
-  SystemProvidersQuery,
-} from "@bb/server-contract";
+import type { SystemExecutionOptionsModelLoadError } from "@bb/server-contract";
+import type { ExecutionOptionsRouting } from "@/hooks/thread-creation-options/selection-state";
 import {
   resolveServiceTierOptions,
   type ProviderOptionDescriptor,
@@ -23,6 +21,7 @@ import {
   type ProviderPickerOption,
 } from "./model-brand-prefix";
 import { Button } from "@bb/shared-ui/button";
+import { ActivityMotion } from "@bb/shared-ui/activity-motion";
 import { Icon } from "@bb/shared-ui/icon";
 import { Input } from "@bb/shared-ui/input";
 import {
@@ -38,6 +37,7 @@ import {
   prefetchSystemExecutionOptions,
   useProviderPreviewExecutionOptions,
 } from "@/hooks/queries/system-queries";
+import { retryAuthRequiredExecutionOptions } from "@/hooks/cache-owners/system-cache-effects";
 import { resolveModelCatalogSelection } from "@/hooks/thread-creation-options/model-catalog-selection";
 import { formatModelLabel as formatFallbackModelLabel } from "@/hooks/thread-creation-options/selection-state";
 import { reasoningLevelLabel } from "@/lib/reasoning-labels";
@@ -89,6 +89,7 @@ import type {
 import { isNonImeKey } from "@bb/shared-ui/lib/ime-keyboard";
 
 const NO_AGENT_SECTIONS: readonly SessionOptionMenuSection[] = [];
+const NO_SERVICE_TIER_OPTIONS: readonly ProviderOptionDescriptor[] = [];
 function ignoreAgentOptionChange(): void {}
 
 interface ResolvedProviderPreview {
@@ -181,7 +182,7 @@ export function buildModelNavRows({
 }
 
 interface ModelReasoningPickerProps {
-  providerRouting?: SystemProvidersQuery;
+  providerRouting?: ExecutionOptionsRouting;
   providerOptions: readonly ProviderPickerOption[];
   selectedProviderId: string;
   onSelectedProviderChange?: (value: string) => void;
@@ -213,6 +214,7 @@ interface ModelReasoningPickerProps {
   align?: "start" | "center" | "end";
   disabled?: boolean;
   handoff?: ModelReasoningPickerHandoff;
+  mixed?: boolean;
 }
 
 export function ModelReasoningPicker({
@@ -248,6 +250,7 @@ export function ModelReasoningPicker({
   align = "start",
   disabled,
   handoff,
+  mixed = false,
 }: ModelReasoningPickerProps) {
   const isCompactViewport = useIsCompactViewport();
   const [open, setOpen] = useState(false);
@@ -339,17 +342,22 @@ export function ModelReasoningPicker({
       : "Could not load models.";
   const triggerModelLabel = showLoadingTrigger
     ? "Loading models..."
-    : hasSelectedModel
-      ? stripModelBrandPrefix(selectedModelLabel, selectedProvider?.brandPrefix)
-      : selectedModelLoadFailed
-        ? hasAlternateSelectionPath
-          ? "Select model"
-          : FAILED_TO_LOAD_MODELS_LABEL
-        : modelOptions.length === 0
-          ? canSwitchProviders
+    : mixed
+      ? "Mixed"
+      : hasSelectedModel
+        ? stripModelBrandPrefix(
+            selectedModelLabel,
+            selectedProvider?.brandPrefix,
+          )
+        : selectedModelLoadFailed
+          ? hasAlternateSelectionPath
             ? "Select model"
-            : "No models available"
-          : "Select model";
+            : FAILED_TO_LOAD_MODELS_LABEL
+          : modelOptions.length === 0
+            ? canSwitchProviders
+              ? "Select model"
+              : "No models available"
+            : "Select model";
   const triggerModelValueIsDestructive =
     triggerModelLabel === FAILED_TO_LOAD_MODELS_LABEL;
   const { base: triggerModelBase, tag: triggerModelTag } =
@@ -358,10 +366,13 @@ export function ModelReasoningPicker({
   const selectedReasoningOption = reasoningOptions.find(
     (r) => r.value === reasoningValue,
   );
-  const triggerReasoningLabel = hasSelectedModel
-    ? (selectedReasoningOption?.label ??
-      (modelIsLoading ? reasoningLevelLabel(reasoningValue, undefined) : null))
-    : null;
+  const triggerReasoningLabel =
+    !hasSelectedModel || mixed
+      ? null
+      : (selectedReasoningOption?.label ??
+        (modelIsLoading
+          ? reasoningLevelLabel(reasoningValue, undefined)
+          : null));
 
   const isPreviewing =
     previewProviderId !== null && previewProviderId !== selectedProviderId;
@@ -433,6 +444,20 @@ export function ModelReasoningPicker({
   const activeModelLoadError = isPreviewing
     ? (previewQuery.data?.modelLoadError ?? null)
     : (modelLoadError ?? null);
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (
+      nextOpen &&
+      !open &&
+      activeModelLoadError?.code === "auth_required" &&
+      activeModelLoadError.providerId === activeProviderId
+    ) {
+      retryAuthRequiredExecutionOptions({
+        queryClient,
+        providerId: activeProviderId,
+      });
+    }
+    setOpen(nextOpen);
+  };
   const activeModelIsLoading = isPreviewing
     ? previewQuery.isLoading
     : modelIsLoading;
@@ -556,10 +581,11 @@ export function ModelReasoningPicker({
         ? previewServiceTierOptions
         : serviceTierOptions;
   const selectedServiceTierOption =
-    hasSelectedModel && modelOptions.length > 0
+    hasSelectedModel && modelOptions.length > 0 && !mixed
       ? serviceTierOptions.find((option) => option.id === serviceTierValue)
       : undefined;
   const showReasoningSection =
+    !(mixed && !isPreviewing && !handoffMode) &&
     !isShowingModelError &&
     activeReasoningOptions.length > 0 &&
     (isPreviewing
@@ -745,7 +771,7 @@ export function ModelReasoningPicker({
         ...resolveCommandScope(target),
       });
       if (action === "ignore") return false;
-      setOpen(action === "open");
+      handleOpenChange(action === "open");
       return true;
     },
     50,
@@ -977,9 +1003,11 @@ export function ModelReasoningPicker({
             {TriggerIcon ? (
               <TriggerIcon className="size-4 shrink-0" />
             ) : (
-              <Icon
-                name="Spinner"
-                className="size-3.5 shrink-0 animate-spin text-muted-foreground"
+              <ActivityMotion
+                motion="spin"
+                icon="Spinner"
+                className="shrink-0 text-muted-foreground"
+                iconClassName="size-3.5"
                 aria-hidden
               />
             )}
@@ -1065,7 +1093,7 @@ export function ModelReasoningPicker({
         MODEL_SEARCH_MIN_OPTIONS);
 
   return (
-    <Popover open={open} onOpenChange={setOpen} modal={modal}>
+    <Popover open={open} onOpenChange={handleOpenChange} modal={modal}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       <PopoverContent
         align={align}
@@ -1182,7 +1210,7 @@ export function ModelReasoningPicker({
           moreModelsOpenedBy={moreModelsOpenedBy}
           onMoreModelsOpenedByChange={setMoreModelsOpenedBy}
           isPreviewing={isPreviewing}
-          modelValue={modelValue}
+          modelValue={mixed ? "" : modelValue}
           selectionBlocked={previewSelectionBlocked}
           onModelSelect={handleModelSelect}
           showReasoningSection={showReasoningSection}
@@ -1190,7 +1218,11 @@ export function ModelReasoningPicker({
           reasoningValue={activeReasoningValue}
           reasoningOptions={activeReasoningOptions}
           onReasoningSelect={handleReasoningSelect}
-          serviceTierOptions={activeServiceTierOptions}
+          serviceTierOptions={
+            mixed && !isPreviewing
+              ? NO_SERVICE_TIER_OPTIONS
+              : activeServiceTierOptions
+          }
           serviceTierValue={serviceTierValue}
           onServiceTierChange={onServiceTierChange}
           agentSections={isPreviewing ? NO_AGENT_SECTIONS : agentSections}

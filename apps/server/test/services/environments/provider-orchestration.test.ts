@@ -46,7 +46,9 @@ import {
   reserveEnvironment,
   updatePreparingEnvironment,
   threads,
+  updateHost,
   updateThread,
+  getOwnerUserId,
 } from "@bb/db";
 import type { JsonValue } from "@bb/domain";
 import { makeHost } from "@bb/test-helpers/domain-fixtures";
@@ -230,7 +232,7 @@ function saveProviderStartup(
         {
           type: "step",
           key: "workspace-started",
-          text: "Preparing workspace",
+          text: "Preparing environment",
           status: "started",
         },
       ],
@@ -520,38 +522,6 @@ describe("core environment orchestration", () => {
       );
     }));
 
-  it("logs what the provider reports while removing an environment", async () =>
-    withTestHarness(async (harness) => {
-      const fixture = setup(harness, {
-        policy: { retireGraceMs: 0 },
-        remove: async (context) => {
-          context.report.step("Removing worktree");
-          context.report.log("Kept branch bb/work because it has commits");
-          return { status: "removed" };
-        },
-      });
-      const info = vi.fn();
-      harness.deps.logger = { ...harness.deps.logger, info };
-      fixture.ask();
-      await fixture.settled();
-      const environmentId = fixture.attach();
-      await sweepProviderEnvironment(harness.deps, environmentId);
-      expect(
-        info.mock.calls.filter(
-          ([, message]) => message === "Environment removal",
-        ),
-      ).toEqual([
-        [{ environmentId, text: "Removing worktree" }, "Environment removal"],
-        [
-          {
-            environmentId,
-            text: "Kept branch bb/work because it has commits",
-          },
-          "Environment removal",
-        ],
-      ]);
-    }));
-
   it("copies a path plugin out of a workspace before removing it", async () =>
     withTestHarness(async (harness) => {
       const workspace = await mkdtemp(join(tmpdir(), "bb-env-plugin-"));
@@ -604,7 +574,7 @@ describe("core environment orchestration", () => {
         );
         const installed = await harness.pluginService.installPath(pluginDir);
         expect(installed.sourceNotice).toBe(
-          `Installed from a bb-managed workspace. When bb removes that workspace, it copies this plugin to ${preserved} and runs it from there.`,
+          `Installed from a bb-managed folder. When bb removes that folder, it copies this plugin to ${preserved} and runs it from there.`,
         );
 
         await sweepProviderEnvironment(harness.deps, environmentId);
@@ -760,10 +730,11 @@ describe("core environment orchestration", () => {
             admission === "restored dispatch" ? target.id : current.id,
         });
         const busy =
-          "Cannot checkout branch while another thread is using this workspace";
+          "Cannot checkout branch while another thread is using this checkout";
         if (admission === "new reuse") {
           await expect(
             createThreadFromRequest(harness.deps, {
+              createdByUserId: getOwnerUserId(harness.db),
               environment: { type: "reuse", environmentId: target.id },
               input: [{ type: "text", text: "Start", mentions: [] }],
               origin: "app",
@@ -1007,7 +978,7 @@ describe("core environment orchestration", () => {
       ).toEqual({
         action: "refuse",
         message:
-          "Cannot checkout branch while another thread is using this workspace",
+          "Cannot checkout branch while another thread is using this checkout",
       });
     }));
 
@@ -1723,6 +1694,75 @@ describe("core environment orchestration", () => {
       );
     }));
 
+  it("records removal without the provider once its machine is removed", async () =>
+    withTestHarness(async (harness) => {
+      const remove = vi.fn(async () => {
+        throw new Error("Host is not connected");
+      });
+      const fixture = setup(harness, {
+        create: async () => ({
+          status: "created",
+          path: "/tmp/worktree-after-machine",
+          ownsPath: true,
+          resource: { ownedBranch: "bb/branch" },
+        }),
+        remove,
+        policy: { retireGraceMs: 0 },
+      });
+      fixture.ask();
+      await fixture.settled();
+      const environmentId = fixture.attach();
+      updateHost(harness.db, harness.hub, fixture.host.id, {
+        destroyedAt: Date.now(),
+      });
+      await sweepProviderEnvironment(harness.deps, environmentId);
+      expect(remove).not.toHaveBeenCalled();
+      expect(getEnvironment(harness.db, environmentId)).toMatchObject({
+        teardownStatus: "removed",
+        teardownMessage: null,
+        retireAt: null,
+        resource: null,
+        status: "destroyed",
+      });
+    }));
+
+  it("forgets an environment whose cleanup gave up once its machine is removed", async () =>
+    withTestHarness(async (harness) => {
+      const remove = vi.fn(async () => {
+        throw new Error("Host is not connected");
+      });
+      const fixture = setup(harness, {
+        create: async () => ({
+          status: "created",
+          path: "/tmp/stuck-worktree",
+          ownsPath: true,
+          resource: { ownedBranch: "bb/branch" },
+        }),
+        remove,
+        policy: { retireGraceMs: 0 },
+      });
+      fixture.ask();
+      await fixture.settled();
+      const environmentId = fixture.attach();
+      await sweepProviderEnvironment(harness.deps, environmentId);
+      expect(fixture.row().teardownStatus).toBe("failed");
+      harness.db
+        .update(environments)
+        .set({ teardownAttempt: 5, retireAt: null })
+        .where(eq(environments.id, environmentId))
+        .run();
+      updateHost(harness.db, harness.hub, fixture.host.id, {
+        destroyedAt: Date.now(),
+      });
+      await sweepProviderLifecycles(harness.deps);
+      expect(remove).toHaveBeenCalledTimes(1);
+      expect(getEnvironment(harness.db, environmentId)).toMatchObject({
+        teardownStatus: "removed",
+        teardownMessage: null,
+        status: "destroyed",
+      });
+    }));
+
   it("cancels retirement when a live thread returns", async () =>
     withTestHarness(async (harness) => {
       const fixture = setup(harness, { policy: { retireGraceMs: 60_000 } });
@@ -2406,10 +2446,7 @@ describe("existing-path provider selection", () => {
   it.each([
     ["error", "Environment unavailable"],
     ["cleanup", "Environment unavailable"],
-    [
-      "foreign",
-      "Workspace path is a bb-managed workspace owned by another project",
-    ],
+    ["foreign", "Folder path is a bb-managed folder owned by another project"],
   ] as const)("refuses an existing path in %s state", async (state, refusal) =>
     withTestHarness(async (harness) => {
       const fixture = setup(harness, {
@@ -2826,7 +2863,7 @@ it.each([
         await expect(
           cancelProviderEnvironmentCreation(harness.deps, fixture.thread.id),
         ).rejects.toThrow(
-          "Environment hook outcome is unknown after interruption. Automatic cleanup is blocked; inspect the workspace before recovering it.",
+          "Environment hook outcome is unknown after interruption. Automatic cleanup is blocked; inspect its folder before recovering it.",
         );
       }
       for (let attempt = 1; attempt <= 5; attempt++) {
@@ -2910,7 +2947,7 @@ it.each([false, true])(
       await expect(
         cancelProviderEnvironmentCreation(harness.deps, fixture.thread.id),
       ).rejects.toThrow(
-        "Environment hook outcome is unknown after interruption. Automatic cleanup is blocked; inspect the workspace before recovering it.",
+        "Environment hook outcome is unknown after interruption. Automatic cleanup is blocked; inspect its folder before recovering it.",
       );
       harness.db
         .update(threads)

@@ -1,5 +1,6 @@
 import { requestDispatchAdmissionReleased } from "./services/threads/dispatch-admission.js";
 import { createDesktopAppUpdateService } from "./services/system/desktop-app-update.js";
+import { isSignInRequired } from "./services/access/require-sign-in.js";
 import {
   AUTO_UPDATE_CHECK_MS,
   createScheduledAppUpdateService,
@@ -33,6 +34,7 @@ import { initDb } from "./db.js";
 import { createApp } from "./server.js";
 import { PendingInteractionLifecycle } from "./services/interactions/pending-interactions.js";
 import { createMachineAuthService } from "./services/machine-auth.js";
+import { createThreadTokens } from "./services/threads/thread-tokens.js";
 import { resolveBuiltinSkillsRootPath } from "./services/skills/builtin-skills-copy.js";
 import { SkillTreeRegistry } from "./services/skills/injected-skills.js";
 import { PluginHostArtifactRegistry } from "./services/plugins/plugin-host-artifact-registry.js";
@@ -72,6 +74,7 @@ import type { ServerLogger, ServerRuntimeConfig } from "./types.js";
 import { NotificationHub } from "./ws/hub.js";
 import { startDaemonLivenessChecks } from "./ws/daemon-protocol.js";
 import { WatchInterestCoordinator } from "./ws/watch-interests.js";
+import { notifyThreadsOfWorkEnvironmentChanges } from "./services/threads/thread-work-environment-changes.js";
 import { HostSharedPortCoordinator } from "./ws/host-shared-ports.js";
 import { disconnectImportedDaemonSessions } from "./internal/session-owner-side-effects.js";
 import {
@@ -91,6 +94,11 @@ import {
 import { createConnectHold } from "./services/server-move/connect-hold.js";
 import { isServerMoveFrozen } from "./services/server-move/freeze-state.js";
 import { reconcileServerMoveRunAtBoot } from "./services/server-move/reconcile.js";
+import {
+  createAccessService,
+  readOrCreateAccessSigningKey,
+  readOrCreateLocalAccessToken,
+} from "./services/access/access-service.js";
 import {
   retireServerProcess as retireProcessWithDeadline,
   SERVER_RETIRE_FORCE_EXIT_MS,
@@ -194,6 +202,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
   const walCheckpointer = startWalCheckpointer({ logger });
   walCheckpointer.attach(db.$client);
   const watchInterests = new WatchInterestCoordinator({ db, hub });
+  notifyThreadsOfWorkEnvironmentChanges({ db, hub });
   const sharedPorts = new HostSharedPortCoordinator({ db, hub });
   const lifecycleDedupers = createLifecycleDedupers();
   const appUrl = toOptionalString(serverConfig.BB_APP_URL);
@@ -270,6 +279,10 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
     logger,
   });
   await machineAuth.ensureReady();
+  const threadTokens = await createThreadTokens({
+    dataDir: serverConfig.BB_DATA_DIR,
+    db,
+  });
   const skillTreeRegistry = new SkillTreeRegistry();
   const pluginHostArtifacts = new PluginHostArtifactRegistry();
   const projectSkillIndexes = createProjectSkillIndexCache();
@@ -284,6 +297,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
     lifecycleDedupers,
     logger,
     machineAuth,
+    threadTokens,
     providerRegistry,
     pluginHostArtifacts,
     aiServices,
@@ -317,6 +331,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
     lifecycleDedupers,
     logger,
     machineAuth,
+    threadTokens,
     pendingInteractions,
     pluginHostArtifacts,
     providerRegistry,
@@ -379,6 +394,11 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
     platform: process.platform,
     windowsUserPath: createWindowsUserPath(process.env),
   });
+  const access = createAccessService({
+    db,
+    localToken: await readOrCreateLocalAccessToken(runtimeConfig.dataDir),
+    signingKey: await readOrCreateAccessSigningKey(runtimeConfig.dataDir),
+  });
   const {
     app,
     closeWebSockets,
@@ -388,6 +408,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
     serverMove,
   } = createApp(
     {
+      access,
       appUpdate,
       appVersion,
       bbAppManagedConfig,
@@ -398,6 +419,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
       lifecycleDedupers,
       logger,
       machineAuth,
+      threadTokens,
       pendingInteractions,
       providerRegistry,
       pluginHostArtifacts,
@@ -432,6 +454,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
       lifecycleDedupers,
       logger,
       machineAuth,
+      threadTokens,
       pendingInteractions,
       providerRegistry,
       pluginHostArtifacts,
@@ -462,6 +485,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
     lifecycleDedupers,
     logger,
     machineAuth,
+    threadTokens,
     pendingInteractions,
     providerRegistry,
     pluginHostArtifacts,
@@ -479,6 +503,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
     lifecycleDedupers,
     logger,
     machineAuth,
+    threadTokens,
     pendingInteractions,
     providerRegistry,
     pluginHostArtifacts,
@@ -509,10 +534,13 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
     });
   }
 
-  if (!isLoopbackHostname(serverConfig.BB_SERVER_BIND_HOST)) {
+  if (
+    !isLoopbackHostname(serverConfig.BB_SERVER_BIND_HOST) &&
+    !isSignInRequired(db)
+  ) {
     logger.warn(
       { bindHost: serverConfig.BB_SERVER_BIND_HOST },
-      "SECURITY WARNING: The public API is unauthenticated and permits command execution and file reads. Wildcard server binding must only be used behind a trusted network boundary.",
+      "SECURITY WARNING: Require sign-in is off, so anyone who can reach this address gets full access, including command execution and file reads. Turn it on with `bb access require-sign-in on`, or bind only behind a trusted network boundary.",
     );
   }
 
@@ -583,6 +611,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
     }
     pluginCatalogService.startPeriodicRefresh();
     sweepInterval = setInterval(() => {
+      access.sweepExpired();
       if (!isServerMoveFrozen(db)) {
         void runPeriodicSweeps(sweepDeps);
       }

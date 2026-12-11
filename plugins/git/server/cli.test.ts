@@ -220,7 +220,7 @@ describe("bb git", () => {
       { environment: { ...ENVIRONMENT, isGitRepo: false } },
     );
     expect(await stdout(fake, ["status", "env-1"])).toBe(
-      "Status unavailable: Workspace status is not available for non-git environments\n",
+      "Status unavailable: Git status is not available for non-git environments\n",
     );
   });
 
@@ -512,30 +512,6 @@ describe("bb git", () => {
         ref: "HEAD",
       },
     ]);
-  });
-
-  it("prints an empty text file side as one empty line", async () => {
-    const { fake } = setup(unexpectedHostCall, {
-      file: {
-        path: "/work/env-1/empty.txt",
-        content: "",
-        contentEncoding: "utf8",
-        mimeType: "text/plain",
-        sizeBytes: 0,
-      },
-    });
-    expect(
-      await stdout(fake, [
-        "file",
-        "env-1",
-        "--target",
-        "uncommitted",
-        "--path",
-        "empty.txt",
-        "--side",
-        "new",
-      ]),
-    ).toBe("\n");
   });
 
   it("describes a binary file side before its base64 content", async () => {

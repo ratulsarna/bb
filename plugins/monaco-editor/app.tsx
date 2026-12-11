@@ -8,7 +8,11 @@ import {
 import type * as MonacoNs from "monaco-editor";
 import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "./server.js";
-import { CLAIMED_EXTENSIONS, languageForPath } from "./lib/languages.js";
+import {
+  CLAIMED_EXTENSIONS,
+  CLAIMED_FILENAMES,
+  languageForPath,
+} from "./lib/languages.js";
 import {
   loadMonaco,
   overflowWidgetsNode,
@@ -18,7 +22,11 @@ import { applyCodeTheme, editorBackground } from "./lib/monaco-theme.js";
 import { cn } from "@/lib/utils";
 import { FileToolbar, type SaveIndicator } from "./components/FileToolbar.js";
 import { FileTreePanel } from "./components/FileTreePanel.js";
-import type { FlatEntry } from "./lib/file-tree.js";
+import {
+  absoluteTreePath,
+  treeRelativePath,
+  type FlatEntry,
+} from "./lib/file-tree.js";
 import {
   EDITOR_COMMANDS,
   forgetEditor,
@@ -199,16 +207,19 @@ function MonacoFileOpener({
     if (saveState.kind === "reloaded") conflictNoticeRef.current?.focus();
   }, [saveState.kind]);
 
-  const treeRequestedRef = useRef(false);
+  const treeKey = source.kind === "host" ? path : "";
+  const treeRequestedRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!isFilesOpen || treeRequestedRef.current) return;
-    treeRequestedRef.current = true;
+    if (!isFilesOpen || treeRequestedRef.current === treeKey) return;
+    treeRequestedRef.current = treeKey;
     let cancelled = false;
+    let settled = false;
     setTree((current) => ({ ...current, isLoading: true, error: null }));
     void rpc
-      .call("tree", { source })
+      .call("tree", { path, source })
       .then((result) => {
         if (cancelled) return;
+        settled = true;
         setTree({
           entries: result.entries,
           root: result.root,
@@ -219,7 +230,8 @@ function MonacoFileOpener({
       })
       .catch((error: unknown) => {
         if (cancelled) return;
-        treeRequestedRef.current = false;
+        settled = true;
+        treeRequestedRef.current = null;
         setTree({
           entries: [],
           root: "",
@@ -231,11 +243,14 @@ function MonacoFileOpener({
       });
     return () => {
       cancelled = true;
+      if (!settled) treeRequestedRef.current = null;
     };
-  }, [isFilesOpen, rpc, source]);
+  }, [isFilesOpen, path, rpc, source, treeKey]);
 
   const openFromTree = useCallback(
-    (next: string) => {
+    (entry: string) => {
+      const next =
+        source.kind === "host" ? absoluteTreePath(tree.root, entry) : entry;
       if (next === activePath) return;
       if (saveStateRef.current.kind === "dirty") {
         setPendingOpen(next);
@@ -243,7 +258,7 @@ function MonacoFileOpener({
       }
       setActivePath(next);
     },
-    [activePath],
+    [activePath, source.kind, tree.root],
   );
 
   const requestRefresh = useCallback(() => {
@@ -372,7 +387,11 @@ function MonacoFileOpener({
     <div className="flex min-h-0 flex-1 flex-col">
       {isFilesOpen ? (
         <FileTreePanel
-          activePath={activePath}
+          activePath={
+            source.kind === "host"
+              ? (treeRelativePath(tree.root, activePath) ?? "")
+              : activePath
+          }
           background={editorBackground(codeTheme.theme)}
           entries={tree.entries}
           error={tree.error}
@@ -618,6 +637,7 @@ export default definePluginApp((app) => {
     id: "monaco",
     title: "File Editor",
     extensions: CLAIMED_EXTENSIONS,
+    experimental_filenames: CLAIMED_FILENAMES,
     component: MonacoFileOpener,
   });
 

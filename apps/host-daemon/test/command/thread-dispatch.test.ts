@@ -43,6 +43,13 @@ function customAcpLaunchSpec() {
   };
 }
 
+const gatewayMcpServer = {
+  name: "bb",
+  url: { serverPath: "/api/v1/plugins/gateway/http/mcp" },
+  headers: { "x-gateway-token": "token-1" },
+  source: { plugin: "gateway" },
+};
+
 function nextClientRequestId(): ClientTurnRequestId {
   const requestId = encodeClientTurnRequestIdNumber({
     value: nextClientRequestIdValue,
@@ -88,6 +95,7 @@ describe("thread command dispatch", () => {
       instructions: "Be a helpful coding agent.",
       additionalWorkspaceFolders: [],
       dynamicTools: [],
+      mcpServers: [],
       contributedEnv: [],
       injectedSkillSources: [],
       instructionMode: "append",
@@ -151,9 +159,11 @@ describe("thread command dispatch", () => {
             projectId: "project-stale-turn",
             providerId: "fake",
             providerThreadId: "provider-thread-stale-turn",
+            providerThreadPrompted: true,
             instructions: "Be a helpful coding agent.",
             additionalWorkspaceFolders: [],
             dynamicTools: [],
+            mcpServers: [],
             contributedEnv: [],
             injectedSkillSources: [],
             instructionMode: "append",
@@ -178,6 +188,7 @@ describe("thread command dispatch", () => {
     const fetchProjectAttachment = vi.fn<FetchProjectAttachment>(
       async (args) => ({
         content: attachmentContent(`content:${args.path}`),
+        sizeBytes: null,
       }),
     );
 
@@ -217,6 +228,7 @@ describe("thread command dispatch", () => {
         instructions: "Be a helpful coding agent.",
         additionalWorkspaceFolders: [],
         dynamicTools: [],
+        mcpServers: [],
         contributedEnv: [],
         injectedSkillSources: [],
         instructionMode: "append",
@@ -319,9 +331,11 @@ describe("thread command dispatch", () => {
             projectId: "project-turn-folders",
             providerId: "fake",
             providerThreadId: "provider-turn-folders",
+            providerThreadPrompted: true,
             instructions: "Be a helpful coding agent.",
             additionalWorkspaceFolders,
             dynamicTools: [],
+            mcpServers: [],
             contributedEnv: [],
             injectedSkillSources: [],
             instructionMode: "append",
@@ -347,6 +361,7 @@ describe("thread command dispatch", () => {
     const fetchProjectAttachment = vi.fn<FetchProjectAttachment>(
       async (args) => ({
         content: attachmentContent(`content:${args.path}`),
+        sizeBytes: null,
       }),
     );
 
@@ -376,9 +391,11 @@ describe("thread command dispatch", () => {
           projectId: "project-submit-attachments",
           providerId: "fake",
           providerThreadId: "provider-submit-attachments",
+          providerThreadPrompted: true,
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
@@ -469,6 +486,7 @@ describe("thread command dispatch", () => {
         instructions: "Be a helpful coding agent.",
         additionalWorkspaceFolders: [],
         dynamicTools: [],
+        mcpServers: [],
         contributedEnv: [],
         injectedSkillSources: [],
         instructionMode: "append",
@@ -626,6 +644,7 @@ describe("thread command dispatch", () => {
           projectId: "project-bridge-resume",
           providerId: "echo-agent",
           providerThreadId: "provider-bridge-resume",
+          providerThreadPrompted: true,
           bridgeLaunch: {
             pluginId: "provider-echo",
             providerOptions: {},
@@ -647,6 +666,7 @@ describe("thread command dispatch", () => {
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
@@ -713,6 +733,7 @@ describe("thread command dispatch", () => {
         harness.threadControls.clearProviderSession(threadId);
         return {
           content: attachmentContent("content:follow-up-uploaded.txt"),
+          sizeBytes: null,
         };
       },
     );
@@ -744,9 +765,11 @@ describe("thread command dispatch", () => {
             projectId: "project-reaped-during-staging",
             providerId: "fake",
             providerThreadId,
+            providerThreadPrompted: true,
             instructions: "Be a helpful coding agent.",
             additionalWorkspaceFolders: [],
             dynamicTools: [],
+            mcpServers: [gatewayMcpServer],
             contributedEnv: [],
             injectedSkillSources: [],
             instructionMode: "append",
@@ -763,6 +786,7 @@ describe("thread command dispatch", () => {
     expect(fetchProjectAttachment).toHaveBeenCalledTimes(1);
     expect(harness.runtimeState.resumedThreadId).toBe(threadId);
     expect(harness.runtimeState.resumedProviderThreadId).toBe(providerThreadId);
+    expect(harness.runtimeState.resumedMcpServers).toEqual([gatewayMcpServer]);
     expect(harness.runtimeState.ranTurnInput?.[0]?.type).toBe("localFile");
   });
 
@@ -800,6 +824,7 @@ describe("thread command dispatch", () => {
         instructions: "Be a helpful coding agent.",
         additionalWorkspaceFolders: [],
         dynamicTools: [],
+        mcpServers: [],
         contributedEnv: [],
         injectedSkillSources: [],
         instructionMode: "append",
@@ -852,6 +877,7 @@ describe("thread command dispatch", () => {
       const fetchProjectAttachment = vi.fn<FetchProjectAttachment>(
         async () => ({
           content: attachmentContent("fresh"),
+          sizeBytes: null,
         }),
       );
 
@@ -884,6 +910,7 @@ describe("thread command dispatch", () => {
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
@@ -922,6 +949,7 @@ describe("thread command dispatch", () => {
     await fs.writeFile(earlierPath, "same");
     const fetchProjectAttachment = vi.fn<FetchProjectAttachment>(async () => ({
       content: attachmentContent("same"),
+      sizeBytes: null,
     }));
 
     await expect(
@@ -951,6 +979,7 @@ describe("thread command dispatch", () => {
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
@@ -976,6 +1005,7 @@ describe("thread command dispatch", () => {
     const fetchProjectAttachment = vi.fn<FetchProjectAttachment>(
       async (args) => ({
         content: attachmentContent(`content:${args.path}`),
+        sizeBytes: null,
       }),
     );
 
@@ -1013,6 +1043,7 @@ describe("thread command dispatch", () => {
         instructions: "Be a helpful coding agent.",
         additionalWorkspaceFolders: [],
         dynamicTools: [],
+        mcpServers: [],
         contributedEnv: [],
         injectedSkillSources: [],
         instructionMode: "append",
@@ -1057,6 +1088,7 @@ describe("thread command dispatch", () => {
         }
         return {
           content: attachmentContent(`content:${args.path}`),
+          sizeBytes: null,
         };
       },
     );
@@ -1092,6 +1124,7 @@ describe("thread command dispatch", () => {
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
@@ -1130,6 +1163,7 @@ describe("thread command dispatch", () => {
     const requestId = nextClientRequestId();
     const fetchProjectAttachment = vi.fn<FetchProjectAttachment>(async () => ({
       content: attachmentContent("too-large"),
+      sizeBytes: null,
     }));
 
     await expect(
@@ -1165,6 +1199,7 @@ describe("thread command dispatch", () => {
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
@@ -1197,6 +1232,7 @@ describe("thread command dispatch", () => {
         yield Buffer.from("partial");
         throw new Error("connection reset");
       })(),
+      sizeBytes: null,
     }));
 
     await expect(
@@ -1226,6 +1262,7 @@ describe("thread command dispatch", () => {
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
@@ -1261,6 +1298,7 @@ describe("thread command dispatch", () => {
     };
     const fetchProjectAttachment = vi.fn<FetchProjectAttachment>(async () => ({
       content: attachmentContent("content"),
+      sizeBytes: null,
     }));
 
     await expect(
@@ -1290,6 +1328,7 @@ describe("thread command dispatch", () => {
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
@@ -1323,6 +1362,7 @@ describe("thread command dispatch", () => {
     };
     const fetchProjectAttachment = vi.fn<FetchProjectAttachment>(async () => ({
       content: attachmentContent("content"),
+      sizeBytes: null,
     }));
 
     await expect(
@@ -1352,9 +1392,11 @@ describe("thread command dispatch", () => {
             projectId: "project-runtime-failed-turn-attachments",
             providerId: "fake",
             providerThreadId: "provider-runtime-failed-turn-attachments",
+            providerThreadPrompted: true,
             instructions: "Be a helpful coding agent.",
             additionalWorkspaceFolders: [],
             dynamicTools: [],
+            mcpServers: [],
             contributedEnv: [],
             injectedSkillSources: [],
             instructionMode: "append",
@@ -1387,6 +1429,7 @@ describe("thread command dispatch", () => {
     harness.runtime.runTurn = async () => ({ status: "unconfirmed" });
     const fetchProjectAttachment = vi.fn<FetchProjectAttachment>(async () => ({
       content: attachmentContent("content"),
+      sizeBytes: null,
     }));
 
     await expect(
@@ -1416,9 +1459,11 @@ describe("thread command dispatch", () => {
             projectId: "project-unconfirmed-turn",
             providerId: "fake",
             providerThreadId: "provider-unconfirmed-turn",
+            providerThreadPrompted: true,
             instructions: "Be a helpful coding agent.",
             additionalWorkspaceFolders: [],
             dynamicTools: [],
+            mcpServers: [],
             contributedEnv: [],
             injectedSkillSources: [],
             instructionMode: "append",
@@ -1472,6 +1517,7 @@ describe("thread command dispatch", () => {
         instructions: "Be a helpful coding agent.",
         additionalWorkspaceFolders: [],
         dynamicTools: [],
+        mcpServers: [],
         contributedEnv: [],
         injectedSkillSources: [],
         instructionMode: "append",
@@ -1577,6 +1623,7 @@ describe("thread command dispatch", () => {
         instructions: "Be a helpful coding agent.",
         additionalWorkspaceFolders: [],
         dynamicTools: [],
+        mcpServers: [],
         contributedEnv: [],
         injectedSkillSources: [],
         instructionMode: "append",
@@ -1652,6 +1699,7 @@ describe("thread command dispatch", () => {
         instructions: "Be a helpful coding agent.",
         additionalWorkspaceFolders: [],
         dynamicTools: [],
+        mcpServers: [],
         contributedEnv: [],
         injectedSkillSources: [],
         instructionMode: "append",
@@ -1751,6 +1799,7 @@ describe("thread command dispatch", () => {
         instructions: "Be a helpful coding agent.",
         additionalWorkspaceFolders: [],
         dynamicTools: [],
+        mcpServers: [],
         contributedEnv: [],
         injectedSkillSources: [],
         instructionMode: "append",
@@ -1802,9 +1851,11 @@ describe("thread command dispatch", () => {
           projectId: "project-1",
           providerId: "fake",
           providerThreadId: "provider-thread-resume-after-archive",
+          providerThreadPrompted: true,
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
@@ -1894,9 +1945,11 @@ describe("thread command dispatch", () => {
           projectId: "project-1",
           providerId: "fake",
           providerThreadId: "provider-1",
+          providerThreadPrompted: true,
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
@@ -1931,14 +1984,16 @@ describe("thread command dispatch", () => {
           projectId: "project-1",
           providerId: "fake",
           providerThreadId: "provider-1",
+          providerThreadPrompted: true,
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
         },
-        target: { mode: "auto", expectedTurnId: "turn-1" },
+        target: { mode: "auto", expectedTurnId: "turn-1", interrupt: true },
       },
       harness.dispatchOptions(),
     );
@@ -1991,9 +2046,11 @@ describe("thread command dispatch", () => {
           projectId: "project-1",
           providerId: "fake",
           providerThreadId: "provider-1",
+          providerThreadPrompted: true,
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
@@ -2031,9 +2088,11 @@ describe("thread command dispatch", () => {
           projectId: "project-1",
           providerId: "fake",
           providerThreadId: "provider-1",
+          providerThreadPrompted: true,
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
@@ -2087,14 +2146,16 @@ describe("thread command dispatch", () => {
           projectId: "project-1",
           providerId: "fake",
           providerThreadId: "provider-1",
+          providerThreadPrompted: true,
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
         },
-        target: { mode: "auto", expectedTurnId: "turn-1" },
+        target: { mode: "auto", expectedTurnId: "turn-1", interrupt: true },
       },
       harness.dispatchOptions(),
     );
@@ -2155,14 +2216,16 @@ describe("thread command dispatch", () => {
           projectId: "project-1",
           providerId: "fake",
           providerThreadId: "provider-1",
+          providerThreadPrompted: true,
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
         },
-        target: { mode: "auto", expectedTurnId: "turn-old" },
+        target: { mode: "auto", expectedTurnId: "turn-old", interrupt: true },
       },
       harness.dispatchOptions(),
     );
@@ -2212,14 +2275,16 @@ describe("thread command dispatch", () => {
             projectId: "project-1",
             providerId: "fake",
             providerThreadId: "provider-1",
+            providerThreadPrompted: true,
             instructions: "Be a helpful coding agent.",
             additionalWorkspaceFolders: [],
             dynamicTools: [],
+            mcpServers: [],
             contributedEnv: [],
             injectedSkillSources: [],
             instructionMode: "append",
           },
-          target: { mode: "steer", expectedTurnId: "turn-1" },
+          target: { mode: "steer", expectedTurnId: "turn-1", interrupt: true },
         },
         harness.dispatchOptions(),
       ),
@@ -2288,14 +2353,16 @@ describe("thread command dispatch", () => {
           projectId: "project-1",
           providerId: "fake",
           providerThreadId: "provider-1",
+          providerThreadPrompted: true,
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
         },
-        target: { mode: "steer", expectedTurnId: "turn-old" },
+        target: { mode: "steer", expectedTurnId: "turn-old", interrupt: true },
       },
       harness.dispatchOptions(),
     );
@@ -2348,14 +2415,16 @@ describe("thread command dispatch", () => {
           projectId: "project-1",
           providerId: "fake",
           providerThreadId: "provider-1",
+          providerThreadPrompted: true,
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
         },
-        target: { mode: "steer", expectedTurnId: "turn-old" },
+        target: { mode: "steer", expectedTurnId: "turn-old", interrupt: true },
       },
       harness.dispatchOptions(),
     );
@@ -2403,14 +2472,16 @@ describe("thread command dispatch", () => {
           projectId: "project-1",
           providerId: "fake",
           providerThreadId: "provider-1",
+          providerThreadPrompted: true,
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
         },
-        target: { mode: "steer", expectedTurnId: null },
+        target: { mode: "steer", expectedTurnId: null, interrupt: true },
       },
       harness.dispatchOptions(),
     );
@@ -2454,9 +2525,11 @@ describe("thread command dispatch", () => {
           projectId: "project-1",
           providerId: "fake",
           providerThreadId: "provider-1",
+          providerThreadPrompted: true,
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
@@ -2553,9 +2626,11 @@ describe("thread command dispatch", () => {
           projectId: "project-1",
           providerId: "fake",
           providerThreadId: "provider-1",
+          providerThreadPrompted: true,
           instructions: "Be a helpful coding agent.",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",
@@ -2628,6 +2703,7 @@ describe("thread command dispatch", () => {
             },
           },
         ],
+        mcpServers: [gatewayMcpServer],
         contributedEnv: [],
         injectedSkillSources: [],
         instructionMode: "replace",
@@ -2638,6 +2714,7 @@ describe("thread command dispatch", () => {
     expect(harness.runtimeState.startedDynamicTools).toEqual([
       expect.objectContaining({ name: "notify_user" }),
     ]);
+    expect(harness.runtimeState.startedMcpServers).toEqual([gatewayMcpServer]);
     expect(harness.runtimeState.startedBridgeLaunch).toMatchObject({
       providerOptions: { acpLaunchSpec: { command: "custom-agent" } },
     });
@@ -2675,6 +2752,7 @@ describe("thread command dispatch", () => {
         instructions: "test",
         additionalWorkspaceFolders: [],
         dynamicTools: [],
+        mcpServers: [],
         contributedEnv: [],
         injectedSkillSources: [],
         instructionMode: "append",
@@ -2718,6 +2796,7 @@ describe("thread command dispatch", () => {
           instructions: "test",
           additionalWorkspaceFolders: [],
           dynamicTools: [],
+          mcpServers: [],
           contributedEnv: [],
           injectedSkillSources: [],
           instructionMode: "append",

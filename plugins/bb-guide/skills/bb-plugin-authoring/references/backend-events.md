@@ -92,7 +92,7 @@ transition enters the running `active` state. `thread.archived` fires after a
 thread is archived, including cascade archives (archiving a parent archives
 its children too, each with its own event). `thread.unarchived` fires after a
 thread comes back; nothing is provisioned at that moment — an environment
-provider that tore its workspace down is asked for one again when the thread
+provider that tore its folder down is asked for one again when the thread
 next needs to run, so this is where to start warming one up.
 
 Events that occur while your plugin is unloaded are not replayed. Register
@@ -176,7 +176,7 @@ is `PluginDispatchExecutionSources`); the return value is
 `MessageDispatchHookDecision`. `PluginHooks`, `PluginHookSignatures` and
 `PluginHookHandler` type the registry itself.
 
-The hook pass runs before scheduling, thread, workspace, host, and interaction
+The hook pass runs before scheduling, thread, environment, host, and interaction
 waits. Plugin policy therefore sees each submission before operational state
 can defer it. `experimental_submission` is present only on the initial
 composer submission; a plugin that waits can recognize later attempts through
@@ -212,7 +212,7 @@ await bb.experimental_hooks.recheck("message.dispatch");
 ```
 
 Core owns the re-draining and the clock — `recheckAt` due, the thread's own turn
-ending, the workspace becoming ready, an interaction settling — and you own every
+ending, the environment becoming ready, an interaction settling — and you own every
 other condition your waits depend on. A recheck re-attempts every plugin-queued
 row in queue order, so an unwarranted call is safe; bursts coalesce and
 per-thread pacing keeps a blocked plugin from being re-asked in a loop.
@@ -232,7 +232,7 @@ operation types.
 bb.experimental_environments.register({
   apiVersion: 2,
   id: "personal-workspace",
-  displayName: "Personal workspace",
+  displayName: "Personal folder",
   description: "Create a personal directory without a project.",
   icon: "Folder",
   requires: { projectless: true },
@@ -343,20 +343,20 @@ instead of rerunning the script. Provider-specific preparation runs inside
 `bb.http.route(method, path, handler, { auth? })` mounts an exact-match route
 at `/api/v1/plugins/<id>/http/<path>`. The allowed methods are `GET`, `POST`,
 `PUT`, `PATCH`, `DELETE`, `HEAD`, and `OPTIONS`. The path must start with `/`.
-The router treats `:` and `*` as literal characters, not parameters or
-wildcards. The handler is a Hono handler:
-`(context) => Response | Promise<Response>`.
+The router treats `:` and `*` literally. A Hono handler returns a `Response` or `Promise<Response>`.
 Auth modes:
 
-- `"local"` (default) — accepts no `Origin` header or a trusted BB app origin.
-  A non-GET mutation must use `application/json`. Use this mode for the BB
-  frontend.
+- `"local"` (default) — a signed-in caller (anyone while Require sign-in is
+  off) with no `Origin` or a BB app origin; non-GET must be `application/json`.
+  `experimental_oauthScope: "<scope>"` also admits gate OAuth clients with it.
 - `"token"` — requires the per-plugin token (`bb plugin token <id>`;
   `--rotate` generates a new one, invalidating the old) via the
   `x-bb-plugin-token` header or `?token=`. Right for external scripts
   and machines you control.
 - `"none"` — no checks. ONLY for webhooks that verify their own signature
   (e.g. Slack's `x-slack-signature` HMAC) inside the handler.
+
+Inside an HTTP route, `bb.http.experimental_caller(context)` reports core's caller: `{ kind: "owner", serverHostId }`, `{ kind: "machine", hostId }`, or `{ kind: "other" }`. For an owner, `serverHostId` identifies the daemon sharing the server data directory (null if unknown), not the owner device. A Connect machine without one matching enrolled host has a null `hostId`. Check a non-null host ID when binding a credential to a machine. This adds no authorization to the route itself.
 
 `bb.http.experimental_websocket(path, handler, { auth? })` uses the same path
 namespace and auth modes. A plain GET does not invoke it, so HTTP and WebSocket
@@ -430,8 +430,8 @@ function IssuesButton() {
 }
 ```
 
-Each handler also receives a context whose `experimental_caller` identifies
-the calling plugin; see "Calling another plugin's RPC" in `backend-sdk.md`.
+Each handler's context names the calling plugin and the bb user the call acts
+for; see "Calling another plugin's RPC" in `backend-sdk.md`.
 
 The wire envelope is `{ ok: true, result }` or `{ ok: false, error }`.
 Failures use stable codes: `invalid_json`, `invalid_input`, `handler_error`,
@@ -486,7 +486,7 @@ bb.background.schedule("sync", "*/5 * * * *", async () => {
   in the schedule's `last_status`/`last_error` shown by `bb plugin list`.
 - `NeedsConfigurationError` is matched **by name**, so no runtime import is
   needed: `throw Object.assign(new Error(msg), { name:
-"NeedsConfigurationError" })`. Pair it with `bb.status.needsConfiguration`
+  "NeedsConfigurationError" })`. Pair it with `bb.status.needsConfiguration`
   in the factory so an unconfigured plugin reports itself instead of
   crash-looping:
 

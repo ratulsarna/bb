@@ -3,6 +3,19 @@
 First-party plugin for ACP (Agent Client Protocol) agent providers: Grok Build,
 opencode, omp, Hermes Agent, Antigravity and fx.
 
+Antigravity usage appears for the selected machine when `agy` 1.5.22 or later
+is installed and signed in (`agy acp --login`). BB runs `agy usage --json`,
+which reads the account quota and starts no conversation. It reports each model
+group's quota consumption and reset times through the Provider usage panel,
+`bb settings usage --json`, and
+`bb.sdk.system.usageLimits({ hostId, providerId: "acp-antigravity" })`.
+The CLI owns authentication; BB does not read Google credentials or call
+undocumented quota endpoints. A signed-out CLI shows as signed out, and an older
+CLI shows a message to update it. Other failures show a fixed error message
+that points to `agy usage` and are never zero consumption. A custom entry opts
+in with `providerUsage: true`, and with `dialect: "antigravity"` when its
+command is not named `agy`. Its command must accept `usage --json`.
+
 OpenCode Go usage appears under OpenCode in the Provider usage panel for the
 selected machine. It reads the official Go endpoint using the machine's OpenCode
 Console account or API credentials and reports the five-hour, weekly, and monthly
@@ -16,7 +29,7 @@ published ACP kit, `@get-bb/plugin-sdk/provider-bridge/acp`, which its
 `bb.host` entry re-exports (`src/host.ts`). That is the whole
 point of the kit: a third-party plugin adds an ACP agent exactly the way this
 one does, with no bb-side code. The plugin is forkable
-(`docs/forkable-plugins.md`): its lint rule and the fork check prove it takes
+(`scripts/forkable-plugins.json`): its lint rule and the fork check prove it takes
 no shortcut — no file here may import a workspace package.
 
 What lives here:

@@ -1,10 +1,23 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { ActiveThinking, ThreadRuntimeDisplayStatus } from "@bb/domain";
+import type {
+  ActiveThinking,
+  ActiveTurnDisplay,
+  ThreadRuntimeDisplayStatus,
+} from "@bb/domain";
 import type { TimelineRow } from "@bb/server-contract";
-import type { PromptMentionLinkResolver } from "@bb/client-core";
+import {
+  endsInRollUpStep,
+  extractThinkingStatusLine,
+  trailingRollUpReasoningRow,
+} from "@bb/thread-view";
+import {
+  isRunningThreadRuntimeDisplayStatus,
+  type PromptMentionLinkResolver,
+} from "@bb/client-core";
 import { Button } from "@bb/shared-ui/button";
 import { ConversationTimeline } from "@/components/ui/conversation.js";
 import { HeightTransition } from "@/components/ui/height-transition.js";
+import { ActivityMotion } from "@bb/shared-ui/activity-motion";
 import { Icon } from "@bb/shared-ui/icon";
 import { isRouteLoadingSkeletonMounted } from "@/components/ui/route-loading-skeleton";
 import { toUserAttachmentImageSrc } from "@/lib/user-attachment-images";
@@ -19,7 +32,10 @@ import type { PluginMessageActionSlot } from "@/lib/plugin-slots";
 import { TimelineStatusIndicator } from "./TimelineStatusIndicator.js";
 import type { TimelineTitleActionResolver } from "./TimelineTitleView.js";
 import { TimelineReasoningExpansionProvider } from "./TimelineReasoningExpansion.js";
-import { TimelineWorkingIndicator } from "./TimelineWorkingIndicator.js";
+import {
+  TimelineWorkingIndicator,
+  workingIndicatorLabel,
+} from "./TimelineWorkingIndicator.js";
 import type {
   ThreadTimelineEditMessageHandler,
   ThreadTimelineInlineMessageEditor,
@@ -32,6 +48,7 @@ export interface HostConnectionNotice {
 
 export interface ThreadTimelineSurfaceProps {
   activeThinking: ActiveThinking | null;
+  activeTurnDisplay?: ActiveTurnDisplay;
   contextBoundarySeq: number | null;
   hasOlderTimelineRows?: boolean;
   hostConnectionNotice?: HostConnectionNotice | null;
@@ -45,6 +62,7 @@ export interface ThreadTimelineSurfaceProps {
   inlineMessageEditor?: ThreadTimelineInlineMessageEditor;
   instanceMessageActions?: readonly PluginMessageActionSlot[];
   onLoadOlderRows?: () => Promise<void> | void;
+  onPinnedToLatestRows?: () => void;
   onTitleAction?: TimelineTitleActionResolver;
   projectId?: string;
   resolveMentionLink?: PromptMentionLinkResolver;
@@ -123,6 +141,7 @@ function useTimelineRowsWithPendingStop({
 
 export function ThreadTimelineSurface({
   activeThinking,
+  activeTurnDisplay,
   contextBoundarySeq,
   hasOlderTimelineRows = false,
   hostConnectionNotice,
@@ -136,6 +155,7 @@ export function ThreadTimelineSurface({
   inlineMessageEditor,
   instanceMessageActions,
   onLoadOlderRows,
+  onPinnedToLatestRows,
   onTitleAction,
   projectId,
   resolveMentionLink,
@@ -162,6 +182,21 @@ export function ThreadTimelineSurface({
     showActiveThinking && activeThinkingText.length > 0
       ? activeThinking?.text
       : undefined;
+  const liveThinkingLabel = showActiveThinking
+    ? extractThinkingStatusLine(activeThinkingDetails)
+    : null;
+  const [lastThinkingLabel, setLastThinkingLabel] = useState<{
+    id: string;
+    label: string;
+  } | null>(null);
+  if (
+    activeThinking !== null &&
+    liveThinkingLabel !== null &&
+    (lastThinkingLabel?.id !== activeThinking.id ||
+      lastThinkingLabel.label !== liveThinkingLabel)
+  ) {
+    setLastThinkingLabel({ id: activeThinking.id, label: liveThinkingLabel });
+  }
   const ongoingIndicatorKey =
     showActiveThinking && activeThinking
       ? activeThinking.id
@@ -176,8 +211,33 @@ export function ThreadTimelineSurface({
     showOngoingIndicator,
     SHORT_LIVED_STATUS_DELAY_MS,
   );
+  const workingLineInRollUp =
+    activeTurnDisplay === "rollup" &&
+    isRunningThreadRuntimeDisplayStatus(threadRuntimeDisplayStatus) &&
+    endsInRollUpStep(timelineRowsWithPendingStop);
+  const trailingReasoning =
+    workingLineInRollUp &&
+    ongoingIndicatorLabel === undefined &&
+    !showActiveThinking
+      ? trailingRollUpReasoningRow(timelineRowsWithPendingStop)
+      : null;
+  const trailingReasoningLabel =
+    trailingReasoning === null
+      ? null
+      : (extractThinkingStatusLine(trailingReasoning.detail) ??
+        (lastThinkingLabel !== null &&
+        (trailingReasoning.reasoningId ?? trailingReasoning.id) ===
+          lastThinkingLabel.id
+          ? lastThinkingLabel.label
+          : null));
+  const ongoingIndicatorText = workingIndicatorLabel({
+    label: ongoingIndicatorLabel ?? trailingReasoningLabel ?? undefined,
+    isThinking: showActiveThinking,
+    details: activeThinkingDetails,
+  });
   const isOngoingIndicatorVisible =
     showOngoingIndicator &&
+    !workingLineInRollUp &&
     (timelineRowsWithPendingStop.length > 0 || isOngoingIndicatorSustained);
   const showLoadOlderRows =
     hasOlderTimelineRows &&
@@ -206,6 +266,7 @@ export function ThreadTimelineSurface({
           />
         ) : timelineRowsWithPendingStop.length > 0 ? (
           <ThreadTimelineRows
+            activeTurnDisplay={activeTurnDisplay}
             onEditMessage={onEditMessage}
             inlineMessageEditor={inlineMessageEditor}
             instanceMessageActions={instanceMessageActions}
@@ -217,6 +278,10 @@ export function ThreadTimelineSurface({
             isCatchingUpTimeline={isCatchingUpTimeline}
             isLoadingOlderTimelineRows={isLoadingOlderTimelineRows}
             onLoadOlderRows={onLoadOlderRows}
+            onPinnedToLatestRows={onPinnedToLatestRows}
+            rollUpIdleLabel={
+              showOngoingIndicator ? ongoingIndicatorText : undefined
+            }
             timelineRows={timelineRowsWithPendingStop}
             threadId={threadId}
             threadRuntimeDisplayStatus={threadRuntimeDisplayStatus}
@@ -315,9 +380,9 @@ function DelayedCatchUpIndicator() {
   return (
     <TimelineStatusIndicator
       label={
-        <span role="status" className="animate-shine">
+        <ActivityMotion motion="shine" role="status">
           {CATCH_UP_INDICATOR_LABEL}
-        </span>
+        </ActivityMotion>
       }
       className="mt-4 flex min-h-7 items-center"
     />

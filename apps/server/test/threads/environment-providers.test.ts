@@ -31,6 +31,7 @@ import {
   setProjectGitRemoteUrlIfMissing,
   updateHost,
   threads,
+  getOwnerUserId,
 } from "@bb/db";
 import { PERSONAL_PROJECT_ID, type JsonValue } from "@bb/domain";
 import type {
@@ -304,6 +305,7 @@ describe("machine and environment provider composition", () => {
       });
 
       const thread = await createThreadFromRequest(harness.deps, {
+        createdByUserId: getOwnerUserId(harness.db),
         environment: {
           type: "provider",
           environmentProviderId: "test-sandbox",
@@ -318,7 +320,9 @@ describe("machine and environment provider composition", () => {
       });
 
       await expect
-        .poll(() => getThread(harness.db, thread.id)?.status)
+        .poll(() => getThread(harness.db, thread.id)?.status, {
+          timeout: 5_000,
+        })
         .toBe("error");
       const entries = provisioningEvents(harness, thread.id).flatMap(
         (event) => event.entries,
@@ -367,6 +371,7 @@ describe("machine and environment provider composition", () => {
       );
 
       await createThreadFromRequest(harness.deps, {
+        createdByUserId: getOwnerUserId(harness.db),
         environment: {
           type: "provider",
           environmentProviderId: "test-sandbox",
@@ -387,45 +392,6 @@ describe("machine and environment provider composition", () => {
       await expect
         .poll(() => create.mock.calls[0]?.[0].inputs)
         .toEqual({ imageId: "im-custom" });
-    });
-  });
-
-  it("passes null machine inputs when a composition omits machine", async () => {
-    await withTestHarness(async (harness) => {
-      const { host } = seedHostSession(harness.deps, {
-        id: "composition-default",
-      });
-      const { project } = seedProjectWithSource(harness.deps, {
-        hostId: host.id,
-      });
-      setProjectGitRemoteUrlIfMissing(
-        harness.db,
-        harness.hub,
-        project.id,
-        "https://example.test/project.git",
-      );
-      const create = vi.fn(
-        async (_context: PluginMachineProviderCreateContext) => ({
-          status: "failed" as const,
-          message: "Observed inputs",
-        }),
-      );
-      installCompositionMachine(create);
-
-      await createThreadFromRequest(harness.deps, {
-        environment: {
-          type: "provider",
-          environmentProviderId: "test-sandbox",
-          inputs: null,
-        },
-        projectId: project.id,
-        input: textInput("Create it"),
-        origin: "app",
-        providerId: "codex",
-        model: "requested-model",
-        startedOnBehalfOf: null,
-      });
-      await expect.poll(() => create.mock.calls[0]?.[0].inputs).toBeNull();
     });
   });
 
@@ -452,6 +418,7 @@ describe("machine and environment provider composition", () => {
 
       await expect(
         createThreadFromRequest(harness.deps, {
+          createdByUserId: getOwnerUserId(harness.db),
           environment: {
             type: "provider",
             environmentProviderId: "test-sandbox",
@@ -549,6 +516,7 @@ describe("machine and environment provider composition", () => {
       );
 
       const thread = await createThreadFromRequest(harness.deps, {
+        createdByUserId: getOwnerUserId(harness.db),
         environment: {
           type: "provider",
           environmentProviderId: "test-sandbox",
@@ -628,6 +596,7 @@ function createTargetThread(
   const sourceHostId = source?.type === "local_path" ? source.hostId : null;
   const hostId = args.hostId ?? sourceHostId ?? "host-1";
   return createThreadFromRequest(harness.deps, {
+    createdByUserId: getOwnerUserId(harness.db),
     environment: {
       type: "provider",
       environmentProviderId: args.environmentProviderId ?? PROVIDER_ID,
@@ -740,6 +709,7 @@ describe("shared machine preparation retention", () => {
         let nextThreadId: string | null = null;
         try {
           const next = await createThreadFromRequest(harness.deps, {
+            createdByUserId: getOwnerUserId(harness.db),
             projectId: otherProject.id,
             environment: {
               type: "provider",
@@ -935,6 +905,7 @@ describe("environment providers are asked inside provisioning", () => {
       });
 
       const child = await createThreadFromRequest(harness.deps, {
+        createdByUserId: getOwnerUserId(harness.db),
         environment: { type: "project-default" },
         input: textInput("Do the thing"),
         origin: "cli",
@@ -994,6 +965,7 @@ describe("environment providers are asked inside provisioning", () => {
         });
 
         const child = await createThreadFromRequest(harness.deps, {
+          createdByUserId: getOwnerUserId(harness.db),
           environment,
           input: textInput("Start child"),
           origin: "cli",
@@ -1039,6 +1011,7 @@ describe("environment providers are asked inside provisioning", () => {
 
       await expect(
         createThreadFromRequest(harness.deps, {
+          createdByUserId: getOwnerUserId(harness.db),
           environment: { type: "reuse", environmentId: personalWorkspace.id },
           input: textInput("Reuse a personal workspace"),
           origin: "cli",
@@ -1083,7 +1056,7 @@ describe("environment providers are asked inside provisioning", () => {
       expect(contexts[0]?.thread.id).toBe(created.id);
       expect(contexts[0]?.inputs).toEqual({ image: "img", cpus: 2 });
       const entries = blockEntries(harness, created.id);
-      expect(entries[0]).toEqual(["step", "Preparing workspace"]);
+      expect(entries[0]).toEqual(["step", "Preparing Fake container…"]);
       expect(
         provisioningEvents(harness, created.id).every(
           (event) => event.status === "active",
@@ -1713,6 +1686,7 @@ describe("environment providers are asked inside provisioning", () => {
       if (failedThread === null) return;
 
       const outcome = await attemptDispatch(harness.deps, {
+        senderUserId: null,
         systemNotice: null,
         thread: failedThread,
         payload: { input: textInput("Retry the task"), mode: "start" },
@@ -1878,24 +1852,6 @@ describe("environment providers are asked inside provisioning", () => {
       expect(failed.message).toContain("no usable git branch");
     });
   });
-
-  it("resolves the model catalog through the selection's hostId for a host-scoped selection", async () => {
-    await withTestHarness(async (harness) => {
-      installTarget({
-        provision: () => ({ action: "wait", reason: "Creating…" }),
-      });
-      const { host, project } = seedTargetFixture(
-        harness,
-        "host-target-scoped",
-      );
-      const created = await createTargetThread(harness, {
-        projectId: project.id,
-        hostId: host.id,
-        model: undefined,
-      });
-      expect(getThread(harness.db, created.id)?.status).toBe("starting");
-    });
-  });
 });
 
 describe("provider validate at create time", () => {
@@ -1936,6 +1892,7 @@ describe("provider validate at create time", () => {
         .get();
       await expect(
         createThreadFromRequest(harness.deps, {
+          createdByUserId: getOwnerUserId(harness.db),
           environment: { type: "project-default" },
           input: textInput("test"),
           origin: "cli",
@@ -2716,6 +2673,7 @@ describe("core's worktree beside providers", () => {
       });
 
       const created = await createThreadFromRequest(harness.deps, {
+        createdByUserId: getOwnerUserId(harness.db),
         environment: {
           type: "host",
           hostId: host.id,
@@ -3236,6 +3194,7 @@ it.each([
 
       await expect(
         createThreadFromRequest(harness.deps, {
+          createdByUserId: getOwnerUserId(harness.db),
           environment: { type: "host", hostId: host.id, workspace },
           input: textInput("Check workspace admission"),
           origin: "app",

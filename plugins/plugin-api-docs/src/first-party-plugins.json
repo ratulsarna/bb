@@ -50,6 +50,11 @@
     "icon": "EditFile"
   },
   {
+    "id": "bulk-reply",
+    "name": "Bulk reply",
+    "icon": "ArrowTurnBackward"
+  },
+  {
     "id": "monaco-editor",
     "name": "File Editor",
     "icon": "Code"
@@ -95,6 +100,11 @@
     "icon": "Brain"
   },
   {
+    "id": "bb--skills",
+    "name": "Skills",
+    "icon": "Zap"
+  },
+  {
     "id": "navigation",
     "name": "Navigation",
     "icon": "PanelLeft"
@@ -106,7 +116,7 @@
   },
   {
     "id": "environment-personal-workspace",
-    "name": "Personal workspace",
+    "name": "Personal folder",
     "icon": "Folder"
   },
   {

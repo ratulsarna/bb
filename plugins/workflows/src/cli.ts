@@ -252,6 +252,7 @@ function runReferenceLogRecord(run: WorkflowRunRow, exportedAt: number) {
 
 function callLogRecord(call: WorkflowCallInspection, exportedAt: number) {
   const { optionsJson, resultJson, ...fields } = call;
+  // oxlint-disable-next-line typescript/no-meaningless-void-operator -- marks an intentionally unused binding
   void optionsJson;
   return {
     type: "call",
@@ -288,7 +289,7 @@ const SOURCE_OPTIONS = {
     placeholder: "path",
     aliases: ["script-file", "path"],
     description:
-      "Workflow file inside the origin workspace; relative paths resolve from the CLI working directory",
+      "Workflow file inside the origin folder; relative paths resolve from the CLI working directory",
   },
   name: {
     type: "string",

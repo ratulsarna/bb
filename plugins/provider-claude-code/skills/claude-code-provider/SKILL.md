@@ -40,8 +40,11 @@ with `bb plugin config provider-claude-code set <key> <value>`.
   does not change the user's Claude defaults.
 - `sandboxEnabled` defaults to `true`. In Accept Edits and Approve for me modes
   bb runs Claude Code's Bash commands in its sandbox. Set it to `false` to use
-  Claude Code's own command approvals and sandbox settings instead. A change
-  restarts the thread's Claude process before its next turn, preserving context.
+  Claude Code's own command approvals and sandbox settings instead. Full Access
+  also uses Claude Code's own sandbox settings. Turning bb's sandbox on applies
+  from the thread's next turn. When a running thread leaves bb's sandbox (the
+  setting is turned off, or the thread switches to Full Access), bb restarts
+  its Claude process before the next turn, preserving context.
 - `fullAccessApprovalsEnabled` defaults to `false`, so Full Access approves
   every request Claude Code sends, and unattended threads never wait. Set it to
   `true` to show Claude Code's own prompts in Full Access: `permissions.ask`
@@ -56,13 +59,14 @@ with `bb plugin config provider-claude-code set <key> <value>`.
   existing rows keep their titles.
 - bb passes only `BB_CLAUDE_CODE_EXECUTABLE` and `CLAUDE_CODE_OAUTH_TOKEN` to
   the CLI. Mint the token with `claude setup-token` for machines with no
-  interactive login.
+  interactive login. That token cannot read plan usage, so Provider usage
+  shows a usage error for Claude Code on that machine instead of its limits.
 - Claude Code's own slash commands, including bundled skills such as
   `/simplify` and `/code-review`, appear in the composer's `/` menu,
   `bb project commands`, and `bb thread commands`. The provider reads them from
   Claude Code for the project folder without sending a prompt. With **No project**
   selected, it uses an empty catalog folder on the selected machine so global
-  commands appear before a workspace exists. Each thread refreshes them when a
+  commands appear before an environment exists. Each thread refreshes them when a
   turn starts. Commands for settings bb manages (such as
   `/model`, `/config`, `/fast`), terminal-only commands (such as `/doctor`),
   and bb's own skills are left out.
@@ -71,7 +75,7 @@ with `bb plugin config provider-claude-code set <key> <value>`.
   show) Decline only. Answers are checked against the form before reaching
   the server. From the CLI, find it with `bb thread interactions list <thread>`
   and answer with `bb thread interactions respond <interactionId> <thread>
---value '<json>'`: `{"action":"accept","content":{...}}` for a form,
+  --value '<json>'`: `{"action":"accept","content":{...}}` for a form,
   `{"action":"accept"}` for a URL after opening it, or `{"action":"decline"}`.
   Stopping the turn answers `cancel`.
 - Structured plan, message editing, and compaction are supported through the

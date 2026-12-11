@@ -6,7 +6,7 @@ import type {
 } from "@bb/server-contract";
 import { BbHttpError, BbRequestTimeoutError } from "@bb/sdk/browser";
 import { describe, expect, it } from "vitest";
-import type { HostProviderCheck } from "@/hooks/queries/system-queries";
+import type { HostProviderCheck } from "@/hooks/queries/host-provider-state-queries";
 import {
   agentRowSetup,
   agentListFailure,
@@ -14,16 +14,12 @@ import {
   resolveAgentRows,
   agentSignInView,
   connectAccessUrl,
-  devicesShowMachines,
   connectFlowFailed,
   defaultSelectedRepoPaths,
   skippedStepIds,
-  hasReadyAgent,
-  operationFailureReason,
   parseSignInOutput,
   projectsPrimaryAction,
   resolveAgentSetupState,
-  setupGuidePlanHealth,
   resolveSignInCommand,
   signInBrowserIsOnMachine,
   shortRemoteName,
@@ -87,24 +83,6 @@ const idle = {
 };
 
 describe("resolveAgentSetupState", () => {
-  it("shows the setup guide's plan label, falling back to the agent's plan", () => {
-    const codex = health({
-      providerId: "codex",
-      accountEmail: "a@b.dev",
-      internal_DO_NOT_USE_setupGuidePlanLabel: "Plus",
-    });
-    expect(
-      resolveAgentSetupState({
-        ...idle,
-        health: setupGuidePlanHealth(codex),
-        cliStatus: undefined,
-      }),
-    ).toEqual({ status: "ready", detail: "a@b.dev · Plus" });
-    expect(
-      setupGuidePlanHealth(health({ planLabel: "Max (20x)" })).planLabel,
-    ).toBe("Max (20x)");
-  });
-
   it("shows the account and plan for a ready agent, even while a stale install job lingers", () => {
     expect(
       resolveAgentSetupState({
@@ -297,33 +275,6 @@ describe("resolveSignInCommand", () => {
     expect(resolveSignInCommand(codex, false)).toBe(
       "codex login --device-auth",
     );
-  });
-
-  it("falls back to the one login an agent declares, wherever the browser is", () => {
-    const claude = {
-      loginCommand: "claude auth login",
-      localLoginCommand: null,
-    };
-
-    expect(resolveSignInCommand(claude, true)).toBe("claude auth login");
-    expect(resolveSignInCommand(claude, false)).toBe("claude auth login");
-    expect(
-      resolveSignInCommand(
-        { loginCommand: null, localLoginCommand: null },
-        true,
-      ),
-    ).toBeNull();
-  });
-});
-
-describe("agent readiness summaries", () => {
-  it("reports readiness only when an agent is ready", () => {
-    const signedOut = health({ status: "unauthenticated" });
-    const unknown = health({ providerId: "pi", status: "unknown" });
-
-    expect(hasReadyAgent([signedOut, health()])).toBe(true);
-    expect(hasReadyAgent([signedOut, unknown])).toBe(false);
-    expect(hasReadyAgent(undefined)).toBe(false);
   });
 });
 
@@ -572,40 +523,6 @@ describe("parseSignInOutput", () => {
       userCode: null,
       acceptsPastedCode: false,
     });
-  });
-});
-
-describe("operationFailureReason", () => {
-  it.each([
-    ["host_unavailable", 502, "host_unavailable"],
-    ["command_timeout", 502, "timed_out"],
-    [null, 504, "timed_out"],
-    ["project_not_found", 404, "not_found"],
-    ["unauthorized", 401, "permission"],
-    ["forbidden", 403, "permission"],
-    ["project_not_found", 502, "other"],
-    [null, 500, "other"],
-  ] as const)(
-    "maps the %s error code with status %s to %s",
-    (code, status, reason) => {
-      expect(
-        operationFailureReason(
-          new BbHttpError({ body: null, code, message: "failed", status }),
-        ),
-      ).toBe(reason);
-    },
-  );
-
-  it("reports a request that ran out of time as timed out", () => {
-    expect(operationFailureReason(new BbRequestTimeoutError(30_000))).toBe(
-      "timed_out",
-    );
-  });
-
-  it("reports errors without an HTTP status as other", () => {
-    expect(operationFailureReason(new TypeError("Failed to fetch"))).toBe(
-      "other",
-    );
   });
 });
 
@@ -880,14 +797,6 @@ describe("agentListFailure", () => {
     expect(
       agentListFailure({ hostConnected: true, errors: [null, new Error("x")] }),
     ).toBe("other");
-  });
-});
-
-describe("devicesShowMachines", () => {
-  it("offers other machines only once bb connect is on", () => {
-    expect(devicesShowMachines({ status: "on", url: "https://x" })).toBe(true);
-    expect(devicesShowMachines({ status: "off" })).toBe(false);
-    expect(devicesShowMachines({ status: "unavailable" })).toBe(false);
   });
 });
 

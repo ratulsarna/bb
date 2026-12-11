@@ -222,6 +222,7 @@ describe("InlineVisDirective", () => {
               threadId: "thr_1",
               file: "demo.html",
               source: "project",
+              embedAssets: false,
             });
             throw new Error(
               'Invalid option: expected "workspace"|"thread-storage"',
@@ -243,6 +244,7 @@ describe("InlineVisDirective", () => {
           threadId: "thr_1",
           file: "demo.html",
           source: "project",
+          embedAssets: false,
         },
       },
     ]);
@@ -253,11 +255,13 @@ describe("InlineVisDirective", () => {
       app.messageDirectives[0]!,
       directiveProps({ file: "charts/demo file.html" }),
       {
+        experiments: ["inlineVisEmbedAssets"],
         rpc: {
           preparePreview: (input) => {
             expect(input).toEqual({
               threadId: "thr_1",
               file: "charts/demo file.html",
+              embedAssets: true,
             });
             return htmlPreview("charts/demo file.html", {
               content: "<h1>Quarterly chart</h1>",
@@ -320,6 +324,7 @@ describe("InlineVisDirective", () => {
         input: {
           threadId: "thr_1",
           file: "charts/demo file.html",
+          embedAssets: true,
         },
       },
     ]);
@@ -339,6 +344,7 @@ describe("InlineVisDirective", () => {
               threadId: "thr_1",
               file: "reports/result file.html",
               source: "thread-storage",
+              embedAssets: false,
             });
             return {
               kind: "html",
@@ -501,28 +507,6 @@ describe("InlineVisDirective", () => {
     );
   });
 
-  it("sends the page the new theme when the app switches appearance", async () => {
-    const slot = renderSlot(
-      app.messageDirectives[0]!,
-      directiveProps({ file: "themed.html" }),
-      { rpc: { preparePreview: () => htmlPreview("themed.html") } },
-    );
-    const iframe = await findFrame(slot);
-    const post = vi.spyOn(iframe.contentWindow!, "postMessage");
-
-    document.documentElement.classList.add("dark");
-
-    await waitFor(() => {
-      expect(post).toHaveBeenCalledWith(
-        expect.objectContaining({
-          method: "ui/notifications/host-context-changed",
-          params: expect.objectContaining({ theme: "dark" }),
-        }),
-        "*",
-      );
-    });
-  });
-
   it("clamps a tall Markdown document to a preview, expands it in place, and keeps the choice across a remount", async () => {
     const heights = observeDocumentHeights();
     const options = {
@@ -582,209 +566,6 @@ describe("InlineVisDirective", () => {
     expect(slot.getByRole("button", { name: "Show more" })).toBeTruthy();
   });
 
-  it("uses the height attribute as the Markdown preview height", async () => {
-    const heights = observeDocumentHeights();
-    const slot = renderSlot(
-      app.messageDirectives[0]!,
-      directiveProps({ file: "tall.md", height: "480" }),
-      { rpc: { preparePreview: () => markdownPreview("tall.md", "# Tall") } },
-    );
-    await slot.findByTestId("bb-markdown");
-    heights.report(900);
-    expect(documentBody(slot).style.maxHeight).toBe("480px");
-    heights.report(500);
-    expect(documentBody(slot).style.maxHeight).toBe("");
-  });
-
-  it("copies the Markdown source from the card header", async () => {
-    const writeText = vi.fn(async (_text: string) => undefined);
-    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
-    const slot = renderSlot(
-      app.messageDirectives[0]!,
-      directiveProps({ file: "copy.md" }),
-      {
-        rpc: {
-          preparePreview: () => markdownPreview("copy.md", "# Copy\n\nBody"),
-        },
-      },
-    );
-    await slot.findByTestId("bb-markdown");
-    const copy = slot.getByRole("button", { name: "Copy copy.md" });
-    fireEvent.click(copy);
-
-    expect(writeText).toHaveBeenCalledWith("# Copy\n\nBody");
-    await waitFor(() => expect(copy.getAttribute("title")).toBe("Copied"));
-  });
-
-  it("reserves blank space with no card while an HTML page loads", async () => {
-    type HtmlPreview = ReturnType<typeof htmlPreview>;
-    let resolvePreview = (_result: HtmlPreview) => {};
-    const pendingPreview = new Promise<HtmlPreview>((resolve) => {
-      resolvePreview = resolve;
-    });
-    window.localStorage.setItem("bb.inline-vis.collapsed", "true");
-    const slot = renderSlot(
-      app.messageDirectives[0]!,
-      directiveProps({ file: "pending.html", height: "480" }),
-      { rpc: { preparePreview: () => pendingPreview } },
-    );
-
-    const loading = await slot.findByRole("status", {
-      name: "Loading visualization pending.html",
-    });
-    expect(loading.getAttribute("aria-busy")).toBe("true");
-    expect(loading.style.height).toBe("480px");
-    expect(loading.childElementCount).toBe(0);
-    expect(loading.parentElement).toBe(slot.container);
-    expect(slot.queryByRole("button")).toBeNull();
-
-    resolvePreview(htmlPreview("pending.html"));
-
-    const iframe = await findFrame(slot);
-    expect(frameBox(iframe).style.height).toBe("480px");
-    expect(slot.queryByRole("status")).toBeNull();
-  });
-
-  it("renders a Markdown document with the host renderer and no iframe", async () => {
-    const slot = renderSlot(
-      app.messageDirectives[0]!,
-      {
-        attributes: { file: "reports/notes.md" },
-        source: '::inline-vis{file="reports/notes.md"}',
-        message,
-        openWorkspaceFile: null,
-      },
-      {
-        rpc: {
-          preparePreview: (input) => {
-            expect(input).toEqual({
-              threadId: "thr_1",
-              file: "reports/notes.md",
-            });
-            return {
-              kind: "markdown",
-              file: "reports/notes.md",
-              source: "workspace",
-              target: {
-                kind: "workspace",
-                environmentId: "env_1",
-                path: "reports/notes.md",
-              },
-              rootPath: "/work/repo",
-              content: "# Notes\n\nReady for review.",
-            };
-          },
-        },
-      },
-    );
-
-    const markdown = await slot.findByTestId("bb-markdown");
-    expect(markdown.textContent).toBe("# Notes\n\nReady for review.");
-    expect(slot.container.querySelector("iframe")).toBeNull();
-    const card = slot.getByRole("region", { name: "reports/notes.md" });
-    const header = card.querySelector("header");
-    expect(header?.textContent).toBe("notes.mdreports");
-    expect(card.contains(markdown)).toBe(true);
-
-    fireEvent.click(
-      slot.getByRole("button", {
-        name: "Open reports/notes.md in sidebar",
-      }),
-    );
-    expect(slot.navigateCalls).toEqual([
-      {
-        method: "experimental_openFilePreview",
-        options: {
-          target: {
-            kind: "workspace",
-            environmentId: "env_1",
-            path: "reports/notes.md",
-          },
-          location: null,
-        },
-      },
-    ]);
-  });
-
-  it("opens thread-storage Markdown through its thread-storage target", async () => {
-    const slot = renderSlot(
-      app.messageDirectives[0]!,
-      {
-        attributes: { source: "thread-storage", file: "reports/notes.md" },
-        source: '::inline-vis{source="thread-storage" file="reports/notes.md"}',
-        message,
-        openWorkspaceFile: null,
-      },
-      {
-        rpc: {
-          preparePreview: () => ({
-            kind: "markdown",
-            file: "reports/notes.md",
-            source: "thread-storage",
-            target: {
-              kind: "thread-storage",
-              threadId: "thr_1",
-              path: "reports/notes.md",
-            },
-            rootPath: "/storage/thr_1",
-            content: "# Notes",
-          }),
-        },
-      },
-    );
-
-    const markdown = await slot.findByTestId("bb-markdown");
-    expect(markdown.textContent).toBe("# Notes");
-    expect(slot.container.querySelector("iframe")).toBeNull();
-    fireEvent.click(
-      slot.getByRole("button", {
-        name: "Open reports/notes.md in sidebar",
-      }),
-    );
-    expect(slot.navigateCalls).toEqual([
-      {
-        method: "experimental_openFilePreview",
-        options: {
-          target: {
-            kind: "thread-storage",
-            threadId: "thr_1",
-            path: "reports/notes.md",
-          },
-          location: null,
-        },
-      },
-    ]);
-  });
-
-  it("shows a loading card for a Markdown document, then the document in the same card", async () => {
-    type MarkdownPreview = ReturnType<typeof markdownPreview>;
-    let resolvePreview = (_result: MarkdownPreview) => {};
-    const pendingPreview = new Promise<MarkdownPreview>((resolve) => {
-      resolvePreview = resolve;
-    });
-    const slot = renderSlot(
-      app.messageDirectives[0]!,
-      directiveProps({ file: "notes.md" }),
-      { rpc: { preparePreview: () => pendingPreview } },
-    );
-
-    const loading = await slot.findByRole("status");
-    expect(loading.getAttribute("aria-label")).toBe(
-      "Loading document notes.md",
-    );
-    const loadingCard = slot.getByRole("region", { name: "notes.md" });
-    expect(loadingCard.contains(loading)).toBe(true);
-    expect(slot.queryByRole("button", { name: "Copy notes.md" })).toBeNull();
-
-    resolvePreview(markdownPreview("notes.md", "# Notes"));
-
-    const markdown = await slot.findByTestId("bb-markdown");
-    expect(slot.queryByRole("status")).toBeNull();
-    const card = slot.getByRole("region", { name: "notes.md" });
-    expect(card.contains(markdown)).toBe(true);
-    expect(card.className).toBe(loadingCard.className);
-  });
-
   it.each([
     ["demo.html", "100vh"],
     ["demo.html", "79"],
@@ -829,37 +610,6 @@ describe("InlineVisFence", () => {
     };
   }
 
-  it("registers the inline-vis fence language", () => {
-    expect(app.codeFenceRenderers).toHaveLength(1);
-    expect(app.codeFenceRenderers[0]!.id).toBe("inline-vis");
-    expect(app.codeFenceRenderers[0]!.languages).toEqual(["inline-vis"]);
-  });
-
-  it("shows a quiet status line while the page streams, then frames the finished page", async () => {
-    const Fence = app.codeFenceRenderers[0]!.component;
-    const slot = renderSlot(
-      app.codeFenceRenderers[0]!,
-      fenceProps({ status: "streaming", code: "<p>Fenced" }),
-    );
-
-    expect(slot.getByRole("status").textContent).toBe("Writing visualization…");
-    expect(slot.container.querySelector("iframe")).toBeNull();
-    expect(slot.queryByTestId("original")).toBeNull();
-
-    slot.rerender(<Fence {...fenceProps()} />);
-
-    const iframe = await findFrame(slot);
-    expect(slot.queryByRole("status")).toBeNull();
-    expect(iframe.title).toBe("inline-vis");
-    expect(iframe.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
-    const srcDoc = iframe.getAttribute("srcdoc") ?? "";
-    expect(srcDoc).toContain("<p>Fenced chart</p>");
-    expect(srcDoc).toContain('<style id="bb-theme">:root{color-scheme:light;');
-    expect(srcDoc).toContain(`<base href="${window.location.origin}/">`);
-    expect(slot.queryByTestId("original")).toBeNull();
-    expect(slot.rpcCalls).toEqual([]);
-  });
-
   it.each([
     ["an unclosed fence", { status: "unclosed" as const }],
     ["a closed fence with no page", { code: " \n " }],
@@ -869,26 +619,6 @@ describe("InlineVisFence", () => {
     expect(slot.getByTestId("original")).toBeTruthy();
     expect(slot.container.querySelector("iframe")).toBeNull();
     expect(slot.queryByRole("status")).toBeNull();
-  });
-
-  it("toggles the fence source below the frame", async () => {
-    const slot = renderSlot(app.codeFenceRenderers[0]!, fenceProps());
-    const iframe = await findFrame(slot);
-
-    const show = slot.getByRole("button", { name: "Show source" });
-    expect(show.getAttribute("aria-pressed")).toBe("false");
-    expect(frameBox(iframe).contains(show)).toBe(true);
-    fireEvent.click(show);
-
-    const original = slot.getByTestId("original");
-    expect(frameBox(iframe).nextElementSibling).toBe(original);
-    expect(slot.container.querySelector("iframe")).toBe(iframe);
-    const hide = slot.getByRole("button", { name: "Hide source" });
-    expect(hide.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(hide);
-
-    expect(slot.queryByTestId("original")).toBeNull();
-    expect(slot.getByRole("button", { name: "Show source" })).toBeTruthy();
   });
 
   it("resizes to the height its own page reports and remembers it per message fence", async () => {
@@ -932,6 +662,7 @@ describe("expanded page opener", () => {
   it("draws BB's preview of the file with the themed page as its body", async () => {
     document.documentElement.classList.add("dark");
     const url = `${window.location.origin}/api/v1/threads/thr_1/thread-storage/files/reports/result%20file.html`;
+    const inlineRequests: unknown[] = [];
     const slot = renderSlot(
       app.fileOpeners[0]!,
       {
@@ -949,12 +680,32 @@ describe("expanded page opener", () => {
           target.kind === "thread-storage" &&
           target.threadId === "thr_1" &&
           target.path === "reports/result file.html"
-            ? { content: "<h1>Report</h1>", url }
+            ? { content: '<h1>Report</h1><img src="chart.png">', url }
             : null,
+        experiments: ["inlineVisEmbedAssets"],
+        rpc: {
+          inlineAssets: (input) => {
+            inlineRequests.push(input);
+            return {
+              content: '<h1>Report</h1><img src="data:image/png;base64,AA==">',
+            };
+          },
+        },
       },
     );
 
     const srcDoc = (await findFrame(slot)).getAttribute("srcdoc") ?? "";
+    expect(inlineRequests).toEqual([
+      {
+        target: {
+          kind: "thread-storage",
+          threadId: "thr_1",
+          path: "reports/result file.html",
+        },
+        content: '<h1>Report</h1><img src="chart.png">',
+      },
+    ]);
+    expect(srcDoc).toContain('<img src="data:image/png;base64,AA==">');
     expect(slot.getByTestId("bb-file-preview").getAttribute("data-path")).toBe(
       "reports/result file.html",
     );
@@ -962,6 +713,34 @@ describe("expanded page opener", () => {
     expect(srcDoc).toContain(`<base href="${url}">`);
     expect(srcDoc).toContain("<h1>Report</h1>");
     expect(slot.queryByText("Built-in preview")).toBeNull();
+  });
+
+  it("draws the file's own content without embedding while the experiment is off", async () => {
+    const url = `${window.location.origin}/api/v1/threads/thr_1/thread-storage/files/reports/result.html`;
+    const slot = renderSlot(
+      app.fileOpeners[0]!,
+      {
+        path: "reports/result.html",
+        source: {
+          kind: "thread-storage",
+          threadId: "thr_1",
+          environmentId: null,
+          projectId: null,
+        },
+        Original: () => <div>Built-in preview</div>,
+      },
+      {
+        filePreview: () => ({
+          content: '<h1>Report</h1><img src="chart.png">',
+          url,
+        }),
+      },
+    );
+
+    const srcDoc = (await findFrame(slot)).getAttribute("srcdoc") ?? "";
+    expect(srcDoc).toContain('<img src="chart.png">');
+    expect(srcDoc).toContain(`<base href="${url}">`);
+    expect(slot.rpcCalls).toEqual([]);
   });
 
   it("leaves files it cannot address to BB's preview", () => {

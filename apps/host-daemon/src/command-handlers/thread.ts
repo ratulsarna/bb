@@ -214,24 +214,27 @@ async function resumeThreadRuntimeIfMissing(
     command.resumeContext.bridgeLaunch ?? command.bridgeLaunch,
     options,
   );
+  const workspaceRoots =
+    await options.runtimeManager.resolveThreadWorkspaceRoots({
+      additionalWorkspaceFolders: resumeContext.additionalWorkspaceFolders,
+      entry,
+      threadId: command.threadId,
+    });
   await entry.runtime.resumeThread({
-    additionalWorkspaceWriteRoots:
-      await options.runtimeManager.resolveThreadWorkspaceWriteRoots({
-        additionalWorkspaceFolders: resumeContext.additionalWorkspaceFolders,
-        entry,
-        threadId: command.threadId,
-      }),
+    ...workspaceRoots,
     bridgeLaunch,
     skillRoots: entry.skillRoots,
     environmentId: command.environmentId,
     threadId: command.threadId,
     projectId: resumeContext.projectId,
     providerThreadId: resumeContext.providerThreadId,
+    providerThreadPrompted: resumeContext.providerThreadPrompted,
     providerId: resumeContext.providerId,
     contributedEnv: resumeContext.contributedEnv,
     options: command.options,
     instructions: resumeContext.instructions,
     dynamicTools: resumeContext.dynamicTools,
+    mcpServers: resumeContext.mcpServers,
     instructionMode: resumeContext.instructionMode,
   });
 }
@@ -260,13 +263,14 @@ export async function startThread(
       command,
       options,
     );
+    const workspaceRoots =
+      await options.runtimeManager.resolveThreadWorkspaceRoots({
+        additionalWorkspaceFolders: command.additionalWorkspaceFolders,
+        entry,
+        threadId: command.threadId,
+      });
     const result = await entry.runtime.startThread({
-      additionalWorkspaceWriteRoots:
-        await options.runtimeManager.resolveThreadWorkspaceWriteRoots({
-          additionalWorkspaceFolders: command.additionalWorkspaceFolders,
-          entry,
-          threadId: command.threadId,
-        }),
+      ...workspaceRoots,
       bridgeLaunch,
       skillRoots: entry.skillRoots,
       environmentId: command.environmentId,
@@ -279,6 +283,7 @@ export async function startThread(
       options: command.options,
       instructions: command.instructions,
       dynamicTools: command.dynamicTools,
+      mcpServers: command.mcpServers,
       instructionMode: command.instructionMode,
       ...(command.fork ? { fork: command.fork } : {}),
     });
@@ -298,13 +303,14 @@ export async function prepareThreadRewind(
     command,
     options,
   );
+  const workspaceRoots =
+    await options.runtimeManager.resolveThreadWorkspaceRoots({
+      additionalWorkspaceFolders: command.additionalWorkspaceFolders,
+      entry,
+      threadId: command.threadId,
+    });
   return entry.runtime.prepareThreadRewind({
-    additionalWorkspaceWriteRoots:
-      await options.runtimeManager.resolveThreadWorkspaceWriteRoots({
-        additionalWorkspaceFolders: command.additionalWorkspaceFolders,
-        entry,
-        threadId: command.threadId,
-      }),
+    ...workspaceRoots,
     bridgeLaunch,
     skillRoots: entry.skillRoots,
     environmentId: command.environmentId,
@@ -318,6 +324,7 @@ export async function prepareThreadRewind(
     options: command.options,
     instructions: command.instructions,
     dynamicTools: command.dynamicTools,
+    mcpServers: command.mcpServers,
     instructionMode: command.instructionMode,
   });
 }
@@ -369,10 +376,13 @@ export async function ensureThreadRuntime(
 async function runSubmittedTurn(
   command: TurnSubmitCommand,
   entry: RuntimeEntry,
-  additionalWorkspaceWriteRoots: readonly string[],
+  workspaceRoots: {
+    additionalWorkspaceWriteRoots: readonly string[];
+    additionalDirectories: readonly string[];
+  },
 ): Promise<void> {
   const result = await entry.runtime.runTurn({
-    additionalWorkspaceWriteRoots,
+    ...workspaceRoots,
     threadId: command.threadId,
     input: command.input,
     clientRequestId: command.requestId,
@@ -392,18 +402,23 @@ async function steerSubmittedTurn(
   command: TurnSubmitCommand,
   entry: RuntimeEntry,
   expectedTurnId: string,
-  additionalWorkspaceWriteRoots: readonly string[],
+  interrupt: boolean,
+  workspaceRoots: {
+    additionalWorkspaceWriteRoots: readonly string[];
+    additionalDirectories: readonly string[];
+  },
 ): Promise<void> {
   let targetTurnId = expectedTurnId;
   let activeTurnId: string | null = null;
   for (let attempt = 0; attempt < TURN_SUBMIT_STEER_ATTEMPTS; attempt += 1) {
     const result = await entry.runtime.steerTurn({
-      additionalWorkspaceWriteRoots,
+      ...workspaceRoots,
       threadId: command.threadId,
       expectedTurnId: targetTurnId,
       input: command.input,
       clientRequestId: command.requestId,
       options: command.options,
+      interrupt,
       contributedEnv: command.resumeContext.contributedEnv,
       instructions: command.resumeContext.instructions,
     });
@@ -423,7 +438,7 @@ async function steerSubmittedTurn(
     }
     const liveTurnId = await resolveLiveSubmittedTurnTarget(command, entry);
     if (liveTurnId === null) {
-      return runSubmittedTurn(command, entry, additionalWorkspaceWriteRoots);
+      return runSubmittedTurn(command, entry, workspaceRoots);
     }
     if (liveTurnId === targetTurnId) {
       break;
@@ -494,8 +509,8 @@ async function deliverSubmittedTurn(
   entry: RuntimeEntry,
   options: CommandDispatchOptions,
 ): Promise<void> {
-  const additionalWorkspaceWriteRoots =
-    await options.runtimeManager.resolveThreadWorkspaceWriteRoots({
+  const workspaceRoots =
+    await options.runtimeManager.resolveThreadWorkspaceRoots({
       additionalWorkspaceFolders:
         command.resumeContext.additionalWorkspaceFolders,
       entry,
@@ -503,13 +518,14 @@ async function deliverSubmittedTurn(
     });
   const resolvedTurnId = await resolveSubmittedTurnTarget(command, entry);
   if (command.target.mode === "start" || resolvedTurnId === null) {
-    return runSubmittedTurn(command, entry, additionalWorkspaceWriteRoots);
+    return runSubmittedTurn(command, entry, workspaceRoots);
   }
   return steerSubmittedTurn(
     command,
     entry,
     resolvedTurnId,
-    additionalWorkspaceWriteRoots,
+    command.target.interrupt,
+    workspaceRoots,
   );
 }
 

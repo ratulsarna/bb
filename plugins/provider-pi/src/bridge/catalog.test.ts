@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { BB_PI_EXTENSION_SOURCE } from "./bb-pi-extension.js";
 import { closeAllPiCatalogs, getPiCatalog } from "./catalog.js";
 import { PI_BRIDGE_ARGS_ENV, PI_BRIDGE_COMMAND_ENV } from "./rpc-child.js";
-import { fakePiPath } from "./test-support.js";
+import { fakePiPath, fakePiPids } from "./test-support.js";
 
 const originalEnv = { ...process.env };
 const tempDirs: string[] = [];
@@ -57,6 +57,32 @@ describe("pi catalog child generations", () => {
     ]);
     expect(second.models[0]?.isDefault).toBe(true);
     expect(readFileSync(spawnCounterPath, "utf8")).toBe("2");
+  }, 60_000);
+
+  it("kills the catalog child when initial probe fails", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "bb-pi-catalog-"));
+    tempDirs.push(workspace);
+    const extensionPath = join(workspace, "bb-extension.mjs");
+    writeFileSync(extensionPath, BB_PI_EXTENSION_SOURCE);
+
+    const children = experimental_trackChildProcesses();
+    onTestFinished(() => {
+      children.killRunning();
+      children.dispose();
+    });
+
+    process.env[PI_BRIDGE_COMMAND_ENV] = process.execPath;
+    process.env[PI_BRIDGE_ARGS_ENV] = JSON.stringify([fakePiPath]);
+    process.env.FAKE_PI_FAIL_GET_STATE = "1";
+
+    await expect(getPiCatalog(workspace, extensionPath, {})).rejects.toThrow(
+      "probe failed",
+    );
+    await closeAllPiCatalogs();
+
+    const [piChild] = children.children;
+    expect(piChild).toBeDefined();
+    expect(children.running()).not.toContain(piChild);
   }, 60_000);
 });
 
@@ -249,9 +275,7 @@ describe("pi catalog freshness", () => {
         ]);
         const spawned = spawnedProcessIds(paths.processLogPath);
         expect(spawned).toHaveLength(2);
-        expect(children.running().map((child) => child.pid)).toEqual([
-          spawned[1],
-        ]);
+        expect(fakePiPids(children.running())).toEqual([spawned[1]]);
       } finally {
         vi.useRealTimers();
       }

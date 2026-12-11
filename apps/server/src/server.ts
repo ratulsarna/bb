@@ -1,5 +1,9 @@
 import { observeDispatchAdmissionReleases } from "./services/threads/dispatch-admission.js";
-import { getOrCreateServerId } from "@bb/db";
+import {
+  getOrCreateServerId,
+  listThreadIdsWithProvisioningQueueWaitsForProvider,
+} from "@bb/db";
+import { isSignInRequired } from "./services/access/require-sign-in.js";
 import {
   refreshServerAccessOrigins,
   restoreServerAccessOrigins,
@@ -32,14 +36,16 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 import { extname, join, resolve } from "node:path";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import {
+  APP_SHELL_ACCESS_ELEMENT_ID,
   APP_SHELL_PLUGIN_LIST_ELEMENT_ID,
+  type AppShellAccessState,
   terminalWebSocketQuerySchema,
-  type PluginListResponse,
 } from "@bb/server-contract";
 import { compress } from "hono/compress";
 import { cors } from "hono/cors";
+import { routePath } from "hono/route";
 import type { ServerAppDeps } from "./types.js";
 import { ApiError, createServerErrorHandler } from "./errors.js";
 import { registerEnvironmentRoutes } from "./routes/environments.js";
@@ -93,10 +99,26 @@ import {
   verifyAuthenticatedDaemon,
 } from "./internal/auth.js";
 import {
+  captureRequestSource,
+  captureRequestUser,
   captureTrustedRemoteAddress,
+  getRequestSource,
+  getTrustedRemoteAddress,
   resolveRequestAccessRoute,
   resolveRequestAppSurface,
 } from "./request-context.js";
+import {
+  accessProblemMessage,
+  getRequestAccess,
+  isAuthenticatedAccess,
+  requiresAuthenticatedAccess,
+  resolveRequestAccess,
+  type RequestAccess,
+  TUNNEL_MARKER_HEADER_NAME,
+  UNAUTHENTICATED_MESSAGE,
+} from "./request-access.js";
+import { registerAccessRoutes } from "./routes/access.js";
+import { trackCredentialSocket } from "./ws/credential-sockets.js";
 import { runEventLoopWork } from "./services/system/event-loop-work.js";
 import { runWithTelemetryRequest } from "./services/system/telemetry.js";
 import {
@@ -156,6 +178,8 @@ import {
 } from "./services/server-move/coordinator.js";
 import { createDefaultServerMoveEnvironment } from "./services/server-move/environment.js";
 import { readServerMoveHealth } from "./services/server-move/health.js";
+import { createServerBridgeRuntime } from "./services/providers/server-bridge-runtime.js";
+import { recoverServerPlacedThreads } from "./services/threads/server-placed-thread.js";
 import type { RestoredServerMoveRun } from "./services/server-move/reconcile.js";
 import {
   serverMoveFreezeMiddleware,
@@ -249,6 +273,14 @@ interface ShouldLogSlowApiRequestArgs {
   thresholdMs: number;
 }
 
+const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+function requestAccessLogFields(access: RequestAccess) {
+  return access.kind === "owner" && access.via === "credential"
+    ? { kind: access.kind, via: access.via, credentialId: access.credential.id }
+    : access;
+}
+
 function shouldLogSlowApiRequest(args: ShouldLogSlowApiRequestArgs): boolean {
   if (args.durationMs < args.thresholdMs) {
     return false;
@@ -303,18 +335,17 @@ const STATIC_MIME_TYPES: Record<string, string> = {
 export function registerStaticAppRoutes(
   app: Hono,
   staticDir: string,
-  renderShellHead: () => string,
+  renderShellHead: (context: Context) => string,
 ): void {
   const root = resolve(staticDir);
   const shellPath = join(root, "index.html");
 
-  const serveAppShell = async (
-    ifNoneMatchHeader: string | undefined,
-  ): Promise<Response> => {
+  const serveAppShell = async (context: Context): Promise<Response> => {
+    const ifNoneMatchHeader = context.req.header("if-none-match");
     const template = await readFile(shellPath, "utf8");
     const html = template.replace(
       "</head>",
-      () => `${renderShellHead()}</head>`,
+      () => `${renderShellHead(context)}</head>`,
     );
     const etag = `W/"${createHash("sha256").update(html).digest("hex").slice(0, 32)}"`;
     const headers = new Headers();
@@ -361,14 +392,13 @@ export function registerStaticAppRoutes(
   };
 
   app.get("*", async (context) => {
-    const ifNoneMatchHeader = context.req.header("if-none-match");
     const urlPath = context.req.path === "/" ? "/index.html" : context.req.path;
     const filePath = join(root, urlPath);
     if (!filePath.startsWith(root)) {
       return context.notFound();
     }
     if (filePath === shellPath) {
-      return serveAppShell(ifNoneMatchHeader);
+      return serveAppShell(context);
     }
     try {
       const fileStat = await stat(filePath);
@@ -385,7 +415,7 @@ export function registerStaticAppRoutes(
     if (urlPath.startsWith("/assets/")) {
       return context.notFound();
     }
-    return serveAppShell(ifNoneMatchHeader);
+    return serveAppShell(context);
   });
 }
 
@@ -505,6 +535,23 @@ export function createApp(
   });
   app.use("*", async (context, next) => {
     captureTrustedRemoteAddress(context);
+    await resolveRequestAccess(
+      context,
+      {
+        ...deps,
+        requireSignIn: () => isSignInRequired(deps.db),
+        isPluginCallerToken: (token) => {
+          const resolution = pluginService.resolveRpcCaller(token);
+          return resolution.ok && resolution.caller.kind === "plugin";
+        },
+      },
+      getTrustedRemoteAddress(context),
+    );
+    captureRequestSource(context, {
+      resolvePluginCaller: pluginService.resolveRpcCaller,
+      threadTokens: deps.threadTokens,
+    });
+    captureRequestUser(context, deps.db);
     return runWithTelemetryRequest(
       {
         appSurface: resolveRequestAppSurface(context),
@@ -545,6 +592,21 @@ export function createApp(
     return compressResponse(context, async () => {
       await compressApiJson(context, next);
     });
+  });
+  app.use("*", async (context, next) => {
+    if (!requiresAuthenticatedAccess(context.req.method, context.req.path)) {
+      return next();
+    }
+    const access = getRequestAccess(context);
+    if (isAuthenticatedAccess(access)) return next();
+    if (access.kind === "anonymous" && access.problem !== null) {
+      throw new ApiError(
+        401,
+        access.problem,
+        accessProblemMessage(access.problem),
+      );
+    }
+    throw new ApiError(401, "unauthenticated", UNAUTHENTICATED_MESSAGE);
   });
   app.onError(createServerErrorHandler(deps.logger));
   app.get("/health", async (context) => {
@@ -715,6 +777,18 @@ export function createApp(
     const startedAt = performance.now();
     await next();
     const durationMs = performance.now() - startedAt;
+    if (!READ_METHODS.has(context.req.method)) {
+      deps.logger.debug(
+        {
+          method: context.req.method,
+          route: routePath(context),
+          status: context.res.status,
+          access: requestAccessLogFields(getRequestAccess(context)),
+          source: getRequestSource(context),
+        },
+        "API change",
+      );
+    }
     const path = context.req.path;
     const diagnosticsEnabled =
       options?.performanceDiagnosticsEnabled?.() ?? false;
@@ -775,8 +849,35 @@ export function createApp(
     dataDir: deps.config.dataDir,
     appVersion: deps.config.appVersion,
     getAppUrl: () => deps.config.appUrl ?? null,
+    tunnelMarker: {
+      header: TUNNEL_MARKER_HEADER_NAME,
+      value: deps.access.tunnelMarker,
+    },
     sharedPorts: deps.sharedPorts,
     providerRegistry: deps.providerRegistry,
+    serverBridges: {
+      create: (args) => createServerBridgeRuntime(deps, args),
+      registered: (providerId) => {
+        void recoverServerPlacedThreads(deps, providerId)
+          .then(() => {
+            for (const threadId of listThreadIdsWithProvisioningQueueWaitsForProvider(
+              deps.db,
+              providerId,
+            )) {
+              requestQueuedMessageDispatch(deps, {
+                kind: "workspace-ready",
+                threadId,
+              });
+            }
+          })
+          .catch((error: unknown) => {
+            deps.logger.error(
+              { err: error, providerId },
+              "Failed to reconcile server-placed threads",
+            );
+          });
+      },
+    },
     pluginHostArtifacts: deps.pluginHostArtifacts,
     aiServices: deps.aiServices,
     ensureSharedPortTunnel: (hostId) =>
@@ -914,7 +1015,7 @@ export function createApp(
   registerDesktopBrowserRoutes(publicApi, deps);
   registerTerminalRoutes(publicApi, deps);
   registerEnvironmentRoutes(publicApi, deps, pluginService);
-  registerThreadRoutes(publicApi, deps, pluginService);
+  registerThreadRoutes(publicApi, deps);
   registerQueueRoutes(publicApi, deps);
   registerSystemRoutes(publicApi, deps, pluginService);
   registerUiPreferenceRoutes(publicApi, deps);
@@ -942,6 +1043,7 @@ export function createApp(
   registerSkillsRegistryRoutes(publicApi, deps);
   registerServerMoveRoutes(publicApi, deps, serverMove);
   registerServerSweepRoutes(publicApi, deps);
+  registerAccessRoutes(publicApi, deps);
   app.route("/api/v1", publicApi);
   app.use("/api/v1/*", () => {
     throw new ApiError(404, "not_found", "Not found");
@@ -981,11 +1083,18 @@ export function createApp(
     "/ws",
     upgradeWebSocket((context) => {
       assertBrowserWebSocketAllowed(context);
+      const credentialSocket = trackCredentialSocket(deps.access, context);
       return {
-        onOpen: (_event, socket) => onClientSocketOpen(deps.hub, socket),
+        onOpen: (_event, socket) => {
+          credentialSocket.opened(socket);
+          onClientSocketOpen(deps.hub, socket);
+        },
         onMessage: (event, socket) =>
           onClientSocketMessage(deps.hub, socket, event.data),
-        onClose: (_event, socket) => onClientSocketClose(deps.hub, socket),
+        onClose: (_event, socket) => {
+          credentialSocket.closed();
+          onClientSocketClose(deps.hub, socket);
+        },
       };
     }),
   );
@@ -1010,25 +1119,30 @@ export function createApp(
           "Terminal websocket sinceSeq must be a non-negative integer and outputAcks must be 0 or 1",
         );
       }
+      const credentialSocket = trackCredentialSocket(deps.access, context);
       return {
-        onOpen: (_event, socket) =>
+        onOpen: (_event, socket) => {
+          credentialSocket.opened(socket);
           onTerminalSocketOpen(deps, {
             outputAcks: query.data.outputAcks,
             socket,
             sinceSeq: query.data.sinceSeq,
             terminalId,
-          }),
+          });
+        },
         onMessage: (event, socket) =>
           onTerminalSocketMessage(deps, {
             raw: event.data,
             socket,
             terminalId,
           }),
-        onClose: (_event, socket) =>
+        onClose: (_event, socket) => {
+          credentialSocket.closed();
           onTerminalSocketClose(deps, {
             socket,
             terminalId,
-          }),
+          });
+        },
       };
     }),
   );
@@ -1059,11 +1173,18 @@ export function createApp(
   );
 
   if (options?.staticDir) {
-    registerStaticAppRoutes(app, options.staticDir, () =>
-      renderJsonScriptElement(APP_SHELL_PLUGIN_LIST_ELEMENT_ID, {
-        plugins: pluginService.list(),
-      } satisfies PluginListResponse),
-    );
+    registerStaticAppRoutes(app, options.staticDir, (context) => {
+      const authenticated = isAuthenticatedAccess(getRequestAccess(context));
+      const accessState = renderJsonScriptElement(APP_SHELL_ACCESS_ELEMENT_ID, {
+        authenticated,
+      } satisfies AppShellAccessState);
+      return authenticated
+        ? `${accessState}${renderJsonScriptElement(
+            APP_SHELL_PLUGIN_LIST_ELEMENT_ID,
+            pluginService.shellSummary(),
+          )}`
+        : accessState;
+    });
   } else {
     app.get("/", (context) => context.text("bb server"));
   }

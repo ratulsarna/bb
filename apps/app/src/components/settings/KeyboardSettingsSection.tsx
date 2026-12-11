@@ -38,10 +38,8 @@ import {
   presentAppShortcut,
   appShortcutMatchesQuery,
 } from "@/lib/app-keybindings";
-import {
-  useUpdateGeneralSettings,
-  useUpdateKeyboardSettings,
-} from "@/hooks/mutations/settings-mutations";
+import { useUpdateGeneralSettings } from "@/hooks/mutations/settings-mutations";
+import { useUpdateKeyboardSettings } from "@/hooks/mutations/settings-page-mutations";
 import { pluginCommandId } from "@bb/domain";
 import { usePluginCommandBindings } from "@/hooks/usePluginCommandBindings";
 import { useSystemConfig } from "@/hooks/queries/system-queries";
@@ -51,6 +49,7 @@ import {
   SettingsWithControl,
 } from "@bb/shared-ui/settings-section";
 import { ShortcutPill } from "@bb/shared-ui/shortcut-pill";
+import { PageHeaderActions } from "@/components/layout/page-header-actions";
 import { getBbDesktopInfo } from "@/lib/bb-desktop";
 import { isNonImeKey } from "@bb/shared-ui/lib/ime-keyboard";
 
@@ -718,9 +717,8 @@ export function KeyboardSettingsSection() {
   const hasOverrides = customizedCommands.length > 0;
 
   return (
-    <SettingsSection
-      actionPlacement="inline"
-      action={
+    <SettingsSection>
+      <PageHeaderActions>
         <Button
           disabled={disabled || !hasOverrides}
           onClick={() =>
@@ -741,10 +739,7 @@ export function KeyboardSettingsSection() {
         >
           Reset all
         </Button>
-      }
-      description="Click a shortcut, then press its new keys. Changes sync to every bb window."
-      title="Keyboard shortcuts"
-    >
+      </PageHeaderActions>
       <div className="space-y-5">
         <SettingsWithControl
           description="Show shortcut badges after holding Command or Control."

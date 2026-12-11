@@ -1,10 +1,14 @@
-import { getProjectSourceByHost } from "@bb/db";
+import {
+  getProjectSourceByHost,
+  getProjectSourceOnPersistentHost,
+} from "@bb/db";
 import type { ProjectWorkspaceRoutingQuery } from "@bb/server-contract";
 import type { AppDeps } from "../../types.js";
 import { ApiError } from "../../errors.js";
 import {
   assertUsableHostId,
   requirePrimaryHostId,
+  resolvePrimaryHostId,
 } from "../hosts/primary-host.js";
 import {
   requireEnvironment,
@@ -52,6 +56,20 @@ export function projectCheckoutPathOnHost(
   return resolveProjectSourceOnHost(deps, { hostId, projectId })?.path;
 }
 
+export function findProjectDefaultSourceHostId(
+  deps: Pick<AppDeps, "config" | "db" | "hub">,
+  projectId: string,
+): string | null {
+  const primaryHostId = resolvePrimaryHostId(deps);
+  if (
+    primaryHostId !== null &&
+    projectCheckoutPathOnHost(deps, projectId, primaryHostId) !== undefined
+  ) {
+    return null;
+  }
+  return getProjectSourceOnPersistentHost(deps.db, projectId)?.hostId ?? null;
+}
+
 export function resolveProjectWorkspaceTarget(
   deps: Pick<AppDeps, "config" | "db" | "hub">,
   args: ResolveProjectWorkspaceArgs,
@@ -67,7 +85,7 @@ export function resolveProjectWorkspaceTarget(
       throw new ApiError(
         409,
         "environment_not_ready",
-        "Environment workspace is not ready",
+        "Environment folder is not ready",
       );
     }
     return { hostId: environment.hostId, path: environment.path };
@@ -130,4 +148,23 @@ export function resolveProjectCommandWorkspace(
         projectId: args.projectId,
       })?.path ?? null,
   };
+}
+
+export interface ProjectSkillWorkspace {
+  hostId: string | null;
+  cwd: string | null;
+}
+
+export function resolveProjectSkillWorkspace(
+  deps: Pick<AppDeps, "config" | "db" | "hub">,
+  args: ResolveProjectWorkspaceArgs,
+): ProjectSkillWorkspace {
+  if (
+    args.environmentId === undefined &&
+    args.hostId === undefined &&
+    resolvePrimaryHostId(deps) === null
+  ) {
+    return { hostId: null, cwd: null };
+  }
+  return resolveProjectCommandWorkspace(deps, args);
 }

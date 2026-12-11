@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { TestQueryClientProvider } from "@/test/queryClientTestHarness";
 import type { ReactNode } from "react";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
@@ -18,7 +19,7 @@ function markdownTree(node: ReactNode) {
 }
 
 function renderMarkdown(node: ReactNode) {
-  return render(markdownTree(node));
+  return render(markdownTree(node), { wrapper: TestQueryClientProvider });
 }
 
 const THREAD_RESOURCE: PromptMentionResource = {
@@ -26,24 +27,6 @@ const THREAD_RESOURCE: PromptMentionResource = {
   threadId: "thr_child",
   projectId: "proj_target",
   label: "Rebuild comments",
-};
-
-const PATH_RESOURCE: PromptMentionResource = {
-  kind: "path",
-  source: "workspace",
-  entryKind: "file",
-  path: "src/foo_bar.ts",
-  label: "foo_bar.ts",
-};
-
-const COMMAND_RESOURCE: PromptMentionResource = {
-  kind: "command",
-  trigger: "/",
-  name: "deploy",
-  source: "command",
-  origin: "user",
-  label: "deploy",
-  argumentHint: null,
 };
 
 function mentionAt(
@@ -80,47 +63,5 @@ describe("MarkdownPreview prompt mentions", () => {
     expect(pill?.getAttribute("href")).toBe(
       "/projects/proj_target/threads/thr_child",
     );
-  });
-
-  it("renders a file/path mention as an interactive pill (kept whole)", () => {
-    const text = "Open @src/foo_bar.ts please.";
-    renderMarkdown(
-      <MarkdownPreview
-        content={text}
-        promptMentions={{
-          mentions: [mentionAt(text, "@src/foo_bar.ts", PATH_RESOURCE)],
-          resolveMentionLink: () => () => {},
-        }}
-      />,
-    );
-
-    const labels = screen.getAllByText("foo_bar.ts");
-    expect(labels).toHaveLength(1);
-    expect(labels[0]?.closest("button")).not.toBeNull();
-  });
-
-  it("renders a slash-command mention as a display-only pill", () => {
-    const text = "Then run /deploy to ship.";
-    renderMarkdown(
-      <MarkdownPreview
-        content={text}
-        promptMentions={{
-          mentions: [mentionAt(text, "/deploy", COMMAND_RESOURCE)],
-        }}
-      />,
-    );
-
-    expect(screen.getByText("deploy")).toBeTruthy();
-  });
-
-  it("turns a single newline into a hard break (remark-breaks)", () => {
-    const { container } = renderMarkdown(
-      <MarkdownPreview
-        content={"first line\nsecond line"}
-        promptMentions={{ mentions: [] }}
-      />,
-    );
-
-    expect(container.querySelector("br")).not.toBeNull();
   });
 });

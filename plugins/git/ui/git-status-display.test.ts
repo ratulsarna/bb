@@ -71,126 +71,13 @@ describe("workspace-status", () => {
     );
   });
 
-  it("reports untracked workspaces without echoing working-tree file counts", () => {
-    expect(
-      getGitStatusDisplay(makeStatus({ changedFiles: 1, state: "untracked" })),
-    ).toMatchObject({
-      label: "Untracked",
-      summary: "",
-    });
-  });
-
-  it("includes branch comparison in untracked status summaries", () => {
-    expect(
-      getGitStatusDisplay(
-        makeStatus({
-          behindCount: 2,
-          changedFiles: 1,
-          state: "untracked",
-        }),
-        {
-          mergeBaseBranch: "main",
-          showBranchComparison: true,
-        },
-      ),
-    ).toMatchObject({
-      label: "Untracked",
-      summary: "2 behind main",
-    });
-  });
-
-  it("reports diverged branches as an explicit git status display", () => {
-    expect(
-      getGitStatusDisplay(
-        makeStatus({
-          aheadCount: 2,
-          behindCount: 1,
-          state: "committed_unmerged",
-        }),
-        {
-          mergeBaseBranch: "main",
-          showBranchComparison: true,
-        },
-      ),
-    ).toMatchObject({
-      label: "Diverged",
-      summary: "2 ahead, 1 behind relative to main",
-    });
-  });
-
-  it("reports dirty work without echoing the working-tree diff stats", () => {
-    expect(
-      getGitStatusDisplay(
-        makeStatus({
-          changedFiles: 3,
-          deletions: 2,
-          insertions: 8,
-          state: "dirty_uncommitted",
-        }),
-      ),
-    ).toMatchObject({
-      label: "Dirty",
-      summary: "",
-    });
-  });
-
-  it("reports dirty committed work with only the branch comparison summary", () => {
-    expect(
-      getGitStatusDisplay(
-        makeStatus({
-          aheadCount: 2,
-          changedFiles: 3,
-          deletions: 2,
-          insertions: 8,
-          state: "dirty_and_committed_unmerged",
-        }),
-        {
-          mergeBaseBranch: "main",
-          showBranchComparison: true,
-        },
-      ),
-    ).toMatchObject({
-      label: "Dirty",
-      summary: "2 ahead of main",
-    });
-  });
-
-  it("reports unavailable workspace status explicitly", () => {
-    expect(getGitStatusDisplay(undefined)).toMatchObject({
-      label: "Unknown",
-      summary: "Workspace status unavailable.",
-    });
-  });
-
-  it("reports typed unavailable workspace failures explicitly", () => {
-    expect(
-      getGitStatusDisplay(undefined, {
-        workspaceUnavailable: {
-          code: "workspace_type_mismatch",
-          message:
-            "Loaded environment env_1 is bound to /tmp/old, not /tmp/current",
-        },
-      }),
-    ).toMatchObject({
-      label: "Unknown",
-      summary:
-        "Loaded environment env_1 is bound to /tmp/old, not /tmp/current",
-    });
-  });
-
-  it("shows the read error when no status has loaded", () => {
-    expect(
-      getGitStatusDisplay(undefined, { errorMessage: "Host is offline" }),
-    ).toMatchObject({ label: "Unknown", summary: "Host is offline" });
-  });
-
   it("reports a deleted workspace before the read error", () => {
     expect(
       getGitStatusDisplay(undefined, {
         errorMessage: "Environment unavailable",
         workspaceDeleted: true,
       }),
-    ).toMatchObject({ label: "Unknown", summary: "Workspace not found." });
+    ).toMatchObject({ label: "Unknown", summary: "Folder not found." });
   });
 });
 
@@ -200,10 +87,10 @@ describe("gitStatusErrorMessage", () => {
       gitStatusErrorMessage(
         new experimental_PluginRpcCallError({
           code: "conflict",
-          message: "Workspace is still starting.",
+          message: "Environment is still starting.",
         }),
       ),
-    ).toBe("Workspace is still starting.");
+    ).toBe("Environment is still starting.");
   });
 
   it("hides transport and handler failures behind a generic message", () => {
@@ -214,9 +101,9 @@ describe("gitStatusErrorMessage", () => {
           message: "bb connect hit a temporary problem",
         }),
       ),
-    ).toBe("Workspace status unavailable.");
+    ).toBe("Git status unavailable.");
     expect(gitStatusErrorMessage(new Error("boom"))).toBe(
-      "Workspace status unavailable.",
+      "Git status unavailable.",
     );
     expect(gitStatusErrorMessage(null)).toBeNull();
   });

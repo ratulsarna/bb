@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { atom, useAtomValue } from "jotai";
 import { matchPath } from "react-router-dom";
 import type {
   ExperimentalPageTitle,
@@ -6,19 +6,16 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import { usePluginList } from "@/hooks/queries/plugin-settings-queries";
 import { usePluginCatalogSearch } from "@/hooks/queries/plugin-catalog-queries";
-import { projectSkillsQueryKey } from "@/hooks/queries/query-keys";
-import { sdk } from "@/lib/sdk";
-import { fetchRegistrySkillEntry } from "@/lib/skills-registry";
-import { PERSONAL_PROJECT_ID } from "@bb/domain";
 import {
   PLUGIN_DETAIL_ROUTE_PATH,
-  SKILL_DETAIL_ROUTE_PATH,
-  REGISTRY_SKILL_DETAIL_ROUTE_PATH,
+  SETTINGS_ROUTE_PATH,
 } from "@/lib/route-paths";
 import { resolveToolsBreadcrumbs } from "@/components/tools/tools-navigation";
 import { pluginDetailKeyFromRoute } from "@/components/plugin/plugin-detail-key";
 import { resolvePluginDetailKey } from "@/components/plugin/management/installed-plugin-catalog";
 import { pluginBrowseShelves } from "@/components/plugin/management/plugin-browse-discovery";
+
+export const settingsPageTitleAtom = atom<ExperimentalPageTitle | null>(null);
 
 function routeParameter(pattern: string, key: string, pathname: string) {
   const value = matchPath(pattern, pathname)?.params[key];
@@ -34,36 +31,20 @@ export function useCorePageTitle({
   subPath,
 }: PluginNavPanelProps): ExperimentalPageTitle | null {
   const { pathname, search } = new URL(subPath, "http://bb.local");
+  const publishedSettingsTitle = useAtomValue(settingsPageTitleAtom);
+  const settingsTitle =
+    matchPath(`${SETTINGS_ROUTE_PATH}/*`, pathname) === null
+      ? null
+      : publishedSettingsTitle;
   const pluginId = routeParameter(
     PLUGIN_DETAIL_ROUTE_PATH,
     "pluginId",
-    pathname,
-  );
-  const skillId = routeParameter(SKILL_DETAIL_ROUTE_PATH, "skillId", pathname);
-  const registrySkillId = routeParameter(
-    REGISTRY_SKILL_DETAIL_ROUTE_PATH,
-    "registrySkillId",
     pathname,
   );
   const plugins = usePluginList({ enabled: pluginId !== undefined });
   const shelfKey = new URLSearchParams(search).get("shelf");
   const catalog = usePluginCatalogSearch("", {
     enabled: pluginId !== undefined || shelfKey !== null,
-  });
-  const skills = useQuery({
-    queryKey: projectSkillsQueryKey(PERSONAL_PROJECT_ID),
-    queryFn: ({ signal }) =>
-      sdk.skills.list({
-        projectId: PERSONAL_PROJECT_ID,
-        environmentId: null,
-        signal,
-      }),
-    enabled: skillId !== undefined,
-  });
-  const registryEntry = useQuery({
-    queryKey: ["skills-registry-entry", registrySkillId ?? "none"],
-    queryFn: ({ signal }) => fetchRegistrySkillEntry(registrySkillId!, signal),
-    enabled: registrySkillId !== undefined,
   });
   const detail = pluginId
     ? resolvePluginDetailKey(
@@ -73,12 +54,9 @@ export function useCorePageTitle({
         { allowSourceFallback: false },
       )
     : null;
+  if (settingsTitle !== null) return settingsTitle;
   const label =
-    detail?.plugin?.name ??
-    detail?.plugin?.id ??
-    detail?.entry?.displayName ??
-    skills.data?.skills.find((skill) => skill.id === skillId)?.name ??
-    registryEntry.data?.name;
+    detail?.plugin?.name ?? detail?.plugin?.id ?? detail?.entry?.displayName;
   const breadcrumbs = resolveToolsBreadcrumbs(pathname, search, label);
   if (!breadcrumbs) return null;
   const shelf =

@@ -15,6 +15,7 @@ import {
   setDisabledProviderIds,
   setPluginRecommendationId,
   setPluginSafeMode,
+  setRequireSignIn,
   setSkippedAppUpdate,
 } from "../../src/data/app-settings.js";
 import { setStoredAppearance } from "../../src/data/app-theme.js";
@@ -50,6 +51,7 @@ import {
 import type { HistoryFixture } from "../../src/history-fixture.js";
 import { scaled } from "./case.js";
 
+import { getOwnerUserId } from "../../src/data/users.js";
 const DAY_MS = 24 * 60 * 60_000;
 const PROVIDER_ID = "query-costs";
 const RATE_LIMIT_TURNS = 5_000;
@@ -65,6 +67,8 @@ const LEGACY_TURN_REQUESTS = 10_000;
 const LEGACY_COMMANDS = 20_000;
 const LEGACY_OPERATIONS = 2_000;
 const LEGACY_IMAGE_TURN_INTERVAL = 100;
+const LEGACY_PROVIDER_ENV_TURN_INTERVAL = 10;
+const LEGACY_PROVIDER_ENV_SHELL_ENTRIES = 40;
 const LEGACY_COMMAND_OUTPUTS = 200;
 const LEGACY_HISTORY_FRACTION = 0.9;
 
@@ -164,6 +168,7 @@ export interface SettingsMaintenanceSeed {
   rateLimitThreadId: string;
   rateLimitLatestSequence: number;
   legacyImageEventId: string;
+  legacyFileChangeEventId: string;
   legacyCommandEventId: string;
   pendingProviderInteractionId: string;
   pendingProviderRequest: ProviderRequestRef;
@@ -274,12 +279,97 @@ function legacyImageGenerationEvent(
   };
 }
 
+function fileChangeCompletionEvent(
+  threadId: string,
+  providerThreadId: string,
+  index: number,
+): AppendStoredThreadEventArgs {
+  return {
+    threadId,
+    providerThreadId,
+    scope: turnScope(`rl-t${index}`),
+    type: "item/completed",
+    data: {
+      providerThreadId,
+      item: {
+        type: "fileChange",
+        id: `fc_${index}`,
+        changes: [{ path: `reports/day-${index}.txt`, kind: "add", diff: "" }],
+        status: "completed",
+        approvalStatus: null,
+      },
+    },
+  };
+}
+
+function seedLegacyFileChangeDiffs(db: DbConnection, threadId: string): string {
+  const eventIds = db
+    .select({ id: events.id })
+    .from(events)
+    .where(
+      and(
+        eq(events.threadId, threadId),
+        eq(events.type, "item/completed"),
+        eq(events.itemKind, "fileChange"),
+      ),
+    )
+    .orderBy(events.sequence)
+    .all()
+    .map((row) => row.id);
+  const update = db.$client.prepare(
+    "UPDATE events SET data = json_set(data, '$.item.changes[0].diff', ?) WHERE id = ?",
+  );
+  db.transaction(() => {
+    for (const eventId of eventIds) {
+      update.run(`${eventId}\n${RETAINED_OUTPUT_VALUE}`, eventId);
+    }
+  });
+  return pick(eventIds, Math.floor(eventIds.length / 2));
+}
+
+function legacyProviderEnvEvent(
+  threadId: string,
+  providerThreadId: string,
+): AppendStoredThreadEventArgs {
+  return {
+    threadId,
+    providerThreadId,
+    scope: threadScope(),
+    type: "provider.env-resolved",
+    data: {
+      providerThreadId,
+      entries: [
+        ...Array.from(
+          { length: LEGACY_PROVIDER_ENV_SHELL_ENTRIES },
+          (_, index) => ({
+            name: `SHELL_VARIABLE_${index}`,
+            source: "shell" as const,
+            value: `/usr/local/shell-value-${index}`,
+          }),
+        ),
+        {
+          name: "ANTHROPIC_AUTH_TOKEN",
+          source: { plugin: "account-pool" },
+          value: "query-costs-hub-token",
+          reason: "Routed through the Account Pooler hub",
+        },
+      ],
+    },
+  };
+}
+
 function seedRateLimitThread(
   db: DbConnection,
   fixture: HistoryFixture,
   scale: number,
-): { threadId: string; latestSequence: number; legacyImageEventId: string } {
+): {
+  threadId: string;
+  latestSequence: number;
+  legacyImageEventId: string;
+  legacyFileChangeEventId: string;
+} {
   const thread = createThread(db, noopNotifier, {
+    createdByUserId: getOwnerUserId(db),
     projectId: fixture.projectId,
     environmentId: fixture.environmentId,
     providerId: PROVIDER_ID,
@@ -326,7 +416,11 @@ function seedRateLimitThread(
       if (index % LEGACY_IMAGE_TURN_INTERVAL === 0) {
         rows.push(
           legacyImageGenerationEvent(thread.id, providerThreadId, index),
+          fileChangeCompletionEvent(thread.id, providerThreadId, index),
         );
+      }
+      if (index % LEGACY_PROVIDER_ENV_TURN_INTERVAL === 0) {
+        rows.push(legacyProviderEnvEvent(thread.id, providerThreadId));
       }
     }
     latestSequence = appendTransaction(db, rows).at(-1) ?? latestSequence;
@@ -350,6 +444,7 @@ function seedRateLimitThread(
       imageEventIds,
       Math.floor(imageEventIds.length / 2),
     ),
+    legacyFileChangeEventId: seedLegacyFileChangeDiffs(db, thread.id),
   };
 }
 
@@ -833,6 +928,7 @@ function seedSettings(db: DbConnection): void {
   });
   setAiServiceSelection(db, "voice", { mode: "off" });
   setPluginSafeMode(db, false);
+  setRequireSignIn(db, false);
   setDisabledProviderIds(db, ["opencode", "plugin:slack/assistant"]);
   for (const pluginId of PLUGIN_IDS) {
     setDisabledPluginProviderCatalog(db, pluginId, [
@@ -941,6 +1037,7 @@ export function seedSettingsMaintenance(
     rateLimitThreadId: rateLimitThread.threadId,
     rateLimitLatestSequence: rateLimitThread.latestSequence,
     legacyImageEventId: rateLimitThread.legacyImageEventId,
+    legacyFileChangeEventId: rateLimitThread.legacyFileChangeEventId,
     pendingProviderInteractionId: interactions.pendingProviderInteractionId,
     pendingProviderRequest: interactions.request,
     ...retained,

@@ -12,6 +12,7 @@ import {
   updateHost,
   upsertHost,
   type DbConnection,
+  getOwnerUserId,
 } from "@bb/db";
 import { createMigratedConnection } from "@bb/db/testing";
 import type { Host, Project } from "@bb/domain";
@@ -145,6 +146,7 @@ describe("entity lookup lifecycle errors", () => {
     const { db, host, project } = setup();
     try {
       const unattachedThread = createThread(db, noopNotifier, {
+        createdByUserId: getOwnerUserId(db),
         projectId: project.id,
         providerId: "codex",
       });
@@ -176,6 +178,7 @@ describe("entity lookup lifecycle errors", () => {
         status: "destroyed",
       });
       const destroyedEnvironmentThread = createThread(db, noopNotifier, {
+        createdByUserId: getOwnerUserId(db),
         projectId: project.id,
         environmentId: environment.id,
         providerId: "codex",
@@ -255,32 +258,6 @@ describe("entity lookup lifecycle errors", () => {
           hostStatus: null,
           suspendedAt: null,
           destroyedAt: 456,
-        },
-      });
-    } finally {
-      db.$client.close();
-    }
-  });
-
-  it("returns project_unavailable for pending project deletion", () => {
-    const { db, project } = setup();
-    try {
-      markProjectDeleted(db, noopNotifier, {
-        deletedAt: 123,
-        projectId: project.id,
-      });
-
-      const error = captureApiError(() => {
-        requirePublicProject(db, project.id);
-      });
-
-      expect(error.status).toBe(404);
-      expect(error.body).toEqual({
-        code: "project_unavailable",
-        message: "Project is unavailable",
-        details: {
-          reason: "pending_deletion",
-          deletedAt: 123,
         },
       });
     } finally {

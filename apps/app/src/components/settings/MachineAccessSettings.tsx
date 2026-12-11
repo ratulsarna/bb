@@ -4,6 +4,7 @@ import { isLocalOnlyUrl } from "@/lib/loopback-hostname";
 import { Fragment, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Button, buttonVariants } from "@bb/shared-ui/button";
+import { ActivityMotion } from "@bb/shared-ui/activity-motion";
 import { Icon } from "@bb/shared-ui/icon";
 import { Input } from "@bb/shared-ui/input";
 import { COARSE_POINTER_INPUT_HEIGHT_CLASS } from "@bb/shared-ui/coarse-pointer-sizing";
@@ -62,7 +63,7 @@ export interface MachineAccessState {
 }
 
 const LOCAL_NETWORK_TRUST_WARNING =
-  "Anyone on this network can use bb; only add it on a network you trust.";
+  "Devices on this network sign in, but the traffic isn't encrypted. Only add it on a network you trust.";
 
 function machineAccessRoutes(
   access: ServerAccessStatus | undefined,
@@ -354,7 +355,7 @@ function MachineAccessLoading() {
       role="status"
       className="flex h-8 items-center gap-2 text-xs text-subtle-foreground"
     >
-      <Icon name="Spinner" className="size-3.5 animate-spin" />
+      <ActivityMotion motion="spin" icon="Spinner" iconClassName="size-3.5" />
       Loading connection settings…
     </p>
   );

@@ -10,12 +10,14 @@ import {
 } from "../src/index.js";
 import {
   dropPluginEnabledFollowsDefaultColumn,
+  rewindPluginSourceInstalls,
   dropIdleLifecycleIndexes,
   rewindThreadPruningWork,
   dropMarketplaceSourceGitSubdirectoryColumn,
   dropThreadParentNotificationsColumn,
   dropQueuedMessageDeliveryColumns,
   dropPluginFailureLabelColumns,
+  dropAccessCredentialsTable,
   dropPluginMarketplaceEnabledColumn,
   rewindMachineTeardownRecoveryColumns,
   dropEnvironmentHoldColumns,
@@ -24,6 +26,8 @@ import {
   dropProjectFolderSchema,
   dropThreadSearchOrderIndex,
   rewindThreadFailureKindColumn,
+  rewindHostOwnerThreadColumn,
+  rewindHostMachineKindColumns,
   rewindThreadPurgeStartedColumn,
   dropQueuedMessageSourcesAndCompactFirstColumns,
   dropThreadRunStateTables,
@@ -32,6 +36,7 @@ import {
   dropQueuedMessageEditHeldUntilColumn,
 } from "./helpers/rewind.js";
 
+import { getOwnerUserId } from "../src/data/users.js";
 const SIDEBAR_INSTALLATION_DEFAULTS_MIGRATION_TIMESTAMP = 1790009314673;
 
 it("leaves a fresh migrated database without an installation override", () => {
@@ -71,6 +76,7 @@ describe.each(["project", "thread", "preference"] as const)(
             );
           } else if (kind === "thread") {
             createThread(db, noopNotifier, {
+              createdByUserId: getOwnerUserId(db),
               projectId: PERSONAL_PROJECT_ID,
               providerId: "test-provider",
             });
@@ -103,6 +109,7 @@ describe.each(["project", "thread", "preference"] as const)(
           db.$client.exec("DROP TABLE ui_preference_defaults");
           dropIdleLifecycleIndexes(db);
           rewindThreadPruningWork(db);
+          rewindPluginSourceInstalls(db);
           dropPluginEnabledFollowsDefaultColumn(db);
           dropQueuedMessageEditHeldUntilColumn(db);
           dropMarketplaceSourceGitSubdirectoryColumn(db);
@@ -113,6 +120,7 @@ describe.each(["project", "thread", "preference"] as const)(
           dropServerAccessRouteTables(db);
           dropPluginFailureLabelColumns(db);
           rewindMachineTeardownRecoveryColumns(db);
+          dropAccessCredentialsTable(db);
           dropPluginMarketplaceEnabledColumn(db);
           dropQueuedMessageRecheckAtColumn(db);
           dropProjectFolderSchema(db);
@@ -120,6 +128,8 @@ describe.each(["project", "thread", "preference"] as const)(
           dropEnvironmentHoldColumns(db);
           dropThreadSearchOrderIndex(db);
           rewindThreadFailureKindColumn(db);
+          rewindHostOwnerThreadColumn(db);
+          rewindHostMachineKindColumns(db);
           rewindThreadPurgeStartedColumn(db);
           dropQueuedMessageSourcesAndCompactFirstColumns(db);
           db.$client

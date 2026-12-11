@@ -18,6 +18,7 @@ List and create require exactly one explicit scope:
   bb terminal list --machine <id-or-name> [--cwd <path>]
 
   bb terminal create --thread <thread-id> --command "pnpm dev"
+  bb terminal create --thread <thread-id> --environment <environment-id>
   bb terminal create --environment <environment-id>
   bb terminal create --machine <id-or-name> [--cwd <path>]   (alias: start)
     --host <id-or-name>                   Alias for --machine
@@ -31,9 +32,18 @@ List and create require exactly one explicit scope:
 Machine names are resolved to an explicit machine ID. No scope defaults to the
 server machine, and --cwd is valid only with --machine or --host.
 
-A terminal runs the machine's own shell: $SHELL (then zsh, bash, sh) on macOS
-and Linux; on Windows, PowerShell 7 when `pwsh` is on PATH, otherwise Windows
-PowerShell, otherwise cmd. Write --command in that shell's syntax. To run a
+A thread's terminal opens in the environment the thread runs in. A thread that
+runs in none, such as one whose agent runs on the bb server, gets it in the
+environment it made or attached (`workEnvironmentIds` in `bb thread show
+<thread-id> --json`). With several, create is refused until --environment beside
+--thread names the one to open the terminal in; --environment beside --thread
+is for create only.
+
+A terminal runs the machine's own shell: on macOS and Linux, $SHELL, then the
+account's login shell, then zsh, bash, sh; on Windows, PowerShell 7 when `pwsh`
+is on PATH, otherwise Windows PowerShell, otherwise cmd. POSIX terminals export
+the chosen shell as $SHELL and start it as a login shell, so ~/.zprofile or
+~/.bash_profile applies to both interactive shells and --command. Write --command in that shell's syntax. To run a
 program with arguments without knowing the shell, pass them after `--`
 (`bb terminal create --thread <id> -- pnpm test "my file.ts"`): the machine
 quotes each argument for its own shell. `send --enter` presses Enter (a carriage
@@ -95,7 +105,7 @@ need to inspect logs, refresh the page, or stop the process later.
 
 Run a command and get its result
 
-Use your own shell for commands in your current workspace. Use `bb terminal
+Use your own shell for commands in your current environment. Use `bb terminal
 run` to run a command on another machine or in another environment and get its
 output and exit code in one call. It takes the same scope flags as `create`:
 
