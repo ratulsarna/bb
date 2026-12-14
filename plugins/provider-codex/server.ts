@@ -11,6 +11,13 @@ export default function plugin(bb: BbPluginApi) {
   registerAsyncQuestions(bb);
 
   bb.settings.define({
+    childReportThreads: {
+      type: "string",
+      label: "Temporary child reports",
+      description:
+        "Comma-separated parent thread IDs. Deliver completed child reports as tool output until Codex compacts the conversation. Originals stay in bb. Leave blank to disable.",
+      default: "",
+    },
     memoryEnabled: {
       type: "boolean",
       label: "Codex memory",
@@ -84,6 +91,12 @@ export default function plugin(bb: BbPluginApi) {
     internal_DO_NOT_USE_guidedSignIn: true,
     deriveProviderOptions(context) {
       return {
+        ...(typeof context.settings.childReportThreads === "string" &&
+        context.settings.childReportThreads
+          .split(/[,\s]+/)
+          .includes(context.threadId)
+          ? { bbChildReports: true }
+          : {}),
         memoryEnabled: context.settings.memoryEnabled !== false,
         providerSubagentsEnabled: context.settings.subagentsDisabled !== true,
       };

@@ -10,6 +10,20 @@ The provider requires Codex CLI 0.136.0 or newer. On Codex 0.145.0 and newer,
 `agents.enabled` and overrides `features.multi_agent_v2` to false for BB
 sessions. Older versions retain the legacy subagent settings.
 
+In Codex provider settings, **Temporary child reports** accepts comma-separated
+parent thread IDs. It defaults to empty. Set the list with
+`bb plugin config provider-codex set childReportThreads thr_example` or
+`plugins.updateSettings({ pluginId: "provider-codex", values: { childReportThreads: "thr_example" } })`.
+Use `bb plugin config provider-codex unset childReportThreads` to disable it.
+
+On Codex CLI 0.177.4 or later, an individual completed child report can arrive
+as tool output with retention disabled. It stays available in the current
+context. After compaction, reopen the linked original with
+`bb thread log <child-id> --message <seq>`. Reports over 48,000 characters
+use a bounded excerpt. The parent timeline keeps its usual excerpt.
+User messages, batches, ongoing workflows and requests for attention keep
+their normal delivery. Changing the list affects future deliveries only.
+
 Codex supports structured plan requests, editing and rerunning eligible messages,
 and compaction through the corresponding core `bb thread` commands.
 Stopping a running Codex thread pauses its active Goal, as Codex's own client

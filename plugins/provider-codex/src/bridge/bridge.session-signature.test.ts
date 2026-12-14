@@ -324,6 +324,101 @@ function recordedRequests() {
     .map((line) => schema.parse(JSON.parse(line)));
 }
 
+it.each([false, true])(
+  "correlates reports across a turn boundary without swallowing user input (race %s)",
+  async (finishBeforeReport) => {
+    writeFileSync(
+      scriptPath,
+      JSON.stringify({
+        requestLogPath,
+        initializeResult: { userAgent: "bb/0.177.4 (Linux)" },
+        finishBeforeReport,
+      }),
+    );
+    harness.sendRequest(1, "thread/start", {
+      threadId: THREAD_ID,
+      cwd: workspaceDir,
+      instructionMode: "append",
+      options: FULL_ACCESS_SESSION_OPTIONS,
+    });
+    const { providerThreadId } = z
+      .object({ providerThreadId: z.string() })
+      .parse((await harness.waitForResponse(1)).result);
+    async function send(id: number, text: string, marker: string) {
+      harness.sendRequest(id, id === 2 ? "turn/start" : "turn/steer", {
+        providerThreadId,
+        threadId: THREAD_ID,
+        ...(id === 2 ? {} : { expectedTurnId: "turn-fx-1" }),
+        clientRequestId: `creq_rptwrkzzz${id}`,
+        input: [{ type: "text", text, mentions: [] }],
+        options: {
+          ...FULL_ACCESS_SESSION_OPTIONS,
+          providerOptions: { bbChildReportRequestId: marker },
+        },
+      });
+      expect((await harness.waitForResponse(id)).error).toBeUndefined();
+    }
+    await send(2, "First report", "creq_rptwrkzzz2");
+    await send(3, "Keep this instruction", "creq_rptwrkzzz2");
+    await send(4, "Second report", "creq_rptwrkzzz4");
+    const requests = recordedRequests().filter((entry) =>
+      ["turn/start", "turn/steer"].includes(entry.method),
+    );
+    expect(requests).toMatchObject([
+      {
+        method: "turn/start",
+        params: {
+          input: [],
+          toolOutput: {
+            name: "bb_child_report",
+            output: "First report",
+            retain: false,
+          },
+        },
+      },
+      {
+        method: "turn/steer",
+        params: {
+          expectedTurnId: "turn-fx-1",
+          input: [{ text: "Keep this instruction" }],
+        },
+      },
+      {
+        method: "turn/start",
+        params: {
+          input: [],
+          toolOutput: {
+            name: "bb_child_report",
+            output: "Second report",
+            retain: false,
+          },
+        },
+      },
+    ]);
+    const deltas = harness.messages.flatMap((message) =>
+      message.method === "thread/delta"
+        ? z
+            .object({ deltas: z.array(z.record(z.string(), z.unknown())) })
+            .parse(message.params).deltas
+        : [],
+    );
+    expect(
+      deltas.filter((delta) => delta.kind === "input.accepted"),
+    ).toMatchObject([
+      { clientRequestId: "creq_rptwrkzzz2", providerTurnId: "turn-fx-1" },
+      { clientRequestId: "creq_rptwrkzzz3", providerTurnId: "turn-fx-1" },
+      {
+        clientRequestId: "creq_rptwrkzzz4",
+        providerTurnId: finishBeforeReport ? "turn-fx-2" : "turn-fx-1",
+      },
+    ]);
+    expect(deltas.filter((delta) => delta.kind === "turn.open")).toHaveLength(
+      finishBeforeReport ? 2 : 1,
+    );
+    expect(deltas.filter((delta) => delta.kind === "unhandled")).toEqual([]);
+  },
+);
+
 it("clears Fast for the next turn without replacing the session", async () => {
   harness.sendRequest(1, "thread/start", {
     threadId: THREAD_ID,

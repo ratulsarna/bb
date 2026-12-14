@@ -388,9 +388,12 @@ export function createCodexEventTranslator(
 ) {
   const additionalWorkspaceWriteRoots = options.additionalWorkspaceWriteRoots;
   const eventTranslationState = createCodexEventTranslationState();
-  const nativeTurnStartClientRequestIdsByProviderThreadId = new Map<
+  const pendingStartsByThread = new Map<
     string,
-    ClientTurnRequestId[]
+    {
+      clientRequestId: ClientTurnRequestId;
+      joiningTurnId: string | undefined;
+    }[]
   >();
   const responseHandledTurnsByThreadId = new Map<
     string,
@@ -619,6 +622,7 @@ export function createCodexEventTranslator(
   }
 
   function queueNativeTurnStartClientRequestId(args: {
+    joiningTurnId?: string;
     clientRequestId: ClientTurnRequestId | undefined;
     providerThreadId: string | undefined;
   }): PreparedProviderCommandDispatch | null {
@@ -630,63 +634,22 @@ export function createCodexEventTranslator(
     }
     const clientRequestId = args.clientRequestId;
     const providerThreadId = args.providerThreadId;
-    nativeTurnStartClientRequestIdsByProviderThreadId.set(providerThreadId, [
-      ...(nativeTurnStartClientRequestIdsByProviderThreadId.get(
-        providerThreadId,
-      ) ?? []),
-      clientRequestId,
+    pendingStartsByThread.set(providerThreadId, [
+      ...(pendingStartsByThread.get(providerThreadId) ?? []),
+      { clientRequestId, joiningTurnId: args.joiningTurnId },
     ]);
 
-    return {
-      rollback: () => {
-        removeNativeTurnStartClientRequestId({
-          clientRequestId,
-          providerThreadId,
-        });
-      },
-      claim: () => {
-        const queued =
-          nativeTurnStartClientRequestIdsByProviderThreadId.get(
-            providerThreadId,
-          ) ?? [];
-        if (!queued.includes(clientRequestId)) {
-          return false;
-        }
-        removeNativeTurnStartClientRequestId({
-          clientRequestId,
-          providerThreadId,
-        });
-        return true;
-      },
-    };
-  }
-
-  function removeNativeTurnStartClientRequestId(args: {
-    clientRequestId: ClientTurnRequestId;
-    providerThreadId: string;
-  }): void {
-    const sequences = nativeTurnStartClientRequestIdsByProviderThreadId.get(
-      args.providerThreadId,
-    );
-    if (!sequences || sequences.length === 0) {
-      return;
-    }
-    const nextSequences = [...sequences];
-    const sequenceIndex = nextSequences.indexOf(args.clientRequestId);
-    if (sequenceIndex === -1) {
-      return;
-    }
-    nextSequences.splice(sequenceIndex, 1);
-    if (nextSequences.length === 0) {
-      nativeTurnStartClientRequestIdsByProviderThreadId.delete(
-        args.providerThreadId,
+    const claim = () => {
+      const queued = pendingStartsByThread.get(providerThreadId);
+      const index = queued?.findIndex(
+        (entry) => entry.clientRequestId === clientRequestId,
       );
-      return;
-    }
-    nativeTurnStartClientRequestIdsByProviderThreadId.set(
-      args.providerThreadId,
-      nextSequences,
-    );
+      if (!queued || index === undefined || index < 0) return false;
+      queued.splice(index, 1);
+      if (!queued.length) pendingStartsByThread.delete(providerThreadId);
+      return true;
+    };
+    return { rollback: claim, claim };
   }
 
   function openTurnFromStartResponse(args: {
@@ -696,16 +659,12 @@ export function createCodexEventTranslator(
     turnAlreadyOpen: boolean;
   }): ThreadDelta[] {
     const { providerThreadId, turn, clientRequestId, turnAlreadyOpen } = args;
-    const queued =
-      nativeTurnStartClientRequestIdsByProviderThreadId.get(providerThreadId);
-    if (queued?.[0] !== clientRequestId) {
+    const queued = pendingStartsByThread.get(providerThreadId);
+    if (queued?.[0]?.clientRequestId !== clientRequestId) {
       return [];
     }
     if (turnAlreadyOpen) {
-      removeNativeTurnStartClientRequestId({
-        clientRequestId,
-        providerThreadId,
-      });
+      shiftNativeTurnStartClientRequestId(providerThreadId);
       return [
         { kind: "input.accepted", clientRequestId, providerTurnId: turn.id },
       ];
@@ -780,23 +739,10 @@ export function createCodexEventTranslator(
   function shiftNativeTurnStartClientRequestId(
     providerThreadId: string,
   ): ClientTurnRequestId | undefined {
-    const sequences =
-      nativeTurnStartClientRequestIdsByProviderThreadId.get(providerThreadId);
-    if (!sequences || sequences.length === 0) {
-      return undefined;
-    }
-    const [clientRequestId, ...remainingSequences] = sequences;
-    if (remainingSequences.length === 0) {
-      nativeTurnStartClientRequestIdsByProviderThreadId.delete(
-        providerThreadId,
-      );
-    } else {
-      nativeTurnStartClientRequestIdsByProviderThreadId.set(
-        providerThreadId,
-        remainingSequences,
-      );
-    }
-    return clientRequestId;
+    const queued = pendingStartsByThread.get(providerThreadId);
+    const first = queued?.shift();
+    if (queued?.length === 0) pendingStartsByThread.delete(providerThreadId);
+    return first?.clientRequestId;
   }
 
   function attachAcceptedInputCorrelation(
@@ -805,9 +751,16 @@ export function createCodexEventTranslator(
   ): ThreadDelta[] {
     if (delta.kind === "turn.boundary") {
       if (providerThreadId !== undefined) {
-        nativeTurnStartClientRequestIdsByProviderThreadId.delete(
-          providerThreadId,
-        );
+        const joining = pendingStartsByThread
+          .get(providerThreadId)
+          ?.filter(
+            (entry) =>
+              entry.joiningTurnId !== undefined &&
+              entry.joiningTurnId === delta.providerTurnId,
+          );
+        if (joining?.length)
+          pendingStartsByThread.set(providerThreadId, joining);
+        else pendingStartsByThread.delete(providerThreadId);
       }
       return [delta];
     }
@@ -892,10 +845,7 @@ export function createCodexEventTranslator(
   }
 
   function hasPendingNativeTurnStart(providerThreadId: string): boolean {
-    return (
-      (nativeTurnStartClientRequestIdsByProviderThreadId.get(providerThreadId)
-        ?.length ?? 0) > 0
-    );
+    return (pendingStartsByThread.get(providerThreadId)?.length ?? 0) > 0;
   }
 
   function clearTrackedSubAgentLinks(tracked: CodexTrackedSubAgent): void {
@@ -1747,6 +1697,7 @@ export function createCodexEventTranslator(
     clearExitedChildThreadState,
     configureInjectedTools,
     getThreadGitWritableRoots,
+    hasPendingNativeTurnStart,
     openTurnFromStartResponse,
     prepareTurnStart: queueNativeTurnStartClientRequestId,
     prepareWorkspaceWriteGitRoots,

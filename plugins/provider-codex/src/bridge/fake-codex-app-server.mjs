@@ -639,6 +639,41 @@ async function handleRequest(message) {
       return;
     }
     case "turn/start": {
+      if (params.toolOutput) {
+        const threadId = params.threadId;
+        const active = openTurnIdsByThreadId.get(threadId);
+        if (active && script?.finishBeforeReport) {
+          notify("turn/completed", {
+            threadId,
+            turn: { id: active, status: "completed" },
+          });
+          openTurnIdsByThreadId.delete(threadId);
+        }
+        let turnId = openTurnIdsByThreadId.get(threadId);
+        if (!turnId) {
+          turnId = `turn-fx-${++turnCounter}`;
+          openTurnIdsByThreadId.set(threadId, turnId);
+          notify("turn/started", {
+            threadId,
+            turn: { id: turnId, status: "inProgress" },
+          });
+        }
+        const item = {
+          type: "functionCallOutput",
+          id: "echo",
+          ...params.toolOutput,
+        };
+        notify("item/completed", { threadId, turnId, item });
+        if (script?.finishBeforeReport && active) {
+          notify("turn/completed", {
+            threadId,
+            turn: { id: turnId, status: "completed" },
+          });
+          openTurnIdsByThreadId.delete(threadId);
+        }
+        respond(id, { turn: { id: turnId, status: "inProgress" } });
+        return;
+      }
       if (firstInputText(params.input) === ZERO_WORK_PROMPT_TEXT) {
         respond(id, {});
         return;

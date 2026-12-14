@@ -29,7 +29,7 @@ import {
 } from "./system-message-kind.js";
 import {
   getLastThreadErrorMessage,
-  getTurnFinalOutput,
+  getTurnFinalMessage,
 } from "./thread-data.js";
 import { sliceUtf16Head } from "@bb/text-utils";
 
@@ -43,6 +43,7 @@ const childThreadTurnNotificationBatchItemSchema = z.object({
     title: z.string().nullable(),
   }),
   terminalOutput: z.string().nullable(),
+  messageSequence: z.number().int().positive().optional(),
   turnStatus: threadEventTurnStatusSchema,
   failureContext: z.string().optional(),
   failureReason: z.string().optional(),
@@ -98,6 +99,7 @@ const CHILD_THREAD_OUTCOME_BATCH_UPDATES_SLOT =
   "__BB_CHILD_THREAD_OUTCOME_BATCH_UPDATES__";
 const CHILD_THREAD_MENTION_SLOT = "__BB_CHILD_THREAD_MENTION__";
 const CHILD_THREAD_TERMINAL_OUTPUT_EXCERPT_CHAR_LIMIT = 12_000;
+const CHILD_REPORT_CHAR_LIMIT = 48_000;
 const CHILD_THREAD_FAILURE_REASON_CHAR_LIMIT = 1_000;
 const CHILD_THREAD_INSPECTION_GUIDANCE =
   "Review the thread before deciding next steps.";
@@ -107,6 +109,47 @@ const CHILD_THREAD_RUNNING_WORKFLOW_GUIDANCE =
   "A workflow it started is still running, so this output is not its final result. The thread will report again when the workflow finishes.";
 const CHILD_THREAD_BATCH_RUNNING_WORKFLOW_GUIDANCE =
   "Threads with a workflow still running have not finished; they will report again when their workflow does.";
+
+export function completedChildReport(
+  state: string | null,
+  input: PromptInput[],
+): string | null {
+  if (!state || input.length !== 1 || input[0]?.type !== "text") return null;
+  let stored: unknown;
+  try {
+    stored = JSON.parse(state);
+  } catch {
+    return null;
+  }
+  const parsed = childThreadTurnNotificationBatchSchema.safeParse(stored);
+  if (!parsed.success || parsed.data.length !== 1) return null;
+  const item = parsed.data[0];
+  if (
+    !item ||
+    item.turnStatus !== "completed" ||
+    item.activeWorkflowCount !== 0 ||
+    item.failureContext ||
+    item.interruption ||
+    !item.terminalOutput ||
+    !item.messageSequence
+  )
+    return null;
+  const [original] = buildChildThreadTurnStatusBatchInput({
+    items: parsed.data,
+  });
+  if (original?.type !== "text" || original.text !== input[0].text) return null;
+  const link = `@thread:${item.childThread.id}#msg=${item.messageSequence}`;
+  const output =
+    item.terminalOutput.length <= CHILD_REPORT_CHAR_LIMIT
+      ? item.terminalOutput
+      : formatChildThreadCompletionOutputExcerpt({
+          output: item.terminalOutput,
+          threadId: item.childThread.id,
+        });
+  return renderTemplate("systemMessageChildThreadOutcomeBatch", {
+    updates: `${link} completed:\n\n${output}`,
+  });
+}
 
 function childThreadTurnStatusLabel(
   item: ChildThreadTurnNotificationBatchItem,
@@ -278,11 +321,11 @@ function buildChildThreadBatchStatusLineSegments(
 function getChildThreadCompletionOutput(
   deps: LoggedPendingInteractionWorkSessionDeps,
   args: QueueChildThreadTurnNotificationArgs,
-): string | null {
+) {
   if (args.turnStatus !== "completed" || args.turnId === null) {
     return null;
   }
-  return getTurnFinalOutput(deps.db, {
+  return getTurnFinalMessage(deps.db, {
     threadId: args.childThread.id,
     turnId: args.turnId,
   });
@@ -483,10 +526,12 @@ async function queueChildThreadTurnNotificationBatchItem(
     return;
   }
   const failureReason = getChildThreadFailureReason(deps, args);
+  const message = getChildThreadCompletionOutput(deps, args);
   const item: ChildThreadTurnNotificationBatchItem = {
     activeWorkflowCount: getChildThreadActiveWorkflowCount(deps, args),
     childThread: args.childThread,
-    terminalOutput: getChildThreadCompletionOutput(deps, args),
+    terminalOutput: message?.text ?? null,
+    ...(message ? { messageSequence: message.sequence } : {}),
     turnStatus: args.turnStatus,
     ...(args.failureContext ? { failureContext: args.failureContext } : {}),
     ...(failureReason === null ? {} : { failureReason }),

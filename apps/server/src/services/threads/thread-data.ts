@@ -165,15 +165,15 @@ export function findThreadEvent(
   return parseStoredEventRow(hydrated ?? row);
 }
 
-interface GetTurnFinalOutputArgs {
+interface GetTurnFinalMessageArgs {
   threadId: string;
   turnId: string;
 }
 
-export function getTurnFinalOutput(
+export function getTurnFinalMessage(
   db: DbConnection,
-  args: GetTurnFinalOutputArgs,
-): string | null {
+  args: GetTurnFinalMessageArgs,
+): { text: string; sequence: number } | null {
   const row = getTurnFinalAgentMessageEventRow(db, args);
   if (!row) return null;
   const eventRow = parseStoredEventRow(row);
@@ -182,7 +182,7 @@ export function getTurnFinalOutput(
     eventRow.data.item.type === "agentMessage" &&
     eventRow.data.item.text.trim().length > 0
   ) {
-    return eventRow.data.item.text;
+    return { text: eventRow.data.item.text, sequence: eventRow.seq };
   }
   return null;
 }
@@ -193,7 +193,7 @@ export function getLatestTurnFinalOutput(
 ): string | null {
   const turn = findLastRootStoredTurnStarted(db, { threadId });
   return turn
-    ? getTurnFinalOutput(db, { threadId, turnId: turn.turnId })
+    ? (getTurnFinalMessage(db, { threadId, turnId: turn.turnId })?.text ?? null)
     : null;
 }
 

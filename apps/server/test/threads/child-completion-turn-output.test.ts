@@ -5,7 +5,11 @@ import {
   type HostDaemonEventEnvelope,
 } from "@bb/host-daemon-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { internalAuthHeaders } from "../helpers/commands.js";
+import { getThreadMessage } from "../../src/services/threads/timeline.js";
+import {
+  internalAuthHeaders,
+  listQueuedThreadCommands,
+} from "../helpers/commands.js";
 import {
   seedThread,
   seedThreadFixture,
@@ -157,6 +161,56 @@ async function postChildTurn(
 afterEach(() => vi.useRealTimers());
 
 describe("child completion output is scoped to the completed root turn", () => {
+  it("delivers the complete pinned report while keeping the parent timeline bounded", async () => {
+    await withTestHarness(async (harness) => {
+      const seeded = seedParentAndChild(harness);
+      const { parent, child } = seeded;
+      vi.spyOn(
+        harness.deps.providerRegistry.get(parent.providerId)!,
+        "deriveProviderOptions",
+      ).mockReturnValue({ bbChildReports: true });
+      vi.useFakeTimers();
+      const report = "Evidence ".repeat(1600) + "Blocked on approval.";
+      await postChildTurn(harness, {
+        ...seeded,
+        turn: { turnId: "turn-report", messages: [{ text: report }] },
+      });
+      await vi.waitFor(() =>
+        expect(
+          listQueuedThreadCommands(harness, "turn.submit", parent.id),
+        ).toHaveLength(1),
+      );
+      const [command] = listQueuedThreadCommands(
+        harness,
+        "turn.submit",
+        parent.id,
+      );
+      if (command?.type !== "turn.submit" || command.input[0]?.type !== "text")
+        throw new Error("missing report");
+      expect(command.options.providerOptions.bbChildReportRequestId).toBe(
+        command.requestId,
+      );
+      const text = command.input[0].text;
+      expect(text).toContain(report);
+      const seq = Number(text.match(/#msg=(\d+)/)?.[1]);
+      expect(text).toContain(`@thread:${child.id}#msg=${seq}`);
+      expect(
+        getThreadMessage(harness.db, child, {
+          completedTurnDisplay: "collapse",
+          includeClearedContextHistory: true,
+          maxSeq: listEvents(harness.db, { threadId: child.id }).at(-1)!
+            .sequence,
+          seq,
+          before: 0,
+          after: 0,
+        }).message.text,
+      ).toBe(report);
+      expect(readParentNotices(harness, parent.id)[0]?.text).toContain(
+        "output truncated",
+      );
+    });
+  });
+
   it("does not repeat a previous result for later turns without output", async () => {
     await withTestHarness(async (harness) => {
       const notices = await runChildTurns(harness, [

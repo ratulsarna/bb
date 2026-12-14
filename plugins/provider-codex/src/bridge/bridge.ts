@@ -491,6 +491,7 @@ interface CodexBridgeSession {
   constructionSignature: string;
   grantedWriteRoots: string[];
   environmentHash: string;
+  supportsToolOutput: boolean;
   turnPermissionSettings: ReturnType<typeof toCodexPermissionSettings>;
   openCodexTurnIds: Set<string>;
   responseOpenedTurns: Map<string, ResponseOpenedTurn>;
@@ -562,6 +563,7 @@ function releaseSession(session: CodexBridgeSession): Promise<void> {
 
 const codexProviderOptionsSchema = z
   .object({
+    bbChildReportRequestId: z.string().optional(),
     memoryEnabled: z.boolean().optional(),
     providerSubagentsEnabled: z.boolean().optional(),
     additionalWorkspaceWriteRoots: z.array(z.string()).optional(),
@@ -569,6 +571,7 @@ const codexProviderOptionsSchema = z
   .passthrough();
 
 interface DecodedCodexOptions {
+  childReportRequestId: string | null;
   sessionOptions: CodexSessionOptions;
   additionalWorkspaceWriteRoots: string[];
   daybreak: boolean | null;
@@ -581,6 +584,7 @@ function decodeCodexOptions(
     options.providerOptions ?? {},
   );
   return {
+    childReportRequestId: decoded.bbChildReportRequestId ?? null,
     sessionOptions: {
       ...options,
       ...(decoded.memoryEnabled !== undefined
@@ -713,6 +717,13 @@ function announceSessionIdentity(
   sendThreadDeltas(session, buffered);
 }
 
+const childReportEchoSchema = z.object({
+  item: z.object({
+    type: z.literal("functionCallOutput"),
+    name: z.literal("bb_child_report"),
+  }),
+});
+
 const codexThreadStartedNotificationSchema = z
   .object({ thread: z.object({ id: z.string().min(1) }).passthrough() })
   .passthrough();
@@ -742,6 +753,11 @@ async function handleChildNotification(
   if (!session) {
     return;
   }
+  if (
+    (method === "item/started" || method === "item/completed") &&
+    childReportEchoSchema.safeParse(params).success
+  )
+    return;
   if (method === "thread/started") {
     const parsed = codexThreadStartedNotificationSchema.safeParse(params);
     if (parsed.success) {
@@ -1146,9 +1162,7 @@ const initializeChildResultSchema = z.object({
   userAgent: z.string().optional(),
 });
 
-async function initializeChild(
-  connection: CodexAppServerConnection,
-): Promise<boolean> {
+async function initializeChild(connection: CodexAppServerConnection) {
   const result = await connection.request({
     method: "initialize",
     params: CODEX_INITIALIZE_PARAMS,
@@ -1166,7 +1180,12 @@ async function initializeChild(
   const version = versionFrom(
     result.userAgent?.match(/^[^/\s]+\/(\S+)/)?.[1] ?? null,
   );
-  return version !== null && compareVersions(version, "0.145.0") >= 0;
+  return {
+    supportsAgentsEnabled:
+      version !== null && compareVersions(version, "0.145.0") >= 0,
+    supportsToolOutput:
+      version !== null && compareVersions(version, "0.177.4") >= 0,
+  };
 }
 
 const codexThreadIdentityResultSchema = z
@@ -1430,6 +1449,7 @@ async function constructThreadSession(
     releasePromise: null,
     goalStatus: existing?.goalStatus ?? null,
     stopsRequested: 0,
+    supportsToolOutput: false,
   };
   sessionsByBbThreadId.set(args.threadId, session);
   if (existing) {
@@ -1479,7 +1499,9 @@ async function constructThreadSession(
   session.connection = connection;
 
   try {
-    const supportsAgentsEnabled = await initializeChild(connection);
+    const { supportsAgentsEnabled, supportsToolOutput } =
+      await initializeChild(connection);
+    session.supportsToolOutput = supportsToolOutput;
 
     const preparedGitRoots = translator.prepareWorkspaceWriteGitRoots({
       supportsAgentsEnabled,
@@ -1707,6 +1729,7 @@ function registerResumableSession(session: CodexBridgeSession): void {
     releasePromise: null,
     goalStatus: session.goalStatus,
     stopsRequested: 0,
+    supportsToolOutput: false,
   });
 }
 
@@ -2239,6 +2262,29 @@ async function resolveCodexSkillInput(
   );
 }
 
+function childReportToolOutput(
+  session: CodexBridgeSession,
+  params: TurnStartParamsShape,
+  decoded: DecodedCodexOptions,
+) {
+  if (decoded.childReportRequestId !== params.clientRequestId) return null;
+  const [input] = params.input;
+  if (
+    !session.supportsToolOutput ||
+    !session.codexThreadId ||
+    session.translator.hasPendingNativeTurnStart(session.codexThreadId) ||
+    params.input.length !== 1 ||
+    input?.type !== "text" ||
+    input.mentions?.length
+  ) {
+    process.stderr.write(
+      "Codex child report delivery unavailable for this turn. Sending ordinary text.\n",
+    );
+    return null;
+  }
+  return { name: "bb_child_report", output: input.text, retain: false };
+}
+
 async function handleTurnStart(
   id: string | number,
   params: TurnStartParamsShape,
@@ -2264,6 +2310,7 @@ async function handleTurnStart(
   const input: PromptInput[] = params.input;
   const decoded = decodeCodexOptions(params.options);
 
+  const toolOutput = childReportToolOutput(session, params, decoded);
   const prepared = session.translator.prepareTurnStart({
     clientRequestId: params.clientRequestId,
     providerThreadId: codexThreadId,
@@ -2330,7 +2377,9 @@ async function handleTurnStart(
           method: "turn/start",
           params: {
             threadId: codexThreadId,
-            input: await resolveCodexSkillInput(session, input),
+            ...(toolOutput
+              ? { input: [], toolOutput }
+              : { input: await resolveCodexSkillInput(session, input) }),
             approvalPolicy: permissionSettings.approvalPolicy,
             approvalsReviewer: permissionSettings.approvalsReviewer,
             sandboxPolicy: permissionSettings.sandboxPolicy,
@@ -2426,15 +2475,58 @@ async function handleTurnSteer(
       await handleTurnStart(id, params);
       return;
     }
-    await session.connection.request({
-      method: "turn/steer",
-      params: {
-        threadId: session.codexThreadId,
-        expectedTurnId: params.expectedTurnId,
-        input: await resolveCodexSkillInput(session, params.input),
-      },
-      resultSchema: ignoredChildResultSchema,
-    });
+    const toolOutput = childReportToolOutput(session, params, decoded);
+    if (toolOutput) {
+      if (!session.openCodexTurnIds.has(params.expectedTurnId)) {
+        rejectStaleSteer(id, "The turn to steer is no longer active");
+        return;
+      }
+      const prepared = session.translator.prepareTurnStart({
+        clientRequestId: params.clientRequestId,
+        providerThreadId: session.codexThreadId,
+        joiningTurnId: params.expectedTurnId,
+      });
+      const result = await session.connection
+        .request({
+          method: "turn/start",
+          params: { threadId: session.codexThreadId, input: [], toolOutput },
+          resultSchema: codexTurnStartResultSchema,
+        })
+        .catch((error: unknown) => {
+          prepared?.rollback();
+          throw error;
+        });
+      if (result.turn.id !== params.expectedTurnId) {
+        await waitForCodexTurnSettlement(
+          session,
+          params.expectedTurnId,
+          INTERRUPT_SETTLEMENT_TIMEOUT_MS,
+        );
+        settleAcceptedDispatch({
+          clientRequestId: params.clientRequestId,
+          compaction: false,
+          prepared,
+          session,
+          result,
+        });
+        sendResult(id, { threadId: params.threadId });
+        return;
+      }
+      if (!prepared?.claim()) {
+        sendResult(id, { threadId: params.threadId });
+        return;
+      }
+    } else {
+      await session.connection.request({
+        method: "turn/steer",
+        params: {
+          threadId: session.codexThreadId,
+          expectedTurnId: params.expectedTurnId,
+          input: await resolveCodexSkillInput(session, params.input),
+        },
+        resultSchema: ignoredChildResultSchema,
+      });
+    }
     sendThreadDeltas(session, [
       {
         kind: "input.accepted",

@@ -971,6 +971,11 @@ async function runDispatchAttemptWithAdmission(
       thread,
       trigger: args.trigger,
       ...(systemNotice !== null ? { systemNotice } : {}),
+      ...(systemNotice?.kind === "child-completed" &&
+      claimed?.length === 1 &&
+      claimed[0]?.coalesceState
+        ? { childReportState: claimed[0].coalesceState }
+        : {}),
       ...(args.retryOf !== undefined ? { retryOf: args.retryOf } : {}),
       beforeAppendInTransaction: ({ tx }) => {
         if (getThread(tx, thread.id)?.status !== thread.status) {

@@ -14,6 +14,8 @@ import {
   flattenPromptInputGroups,
   isStandaloneBuiltinClearCommand,
 } from "@bb/domain";
+import type { HostDaemonCommand } from "@bb/host-daemon-contract";
+import { completedChildReport } from "./child-thread-notifications.js";
 import type { SendMessageRequest } from "@bb/server-contract";
 import { renderTemplate } from "@bb/templates";
 import type {
@@ -112,8 +114,40 @@ interface SendThreadMessageArgs {
   payload: SendThreadMessagePayload;
   senderUserId: string | null;
   systemNotice?: QueuedMessageSystemNotice;
+  childReportState?: string;
   thread: Thread;
   trigger: SendThreadMessageTrigger;
+}
+
+type LiveTurnCommand = Extract<
+  HostDaemonCommand,
+  { type: "turn.submit" | "thread.start" }
+>;
+
+function withChildReport(
+  command: LiveTurnCommand,
+  state: string | undefined,
+): LiveTurnCommand {
+  const { providerOptions } = command.options;
+  if (
+    !state ||
+    providerOptions.bbChildReports !== true ||
+    command.inputGroups !== undefined
+  )
+    return command;
+  const report = completedChildReport(state, command.input);
+  if (!report) return command;
+  return {
+    ...command,
+    input: [{ type: "text", text: report, mentions: [] }],
+    options: {
+      ...command.options,
+      providerOptions: {
+        ...providerOptions,
+        bbChildReportRequestId: command.requestId,
+      },
+    },
+  };
 }
 
 interface ResolveMessageSenderArgs {
@@ -792,7 +826,7 @@ async function sendThreadMessageWithoutContextClear(
     const onHistoryReplacementSettled =
       args.historyReplacement?.onCommandSettled;
     startLiveHostCommand(deps, {
-      command: command.command,
+      command: withChildReport(command.command, args.childReportState),
       hostId: readyEnvironment.hostId,
       timeoutMs: LIVE_DAEMON_COMMAND_TIMEOUT_MS,
       ...(onHistoryReplacementSettled !== undefined
@@ -876,7 +910,7 @@ async function sendThreadMessageWithoutContextClear(
   );
   finishThreadLifecycleInBackground(deps, queuedRequest.lifecycle);
   startLiveHostCommand(deps, {
-    command,
+    command: withChildReport(command, args.childReportState),
     hostId: readyEnvironment.hostId,
     timeoutMs: LIVE_DAEMON_COMMAND_TIMEOUT_MS,
     onError: ({ error }) => {
