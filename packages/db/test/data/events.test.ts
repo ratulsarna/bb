@@ -17,6 +17,7 @@ import {
 } from "@bb/domain";
 import {
   createConnection,
+  isCleanReadOnlySnapshot,
   type SlowDbQueryLogFields,
 } from "../../src/connection.js";
 import { migrate } from "../../src/migrate.js";
@@ -2779,10 +2780,207 @@ describe("events", () => {
             )
             .map((row) => row.sequence),
         ).toEqual([2]);
+
+        db1.transaction(() => {
+          db2.$client
+            .prepare(
+              "UPDATE events SET data = ? WHERE thread_id = ? AND sequence = ?",
+            )
+            .run(
+              JSON.stringify({
+                kind: "provider-codex/noise",
+                payload: { seq: 2, reverted: true },
+              }),
+              thread.id,
+              2,
+            );
+
+          expect(
+            listLatestThreadStateEventRowsByKinds(db1, {
+              threadId: thread.id,
+              kinds: ["provider-codex/goal"],
+            }).map((row) => row.sequence),
+          ).toEqual([1]);
+        });
+
+        db1.transaction(() => {
+          insertEvents(db2, noopNotifier, [
+            makeState(3, "provider-codex/goal"),
+          ]);
+
+          expect(
+            listLatestThreadStateEventRowsByKinds(db1, {
+              threadId: thread.id,
+              kinds: ["provider-codex/goal"],
+            }).map((row) => row.sequence),
+          ).toEqual([3]);
+        });
       } finally {
         db1.$client.close();
         db2.$client.close();
         rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("recovers clean read-only snapshot tracking immediately after a rolled-back write or savepoint rollback", () => {
+      const queries: SlowDbQueryLogFields[] = [];
+      const db = createMigratedConnection({
+        slowQueryThresholdMs: 0,
+        slowQueryLogger: {
+          info(fields) {
+            queries.push(fields);
+          },
+        },
+      });
+      try {
+        const host = upsertHost(db, noopNotifier, { name: "sp-host" });
+        const { project } = createProject(db, noopNotifier, {
+          name: "sp-project",
+          source: { type: "local_path", hostId: host.id, path: "/tmp/sp" },
+        });
+        const thread = createThread(db, noopNotifier, {
+          createdByUserId: getOwnerUserId(db),
+          projectId: project.id,
+          providerId: "codex",
+        });
+        const makeState = (sequence: number, kind: string) => ({
+          threadId: thread.id,
+          sequence,
+          type: "thread/extensionState/updated" as const,
+          ...threadEventFields,
+          providerThreadId: "provider-thread-1",
+          data: JSON.stringify({ kind, payload: { seq: sequence } }),
+        });
+
+        insertEvents(db, noopNotifier, [
+          makeState(1, "provider-codex/goal"),
+          ...Array.from({ length: 40 }, (_, index) =>
+            makeState(index + 2, "provider-codex/noise"),
+          ),
+        ]);
+
+        const kinds = ["provider-codex/goal"];
+
+        expect(
+          db
+            .transaction((tx) => {
+              expect(isCleanReadOnlySnapshot(tx)).toBe(true);
+              return listLatestThreadStateEventRowsByKinds(tx, {
+                threadId: thread.id,
+                kinds,
+              });
+            })
+            .map((row) => row.sequence),
+        ).toEqual([1]);
+
+        expect(() =>
+          db.transaction((tx) => {
+            insertEvents(db, noopNotifier, [
+              makeState(42, "provider-codex/goal"),
+            ]);
+            expect(isCleanReadOnlySnapshot(tx)).toBe(false);
+            expect(
+              listLatestThreadStateEventRowsByKinds(tx, {
+                threadId: thread.id,
+                kinds,
+              }).map((row) => row.sequence),
+            ).toEqual([42]);
+            throw new Error("rollback write tx");
+          }),
+        ).toThrow("rollback write tx");
+
+        queries.length = 0;
+        expect(
+          db
+            .transaction((tx) => {
+              expect(isCleanReadOnlySnapshot(tx)).toBe(true);
+              expect(isCleanReadOnlySnapshot(db)).toBe(true);
+              return listLatestThreadStateEventRowsByKinds(tx, {
+                threadId: thread.id,
+                kinds,
+              });
+            })
+            .map((row) => row.sequence),
+        ).toEqual([1]);
+        expect(
+          queries.some(
+            (q) =>
+              q.sql.includes("events_thread_state_thread_sequence_idx") &&
+              q.sql.includes('"sequence" > ?'),
+          ),
+        ).toBe(false);
+
+        db.transaction((tx) => {
+          expect(isCleanReadOnlySnapshot(tx)).toBe(true);
+          expect(() =>
+            tx.transaction((nested) => {
+              insertEvents(db, noopNotifier, [
+                makeState(42, "provider-codex/goal"),
+              ]);
+              expect(isCleanReadOnlySnapshot(nested)).toBe(false);
+              throw new Error("rollback savepoint");
+            }),
+          ).toThrow("rollback savepoint");
+
+          expect(isCleanReadOnlySnapshot(tx)).toBe(false);
+          expect(isCleanReadOnlySnapshot(db)).toBe(false);
+          expect(
+            listLatestThreadStateEventRowsByKinds(tx, {
+              threadId: thread.id,
+              kinds,
+            }).map((row) => row.sequence),
+          ).toEqual([1]);
+        });
+
+        db.transaction((tx) => {
+          db.$client.exec("SAVEPOINT raw_sp");
+          insertEvents(db, noopNotifier, [
+            makeState(42, "provider-codex/goal"),
+          ]);
+          db.$client.exec("ROLLBACK TO SAVEPOINT raw_sp");
+          db.$client.exec("RELEASE SAVEPOINT raw_sp");
+          expect(isCleanReadOnlySnapshot(tx)).toBe(false);
+          expect(
+            listLatestThreadStateEventRowsByKinds(tx, {
+              threadId: thread.id,
+              kinds,
+            }).map((row) => row.sequence),
+          ).toEqual([1]);
+        });
+
+        db.$client.exec("BEGIN");
+        try {
+          insertEvents(db, noopNotifier, [
+            makeState(42, "provider-codex/goal"),
+          ]);
+          expect(isCleanReadOnlySnapshot(db)).toBe(false);
+          db.transaction((tx) => {
+            expect(isCleanReadOnlySnapshot(tx)).toBe(false);
+            expect(isCleanReadOnlySnapshot(db)).toBe(false);
+            expect(
+              listLatestThreadStateEventRowsByKinds(tx, {
+                threadId: thread.id,
+                kinds,
+              }).map((row) => row.sequence),
+            ).toEqual([42]);
+          });
+        } finally {
+          db.$client.exec("ROLLBACK");
+        }
+
+        expect(
+          db
+            .transaction((tx) => {
+              expect(isCleanReadOnlySnapshot(tx)).toBe(true);
+              return listLatestThreadStateEventRowsByKinds(tx, {
+                threadId: thread.id,
+                kinds,
+              });
+            })
+            .map((row) => row.sequence),
+        ).toEqual([1]);
+      } finally {
+        db.$client.close();
       }
     });
   });

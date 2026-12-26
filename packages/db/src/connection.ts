@@ -498,7 +498,8 @@ export function createConnection(
   }
   db.transaction = (work, config) =>
     transactionCallbacks(() => {
-      const ownsTracking = transactionStartTotalChanges.get(db) === null;
+      const ownsTracking =
+        !sqlite.inTransaction && transactionStartTotalChanges.get(db) === null;
       if (ownsTracking) {
         transactionStartTotalChanges.set(db, readTotalChanges());
       }
