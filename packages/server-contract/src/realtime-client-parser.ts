@@ -374,8 +374,19 @@ export function realtimeSubscriptionTargetKey(
   }
 }
 
+export interface PongRevisions {
+  serverEpoch: string;
+  stateRevision: number;
+  pluginsRevision: number;
+}
+
+export interface ParsedPongMessage {
+  type: "pong";
+  revisions?: PongRevisions;
+}
+
 export type ParsedRealtimeMessage =
-  | { type: "pong" }
+  | ParsedPongMessage
   | ReceivedThreadTimelineSignal
   | ThreadOpenSignal
   | ThreadPaneActionSignal
@@ -784,6 +795,31 @@ export function parseChangedMessage(value: unknown): ChangedMessageParseResult {
   }
 }
 
+function parsePongRevisions(value: unknown): PongRevisions | undefined {
+  if (
+    !isPlainObject(value) ||
+    !isNonEmptyString(value.serverEpoch) ||
+    !isNonNegativeSafeInteger(value.stateRevision) ||
+    !isNonNegativeSafeInteger(value.pluginsRevision)
+  ) {
+    return undefined;
+  }
+  return {
+    serverEpoch: value.serverEpoch,
+    stateRevision: value.stateRevision,
+    pluginsRevision: value.pluginsRevision,
+  };
+}
+
+function parsePongMessage(value: Record<string, unknown>): RealtimeParseResult {
+  const revisions = parsePongRevisions(value.revisions);
+  return {
+    success: true,
+    data:
+      revisions !== undefined ? { type: "pong", revisions } : { type: "pong" },
+  };
+}
+
 export function parseRealtimeMessage(
   parsed: unknown,
 ): RealtimeParseResult | null {
@@ -792,7 +828,7 @@ export function parseRealtimeMessage(
   }
   switch (parsed.type) {
     case "pong":
-      return { success: true, data: { type: "pong" } };
+      return parsePongMessage(parsed);
     case "thread-timeline":
       return parseThreadTimelineSignal(parsed);
     case "thread-open":

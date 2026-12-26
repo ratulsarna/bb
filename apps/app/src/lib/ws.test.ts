@@ -1653,4 +1653,68 @@ describe("parseRealtimeMessage parity", () => {
       }
     }
   });
+
+  it("preserves optional valid pong revisions and drops invalid revisions", () => {
+    expect(parseRealtimeMessage({ type: "pong" })).toEqual({
+      success: true,
+      data: { type: "pong" },
+    });
+    expect(
+      parseRealtimeMessage({
+        type: "pong",
+        revisions: {
+          serverEpoch: "ep_1",
+          stateRevision: 3,
+          pluginsRevision: 2,
+        },
+      }),
+    ).toEqual({
+      success: true,
+      data: {
+        type: "pong",
+        revisions: {
+          serverEpoch: "ep_1",
+          stateRevision: 3,
+          pluginsRevision: 2,
+        },
+      },
+    });
+    expect(
+      parseRealtimeMessage({
+        type: "pong",
+        revisions: {
+          serverEpoch: "ep_0",
+          stateRevision: 0,
+          pluginsRevision: 0,
+          ignored: true,
+        },
+      }),
+    ).toEqual({
+      success: true,
+      data: {
+        type: "pong",
+        revisions: {
+          serverEpoch: "ep_0",
+          stateRevision: 0,
+          pluginsRevision: 0,
+        },
+      },
+    });
+    for (const invalidRevisions of [
+      null,
+      "bad",
+      {},
+      { serverEpoch: "", stateRevision: 3, pluginsRevision: 2 },
+      { serverEpoch: "ep_1", stateRevision: -1, pluginsRevision: 2 },
+      { serverEpoch: "ep_1", stateRevision: 1.5, pluginsRevision: 2 },
+      { serverEpoch: "ep_1", stateRevision: 3, pluginsRevision: -1 },
+    ]) {
+      expect(
+        parseRealtimeMessage({ type: "pong", revisions: invalidRevisions }),
+      ).toEqual({
+        success: true,
+        data: { type: "pong" },
+      });
+    }
+  });
 });
