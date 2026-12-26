@@ -194,13 +194,25 @@ export function buildThreadTitleMentionResources(
 export function useSidebarThreadTitleMentionResources(
   navigation: ThreadTitleMentionNavigationSource | undefined,
 ): ThreadTitleMentionResources {
-  const [resources, setResources] = useState(() =>
-    buildThreadTitleMentionResources(navigation, EMPTY_TITLE_MENTION_RESOURCES),
+  const [state, setState] = useState<{
+    navigation: ThreadTitleMentionNavigationSource | undefined;
+    resources: ThreadTitleMentionResources;
+  }>(() => ({
+    navigation,
+    resources: buildThreadTitleMentionResources(
+      navigation,
+      EMPTY_TITLE_MENTION_RESOURCES,
+    ),
+  }));
+  const resources = useMemo(
+    () =>
+      Object.is(navigation, state.navigation)
+        ? state.resources
+        : buildThreadTitleMentionResources(navigation, state.resources),
+    [navigation, state.navigation, state.resources],
   );
-  const next = buildThreadTitleMentionResources(navigation, resources);
-  if (next !== resources) {
-    setResources(next);
-    return next;
+  if (!Object.is(navigation, state.navigation)) {
+    setState({ navigation, resources });
   }
   return resources;
 }

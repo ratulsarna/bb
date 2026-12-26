@@ -623,8 +623,11 @@ describe.each(SURFACES)("typing in the $name", (surface) => {
 
     expect(textarea.value).toBe("Draft text!!!");
     const historyAfter = minimalComposerLastRender.renderer?.input.history;
-    expect(historyAfter).not.toBe(historyBefore);
+    expect(historyAfter).toBe(historyBefore);
     expect(historyAfter?.currentDraft.text).toBe("Draft text!!!");
+    expect(renderRecorder.propsOf("ComposerRendererHostProvider")).toHaveLength(
+      0,
+    );
     expect(renderRecorder.propsOf("MinimalComposer")).toHaveLength(3);
     expect(
       renderRecorder

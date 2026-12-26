@@ -133,6 +133,7 @@ export function AppCommandProvider({ children }: { children: ReactNode }) {
   );
   const sequenceRef = useRef(0);
   const availabilityListenersRef = useRef(new Set<() => void>());
+  const availabilityNotifyScheduledRef = useRef(false);
   const attemptedEventsRef = useRef(new WeakSet<KeyboardEvent>());
 
   useEffect(() => {
@@ -229,7 +230,17 @@ export function AppCommandProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const notifyAvailabilityChanged = useCallback(() => {
-    for (const listener of availabilityListenersRef.current) listener();
+    if (
+      availabilityNotifyScheduledRef.current ||
+      availabilityListenersRef.current.size === 0
+    ) {
+      return;
+    }
+    availabilityNotifyScheduledRef.current = true;
+    queueMicrotask(() => {
+      availabilityNotifyScheduledRef.current = false;
+      for (const listener of availabilityListenersRef.current) listener();
+    });
   }, []);
 
   const registerHandler = useCallback<

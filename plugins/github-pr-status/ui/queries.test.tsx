@@ -3,13 +3,20 @@
 import { cleanup, render, renderHook } from "@testing-library/react";
 import type { EnvironmentPullRequest, PullRequest } from "../contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useEnvironmentPullRequest } from "./queries";
+import { useEnvironmentPullRequest, usePullRequestActions } from "./queries";
+import {
+  DEFAULT_REFRESH_ON_SHOW_COOLDOWN_MS,
+  resetRefreshOnShowCooldownsForTest,
+} from "./refetch-on-show";
 
 const keyedQuery = vi.hoisted(() => ({
   data: {} as Record<string, EnvironmentPullRequest>,
   refetch: vi.fn(async (_keys: readonly string[]) => {}),
   refresh: vi.fn(async (_input: { environmentId: string }) => ({
     ok: true as const,
+  })),
+  markReady: vi.fn(async (_input: { environmentId: string }) => ({
+    message: "Ready",
   })),
 }));
 
@@ -25,7 +32,9 @@ vi.mock("@get-bb/plugin-sdk/app", () => ({
     mutate:
       options.method === "refresh"
         ? (input: { environmentId: string }) => keyedQuery.refresh(input)
-        : vi.fn(),
+        : options.method === "markReady"
+          ? (input: { environmentId: string }) => keyedQuery.markReady(input)
+          : vi.fn(async () => ({ message: "Done" })),
     isPending: false,
   }),
 }));
@@ -72,8 +81,11 @@ async function showPage(): Promise<void> {
 
 afterEach(() => {
   cleanup();
+  resetRefreshOnShowCooldownsForTest();
+  vi.restoreAllMocks();
   keyedQuery.refetch.mockClear();
   keyedQuery.refresh.mockClear();
+  keyedQuery.markReady.mockClear();
   keyedQuery.data = {};
 });
 
@@ -118,7 +130,9 @@ describe("useEnvironmentPullRequest refreshes", () => {
     }
   });
 
-  it("re-checks only when an environment starts showing, not for each extra view", async () => {
+  it("re-checks only when an environment starts showing, throttles rapid revisits within TTL, and refreshes again after TTL", async () => {
+    let now = 100_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
     keyedQuery.data = { "env-shared": row("open") };
     const banner = renderHook(() => useEnvironmentPullRequest("env-shared"));
     await settle();
@@ -131,7 +145,62 @@ describe("useEnvironmentPullRequest refreshes", () => {
     banner.unmount();
     infoRow.unmount();
     await settle();
+
+    now += 1_000;
+    const revisitSoon = renderHook(() =>
+      useEnvironmentPullRequest("env-shared"),
+    );
+    await settle();
+    expect(keyedQuery.refresh).toHaveBeenCalledTimes(1);
+    revisitSoon.unmount();
+    await settle();
+
+    now += DEFAULT_REFRESH_ON_SHOW_COOLDOWN_MS;
     renderHook(() => useEnvironmentPullRequest("env-shared"));
+    await settle();
+    expect(keyedQuery.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("refreshes a different environment immediately during another environment's cooldown", async () => {
+    let now = 200_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const first = renderHook(() => useEnvironmentPullRequest("env-a"));
+    await settle();
+    first.unmount();
+    await settle();
+
+    now += 1_000;
+    const second = renderHook(() => useEnvironmentPullRequest("env-b"));
+    await settle();
+    second.unmount();
+    await settle();
+
+    now += 1_000;
+    renderHook(() => useEnvironmentPullRequest("env-a"));
+    await settle();
+
+    expect(keyedQuery.refresh.mock.calls).toEqual([
+      [{ environmentId: "env-a" }],
+      [{ environmentId: "env-b" }],
+    ]);
+  });
+
+  it("bypasses the cooldown after a pull request mutation for that environment", async () => {
+    let now = 300_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const first = renderHook(() => useEnvironmentPullRequest("env-mutated"));
+    await settle();
+    expect(keyedQuery.refresh).toHaveBeenCalledTimes(1);
+
+    const actions = renderHook(() => usePullRequestActions("env-mutated"));
+    await actions.result.current.markReady();
+
+    first.unmount();
+    actions.unmount();
+    await settle();
+
+    now += 500;
+    renderHook(() => useEnvironmentPullRequest("env-mutated"));
     await settle();
     expect(keyedQuery.refresh).toHaveBeenCalledTimes(2);
   });

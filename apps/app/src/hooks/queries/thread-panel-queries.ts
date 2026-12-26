@@ -22,7 +22,10 @@ import {
   shouldRetryTransientReadQuery,
   TRANSIENT_READ_RETRY_DELAY_MS,
 } from "./query-helpers";
-import { REALTIME_OWNED_MOUNT_BASELINE_QUERY_POLICY } from "./query-policies";
+import {
+  REALTIME_OWNED_MOUNT_BASELINE_QUERY_POLICY,
+  REALTIME_OWNED_STATIC_CACHE_QUERY_POLICY,
+} from "./query-policies";
 import {
   threadQueuedMessagesQueryKey,
   threadStorageFilesQueryKey,
@@ -194,6 +197,7 @@ export function useThreadConversationOutline(
       return sdk.threads.conversationOutline({ threadId, role, signal });
     },
     enabled,
+    ...REALTIME_OWNED_STATIC_CACHE_QUERY_POLICY,
     refetchOnMount: options?.refetchOnMount ?? true,
     ...(options?.staleTime === undefined
       ? {}

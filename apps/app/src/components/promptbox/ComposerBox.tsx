@@ -5,7 +5,6 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
-  useSyncExternalStore,
   useMemo,
   useRef,
   useState,
@@ -49,6 +48,7 @@ import {
   composerViewDraft,
   PluginComposerHostProvider,
   PluginComposerViewProvider,
+  useComposerDraftSelector,
   useOptionalPluginComposerStaticView,
   usePluginComposerHost,
   usePluginComposerStaticViewModel,
@@ -269,6 +269,7 @@ function composerSubmission(
 interface RetiredComposerRendererMembers {
   view: ComposerView;
   key: string;
+  initialDraft: ReturnType<typeof composerDraftFromPromptDraft>;
   input: ExperimentalComposerInput & RetiredComposerInputMembers;
 }
 
@@ -303,6 +304,37 @@ function composerVoice(
 const DEFAULT_MENTION_TRIGGERS: readonly PluginMentionTrigger[] = [
   DEFAULT_PLUGIN_MENTION_TRIGGER,
 ];
+
+const EMPTY_TEXT_EFFECTS: readonly ComposerTextEffectSource[] = [];
+
+const COMPOSER_CLIPBOARD = {
+  readMessage: readMessageClipboardHtml,
+  readMessageImage: readMessageClipboardImage,
+} as const;
+
+function showComposerError(message: string): void {
+  appToast.error(message);
+}
+
+function resolveComposerAttachmentSrc(
+  path: string,
+  projectId?: string,
+): string {
+  return (
+    getLocalAttachmentPreviewSrc(path) ??
+    toUserAttachmentImageSrc(path, projectId)
+  );
+}
+
+function selectDraftAttachments(
+  draft: PromptDraftState,
+): PromptDraftAttachment[] {
+  return draft.attachments;
+}
+
+function selectDraftHasInput(draft: PromptDraftState): boolean {
+  return draft.text.trim().length > 0 || draft.attachments.length > 0;
+}
 
 interface MentionLinkSources {
   resolveLink: PromptMentionLinkResolver | undefined;
@@ -395,18 +427,35 @@ function promptDraftAttachmentFromComposer(
   return { ...attachment };
 }
 
+function defineLiveProperty<T extends object, K extends string, V>(
+  target: T,
+  key: K,
+  read: () => V,
+): T & Record<K, V> {
+  return Object.defineProperty(target, key, {
+    enumerable: true,
+    get: read,
+  }) as T & Record<K, V>;
+}
+
 function composerHistory(
   history: HistoryConfig | undefined,
-  currentDraft: PromptDraftState,
+  draftStore: ComposerDraftStore,
 ): ExperimentalComposerHistory | undefined {
   if (history === undefined) return undefined;
-  return {
-    currentDraft: composerDraftFromPromptDraft(currentDraft),
-    entries: history.entries.map(composerDraftFromPromptDraft),
-    onSelectEntry: (draft) =>
-      history.onSelectEntry(promptDraftFromComposerDraft(draft)),
-    resetKey: history.resetKey,
-  };
+  const entries = history.entries.map(composerDraftFromPromptDraft);
+  const onSelectEntry: ExperimentalComposerHistory["onSelectEntry"] = (draft) =>
+    history.onSelectEntry(promptDraftFromComposerDraft(draft));
+  const resetKey = history.resetKey;
+  return defineLiveProperty(
+    {
+      entries,
+      onSelectEntry,
+      resetKey,
+    },
+    "currentDraft",
+    () => composerDraftFromPromptDraft(draftStore.getCurrent()),
+  );
 }
 
 function assignRef<T>(ref: Ref<T> | undefined, value: T | null): void {
@@ -470,16 +519,11 @@ function useComposerRendererHostApi({
     view.scope.kind,
     mountsScopedContributions,
   );
-  const draft = useSyncExternalStore(
-    draftStore.subscribeDraft,
-    draftStore.getCurrent,
-    draftStore.getCurrent,
+  const draftAttachments = useComposerDraftSelector(
+    draftStore,
+    selectDraftAttachments,
   );
-  const draftAttachments = draft.attachments;
-  const liveView = useMemo<ComposerView>(
-    () => ({ ...view, draft: composerViewDraft(draft) }),
-    [draft, view],
-  );
+  const hasInput = useComposerDraftSelector(draftStore, selectDraftHasInput);
   const previousAttachmentPathsRef = useRef<ReadonlySet<string>>(new Set());
   useEffect(() => {
     const paths = new Set(draftAttachments.map((item) => item.path));
@@ -488,13 +532,16 @@ function useComposerRendererHostApi({
     }
     previousAttachmentPathsRef.current = paths;
   }, [draftAttachments]);
-  const inputSubmission = composerSubmission(submission, onSubmit);
+  const inputSubmission = useMemo(
+    () => composerSubmission(submission, onSubmit),
+    [onSubmit, submission],
+  );
   const hostState = useStableComposerHostState(
     composerHostState({
       submission: inputSubmission,
       attachments: attachments ?? {},
       voiceState: voice?.state ?? null,
-      hasInput: draft.text.trim().length > 0 || draft.attachments.length > 0,
+      hasInput,
     }),
   );
   const submitForPlugin =
@@ -549,19 +596,28 @@ function useComposerRendererHostApi({
   const isFocusedPane = useOptionalPaneContext()?.isFocused ?? true;
   const [mountedInFocusedPane] = useState(isFocusedPane);
 
-  const decorationSources = composerDecorationSources(
-    resolved.effects,
-    textEffects ?? [],
+  const normalizedTextEffects =
+    textEffects !== undefined && textEffects.length > 0
+      ? textEffects
+      : EMPTY_TEXT_EFFECTS;
+  const decorationSources = useMemo(
+    () => composerDecorationSources(resolved.effects, normalizedTextEffects),
+    [normalizedTextEffects, resolved.effects],
   );
   const [draftObserverRunner] = useState(createDraftObserverRunner);
   useEffect(() => {
-    draftObserverRunner.update({
-      text: draft.text,
-      mentions: draft.mentions,
-      view: liveView,
-      observers: resolved.observers,
-    });
-  });
+    const syncObservers = () => {
+      const current = draftStore.getCurrent();
+      draftObserverRunner.update({
+        text: current.text,
+        mentions: current.mentions,
+        view: { ...view, draft: composerViewDraft(current) },
+        observers: resolved.observers,
+      });
+    };
+    syncObservers();
+    return draftStore.subscribeDraft(syncObservers);
+  }, [draftObserverRunner, draftStore, resolved.observers, view]);
   useEffect(() => () => draftObserverRunner.dispose(), [draftObserverRunner]);
   const submitForPluginRef = useRef(submitForPlugin);
   useLayoutEffect(() => {
@@ -594,75 +650,176 @@ function useComposerRendererHostApi({
       pluginCustomizable,
     ],
   );
-  const getCachedThreadLink = (threadId: string) => {
-    const thread =
-      threadTitleResources.threadById.get(threadId) ??
-      queryClient?.getQueryData<ThreadResponse>(threadQueryKey(threadId));
-    return thread
-      ? {
-          threadId,
-          projectId: thread.projectId,
-          label: getThreadDisplayTitle(thread),
-        }
-      : null;
-  };
+  const threadLinkLookupRef = useRef({ threadTitleResources, queryClient });
+  useLayoutEffect(() => {
+    threadLinkLookupRef.current = { threadTitleResources, queryClient };
+  }, [queryClient, threadTitleResources]);
+  const threadLinks = useMemo<ExperimentalComposerRendererApi["threadLinks"]>(
+    () => ({
+      parse: (url) => parseThreadLink(url, window.location.origin),
+      cached: (threadId) => {
+        const {
+          threadTitleResources: resources,
+          queryClient: activeQueryClient,
+        } = threadLinkLookupRef.current;
+        const thread =
+          resources.threadById.get(threadId) ??
+          activeQueryClient?.getQueryData<ThreadResponse>(
+            threadQueryKey(threadId),
+          );
+        return thread
+          ? {
+              threadId,
+              projectId: thread.projectId,
+              label: getThreadDisplayTitle(thread),
+            }
+          : null;
+      },
+      resolve: (threadIds, signal, onBatch) =>
+        resolveThreadMentionsInBatches(
+          threadIds,
+          (batch, batchSignal) =>
+            sdk.threads.resolveMentions({
+              threadIds: batch,
+              signal: batchSignal,
+            }),
+          signal,
+          ({ threads }) => onBatch(threads),
+        ),
+    }),
+    [],
+  );
 
   const mentionTriggers =
     typeahead.mention.triggers ?? DEFAULT_MENTION_TRIGGERS;
-  const api: ExperimentalComposerRendererApi & RetiredComposerRendererMembers =
-    {
-      input: {
-        ...input,
-        ...(input.destination === undefined
-          ? {}
-          : { handoff: input.destination }),
-        ...(mountedInFocusedPane ? {} : { autoFocus: false }),
-        ...(maxHeight === undefined ? {} : { maxHeight }),
-        submission: inputSubmission,
-        voice: composerVoice(voice),
-        mentionTriggers,
-        commandTriggers: typeahead.command.source.skillsTriggers.filter(
-          (trigger) => !mentionTriggers.some((mention) => mention === trigger),
-        ),
-        resolveMentionLink: mentionLinkResolver({
-          resolveLink: typeahead.mention.resolveLink,
-          attachments: draftAttachments,
-          attachmentProjectId: attachments?.projectId,
-          openAttachment,
-        }),
-        attachments: composerAttachments(attachments, draftAttachments),
-        history: composerHistory(history, draft),
-      },
-      view: liveView,
-      key,
-      inputLocked,
-      focusComposerShortcut,
+  const skillsTriggers = typeahead.command.source.skillsTriggers;
+  const commandTriggers = useMemo(
+    () =>
+      skillsTriggers.filter(
+        (trigger) => !mentionTriggers.some((mention) => mention === trigger),
+      ),
+    [mentionTriggers, skillsTriggers],
+  );
+  const resolvedVoice = useMemo(() => composerVoice(voice), [voice]);
+  const resolvedMentionLink = useMemo(
+    () =>
+      mentionLinkResolver({
+        resolveLink: typeahead.mention.resolveLink,
+        attachments: draftAttachments,
+        attachmentProjectId: attachments?.projectId,
+        openAttachment,
+      }),
+    [
+      attachments?.projectId,
+      draftAttachments,
+      openAttachment,
+      typeahead.mention.resolveLink,
+    ],
+  );
+  const resolvedAttachments = useMemo(
+    () => composerAttachments(attachments, draftAttachments),
+    [attachments, draftAttachments],
+  );
+  const resolvedHistory = useMemo(
+    () => composerHistory(history, draftStore),
+    [draftStore, history],
+  );
+  const {
+    id,
+    onEscape,
+    placeholder,
+    autoFocus,
+    destination,
+    executionControls,
+    compactBeforeSend,
+    minHeight,
+    mentionMenuPlacement,
+    promptActions,
+    surface,
+    onCollapse,
+    compact,
+  } = input;
+  const [initialDraft] = useState(() =>
+    composerDraftFromPromptDraft(draftStore.getCurrent()),
+  );
+  const api = useMemo<
+    ExperimentalComposerRendererApi & RetiredComposerRendererMembers
+  >(
+    () =>
+      defineLiveProperty(
+        {
+          input: {
+            id,
+            onEscape,
+            placeholder,
+            autoFocus: mountedInFocusedPane ? autoFocus : false,
+            destination,
+            executionControls,
+            compactBeforeSend,
+            minHeight,
+            mentionMenuPlacement,
+            promptActions,
+            surface,
+            onCollapse,
+            compact,
+            ...(destination === undefined ? {} : { handoff: destination }),
+            ...(maxHeight === undefined ? {} : { maxHeight }),
+            submission: inputSubmission,
+            voice: resolvedVoice,
+            mentionTriggers,
+            commandTriggers,
+            resolveMentionLink: resolvedMentionLink,
+            attachments: resolvedAttachments,
+            history: resolvedHistory,
+          },
+          initialDraft,
+          key,
+          inputLocked,
+          focusComposerShortcut,
+          decorationSources,
+          threadLinks,
+          clipboard: COMPOSER_CLIPBOARD,
+          dispatchAppCommandKey,
+          showError: showComposerError,
+          attachmentSrc: resolveComposerAttachmentSrc,
+        },
+        "view",
+        () => ({ ...view, draft: composerViewDraft(draftStore.getCurrent()) }),
+      ),
+    [
+      autoFocus,
+      commandTriggers,
+      compact,
+      compactBeforeSend,
       decorationSources,
-      threadLinks: {
-        parse: (url) => parseThreadLink(url, window.location.origin),
-        cached: getCachedThreadLink,
-        resolve: (threadIds, signal, onBatch) =>
-          resolveThreadMentionsInBatches(
-            threadIds,
-            (batch, batchSignal) =>
-              sdk.threads.resolveMentions({
-                threadIds: batch,
-                signal: batchSignal,
-              }),
-            signal,
-            ({ threads }) => onBatch(threads),
-          ),
-      },
-      clipboard: {
-        readMessage: readMessageClipboardHtml,
-        readMessageImage: readMessageClipboardImage,
-      },
+      destination,
       dispatchAppCommandKey,
-      showError: (message) => appToast.error(message),
-      attachmentSrc: (path, projectId) =>
-        getLocalAttachmentPreviewSrc(path) ??
-        toUserAttachmentImageSrc(path, projectId),
-    };
+      draftStore,
+      executionControls,
+      focusComposerShortcut,
+      id,
+      initialDraft,
+      inputLocked,
+      inputSubmission,
+      key,
+      maxHeight,
+      mentionMenuPlacement,
+      mentionTriggers,
+      minHeight,
+      mountedInFocusedPane,
+      onCollapse,
+      onEscape,
+      placeholder,
+      promptActions,
+      resolvedAttachments,
+      resolvedHistory,
+      resolvedMentionLink,
+      resolvedVoice,
+      surface,
+      threadLinks,
+      view,
+    ],
+  );
   const getEditorRef = useRef<(() => ExperimentalComposerEditor) | null>(null);
   const lastFocusEndKeyRef = useRef(focusEndKey);
   useLayoutEffect(() => {
@@ -682,25 +839,43 @@ function useComposerRendererHostApi({
     },
     [promptBoxRef],
   );
-  const rootHost: ComposerRootHost = {
-    key,
-    registerEditor,
-    attachEditor,
-    onFocusCommand,
-    reportMenuLayout: reportTypeaheadLayout,
-    runsPluginCommands: host !== null,
-    composerHost: host,
-  };
-  const contributions: ExperimentalComposerContributions = {
-    popups: resolved.popups,
-    plusMenuItems: resolved.plusMenuItems,
-    sendMenuItems: resolved.sendMenuItems,
-    Actions: mountsScopedContributions
-      ? ComposerPluginActions
-      : NoComposerPluginActions,
-    Popup: PluginComposerPopup,
-    MenuEntry: ComposerMenuEntry,
-  };
+  const rootHost = useMemo<ComposerRootHost>(
+    () => ({
+      key,
+      registerEditor,
+      attachEditor,
+      onFocusCommand,
+      reportMenuLayout: reportTypeaheadLayout,
+      runsPluginCommands: host !== null,
+      composerHost: host,
+    }),
+    [
+      attachEditor,
+      host,
+      key,
+      onFocusCommand,
+      registerEditor,
+      reportTypeaheadLayout,
+    ],
+  );
+  const contributions = useMemo<ExperimentalComposerContributions>(
+    () => ({
+      popups: resolved.popups,
+      plusMenuItems: resolved.plusMenuItems,
+      sendMenuItems: resolved.sendMenuItems,
+      Actions: mountsScopedContributions
+        ? ComposerPluginActions
+        : NoComposerPluginActions,
+      Popup: PluginComposerPopup,
+      MenuEntry: ComposerMenuEntry,
+    }),
+    [
+      mountsScopedContributions,
+      resolved.plusMenuItems,
+      resolved.popups,
+      resolved.sendMenuItems,
+    ],
+  );
   return { api, view, boxHost, rootHost, contributions, typeahead };
 }
 

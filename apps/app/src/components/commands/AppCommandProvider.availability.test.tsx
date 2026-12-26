@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -74,9 +80,12 @@ vi.mock("@/hooks/queries/system-queries", () => ({
 }));
 
 vi.mock("@/lib/bb-desktop", () => ({
-  getBbDesktopInfo: () => (testState.isDesktop ? {
-    setSplitNavigationEnabled: testState.setSplitNavigationEnabled,
-  } : null),
+  getBbDesktopInfo: () =>
+    testState.isDesktop
+      ? {
+          setSplitNavigationEnabled: testState.setSplitNavigationEnabled,
+        }
+      : null,
 }));
 
 function Handler({ command }: { command: AppCommandId }) {
@@ -235,7 +244,7 @@ function renderWithin(children: ReactNode) {
 }
 
 describe("useIsAppCommandAvailable", () => {
-  it("re-renders when a handler mounts or unmounts after the reader rendered", () => {
+  it("re-renders when a handler mounts or unmounts after the reader rendered", async () => {
     const { rerender } = render(
       renderWithin(<RenderedAvailability command="thread.new" />),
     );
@@ -249,13 +258,15 @@ describe("useIsAppCommandAvailable", () => {
         </>,
       ),
     );
+    await act(async () => {});
     expect(renderedAvailabilityOf("thread.new")).toBe("yes");
 
     rerender(renderWithin(<RenderedAvailability command="thread.new" />));
+    await act(async () => {});
     expect(renderedAvailabilityOf("thread.new")).toBe("no");
   });
 
-  it("re-renders when a precondition context registers after the reader rendered", () => {
+  it("re-renders when a precondition context registers after the reader rendered", async () => {
     const { rerender } = render(
       renderWithin(
         <>
@@ -275,19 +286,78 @@ describe("useIsAppCommandAvailable", () => {
         </>,
       ),
     );
+    await act(async () => {});
     expect(renderedAvailabilityOf("pane.close")).toBe("yes");
+  });
+
+  it("coalesces 10 rapid handler registrations in one commit into a single availability notification", async () => {
+    function TenHandlers() {
+      useAppCommandHandler("thread.new", () => true);
+      useAppCommandHandler("thread.rename", () => true);
+      useAppCommandHandler("pane.close", () => true);
+      useAppCommandHandler("window.new", () => true);
+      useAppCommandHandler("terminal.open", () => true);
+      useAppCommandHandler("thread.search", () => true);
+      useAppCommandHandler("thread.previous", () => true);
+      useAppCommandHandler("thread.next", () => true);
+      useAppCommandHandler("panel.toggle", () => true);
+      useAppCommandHandler("composer.focus", () => true);
+      return null;
+    }
+
+    const querySelectorSpy = vi.spyOn(document, "querySelector");
+    const single = render(
+      renderWithin(<RenderedAvailability command="thread.new" />),
+    );
+    await act(async () => {});
+    querySelectorSpy.mockClear();
+    single.rerender(
+      renderWithin(
+        <>
+          <RenderedAvailability command="thread.new" />
+          <Handler command="thread.new" />
+        </>,
+      ),
+    );
+    await act(async () => {});
+    const singleHandlerCalls = querySelectorSpy.mock.calls.length;
+    single.unmount();
+
+    const batch = render(
+      renderWithin(<RenderedAvailability command="thread.new" />),
+    );
+    await act(async () => {});
+    querySelectorSpy.mockClear();
+    batch.rerender(
+      renderWithin(
+        <>
+          <RenderedAvailability command="thread.new" />
+          <TenHandlers />
+        </>,
+      ),
+    );
+    await act(async () => {});
+
+    expect(renderedAvailabilityOf("thread.new")).toBe("yes");
+    expect(querySelectorSpy.mock.calls.length).toBe(singleHandlerCalls);
+    querySelectorSpy.mockRestore();
   });
 });
 
 it("keeps native split availability until the last registered split unmounts", () => {
   testState.isDesktop = true;
   const { rerender, unmount } = renderProvider(
-    <><SplitContext key="first" /><SplitContext key="second" /></>,
+    <>
+      <SplitContext key="first" />
+      <SplitContext key="second" />
+    </>,
   );
   expect(testState.setSplitNavigationEnabled).toHaveBeenLastCalledWith(true);
   rerender(
     <MemoryRouter>
-      <AppCommandProvider><SplitContext key="first" /></AppCommandProvider>
+      <AppCommandProvider>
+        <SplitContext key="first" />
+      </AppCommandProvider>
     </MemoryRouter>,
   );
   expect(testState.setSplitNavigationEnabled).toHaveBeenLastCalledWith(true);

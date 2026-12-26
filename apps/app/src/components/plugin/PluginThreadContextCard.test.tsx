@@ -549,6 +549,56 @@ describe("thread context card", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open diff" }));
     expect(screen.queryByRole("group", { name: "Thread context" })).toBeNull();
   });
+
+  it("does not mount plugin card rows or sections while unpinned and mounts them immediately when pinned", () => {
+    window.localStorage.setItem("bb.threadContextCard.pinned", "false");
+    const rowMounts = vi.fn();
+    const sectionMounts = vi.fn();
+    function TrackedRow({ threadId }: ExperimentalThreadContextCardProps) {
+      rowMounts(threadId);
+      return <p data-testid="tracked-row">Row {threadId}</p>;
+    }
+    function TrackedSection({ threadId }: ExperimentalThreadContextCardProps) {
+      sectionMounts(threadId);
+      return <p data-testid="tracked-section">Section {threadId}</p>;
+    }
+    setPluginSlotRegistrations(
+      "first",
+      makePluginRegistrationSet({
+        threadContextCardRows: [
+          { id: "tracked-row", group: "3_git", component: TrackedRow },
+        ],
+        threadContextCardSections: [
+          {
+            id: "tracked-section",
+            group: "2_deploys",
+            component: TrackedSection,
+            legacyTitle: null,
+          },
+        ],
+      }),
+    );
+
+    renderPane({ store: createStore(), paneWidth: 1600 });
+    expect(shownCards()).toBe(0);
+    expect(rowMounts).not.toHaveBeenCalled();
+    expect(sectionMounts).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Pin thread context" }));
+    expect(shownCards()).toBe(1);
+    expect(rowMounts).toHaveBeenCalledTimes(1);
+    expect(sectionMounts).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("tracked-row").textContent).toBe("Row thr_1");
+    expect(screen.getByTestId("tracked-section").textContent).toBe(
+      "Section thr_1",
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Unpin thread context" }),
+    );
+    expect(shownCards()).toBe(0);
+    expect(screen.queryByTestId("tracked-row")).toBeNull();
+  });
 });
 
 function registerSection(
