@@ -46,7 +46,9 @@ class SplitErrorBoundary extends Component<
 
 const DOWNLOAD_RETRY_DELAYS = [500, 1500];
 
-export async function loadWithDownloadRetries<T>(load: () => Promise<T>): Promise<T> {
+export async function loadWithDownloadRetries<T>(
+  load: () => Promise<T>,
+): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await load();
@@ -67,7 +69,7 @@ export function defineSplit<P extends object>({
   mountWhen,
   keepMounted = false,
   unmounted: Unmounted,
-  suspends = true,
+  suspends = false,
 }: {
   id: string;
   load: () => Promise<ComponentType<P>>;
@@ -80,6 +82,7 @@ export function defineSplit<P extends object>({
   suspends?: boolean;
 }) {
   let pending: Promise<{ default: ComponentType<P> }> | null = null;
+  let criticalTracked: Promise<{ default: ComponentType<P> }> | null = null;
   let loaded: ComponentType<P> | null = null;
   const loadModule = () => {
     pending ??= prepareSplitImport(id)
@@ -94,7 +97,14 @@ export function defineSplit<P extends object>({
       });
     return pending;
   };
-  const renderModule = () => trackCriticalLoad(loadModule());
+  const renderModule = () => {
+    const promise = loadModule();
+    if (criticalTracked !== promise) {
+      criticalTracked = promise;
+      trackCriticalLoad(promise);
+    }
+    return promise;
+  };
   const warm = async () => {
     await loadModule().catch(() => undefined);
   };
@@ -127,19 +137,61 @@ export function defineSplit<P extends object>({
     );
   }
 
+  type MountState =
+    | { status: "loading"; attempt: number }
+    | { status: "ready"; attempt: number; View: ComponentType<P> }
+    | { status: "error"; attempt: number };
+
   function MountAfterLoad(props: P) {
-    const [ready, setReady] = useState(() => loaded !== null);
+    const [state, setState] = useState<MountState>(() =>
+      loaded !== null
+        ? { status: "ready", attempt: 0, View: loaded }
+        : { status: "loading", attempt: 0 },
+    );
+    const retry = () => {
+      setState((previous) =>
+        loaded !== null
+          ? { status: "ready", attempt: previous.attempt + 1, View: loaded }
+          : { status: "loading", attempt: previous.attempt + 1 },
+      );
+    };
     useEffect(() => {
-      if (ready) return;
+      if (state.status !== "loading") return;
       let live = true;
-      void warm().then(() => {
-        if (live) setReady(true);
-      });
+      void renderModule().then(
+        ({ default: View }) => {
+          if (live) {
+            setState({ status: "ready", attempt: state.attempt, View });
+          }
+        },
+        () => {
+          if (live) {
+            setState({ status: "error", attempt: state.attempt });
+          }
+        },
+      );
       return () => {
         live = false;
       };
-    }, [ready]);
-    return ready ? <SplitContent {...props} /> : <Loading {...props} />;
+    }, [state.status, state.attempt]);
+
+    if (state.status === "loading") {
+      return <Loading {...props} />;
+    }
+    if (state.status === "error") {
+      return <ErrorView {...props} retry={retry} />;
+    }
+    const View = state.View;
+    return (
+      <SplitErrorBoundary
+        key={state.attempt}
+        fallback={<ErrorView {...props} retry={retry} />}
+      >
+        <Suspense fallback={<Loading {...props} />}>
+          <View {...props} />
+        </Suspense>
+      </SplitErrorBoundary>
+    );
   }
 
   const Content = suspends ? SplitContent : MountAfterLoad;

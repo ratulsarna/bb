@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { useLayoutEffect } from "react";
+import { Component, useLayoutEffect, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
 import {
   act,
   cleanup,
@@ -430,4 +431,142 @@ it("holds preload-tier work until every hold is released, without delaying criti
   releaseSecond();
   await act(async () => vi.runAllTimersAsync());
   expect(preloadLoad).toHaveBeenCalledOnce();
+});
+
+function waitForContainerText(
+  container: HTMLElement,
+  text: string,
+  timeoutMs = 2_000,
+): Promise<void> {
+  if (container.textContent?.includes(text)) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      observer.disconnect();
+      reject(new Error(`Timed out waiting for "${text}"`));
+    }, timeoutMs);
+    const observer = new MutationObserver(() => {
+      if (!container.textContent?.includes(text)) return;
+      window.clearTimeout(timer);
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(container, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+  });
+}
+
+it("mounts a 3ms chunk without React 19's 300ms Suspense JND reveal throttle", async () => {
+  const actEnvironment = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", false);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    const FastSplit = defineSplit({
+      id: "fast-no-jnd",
+      load: () =>
+        new Promise<() => React.JSX.Element>((resolve) => {
+          window.setTimeout(() => resolve(() => <p>Fast chunk mounted</p>), 3);
+        }),
+      loading: () => <p>Loading fast chunk</p>,
+      tier: "intent",
+    });
+
+    const startedAt = performance.now();
+    root.render(<FastSplit />);
+    await waitForContainerText(container, "Fast chunk mounted");
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(elapsedMs).toBeLessThan(50);
+  } finally {
+    root.unmount();
+    container.remove();
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", actEnvironment);
+  }
+});
+
+it("propagates rejected loads through a throwing error view to an ancestor ErrorBoundary once", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  class OuterErrorBoundary extends Component<
+    { children: ReactNode },
+    { message: string | null }
+  > {
+    override state = { message: null };
+    static getDerivedStateFromError(error: Error) {
+      return { message: error.message };
+    }
+    override render() {
+      return this.state.message === null ? (
+        this.props.children
+      ) : (
+        <p role="alert">Boundary caught: {this.state.message}</p>
+      );
+    }
+  }
+  function ThrowOnFailure(): never {
+    throw new Error("chunk failed");
+  }
+  const load = vi
+    .fn<() => Promise<React.ComponentType>>()
+    .mockRejectedValue(new Error("boom"));
+  const Split = defineSplit({
+    id: "outer-boundary-error",
+    load,
+    loading: () => null,
+    error: ThrowOnFailure,
+    tier: "intent",
+  });
+
+  render(
+    <OuterErrorBoundary>
+      <Split />
+    </OuterErrorBoundary>,
+  );
+
+  expect(await screen.findByText("Boundary caught: chunk failed")).toBeTruthy();
+  expect(load).toHaveBeenCalledOnce();
+});
+
+it("catches runtime render errors from a loaded split and retries cleanly", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  let shouldThrow = true;
+  function FlakyView() {
+    if (shouldThrow) throw new Error("render boom");
+    return <p>Recovered render</p>;
+  }
+  const Split = defineSplit({
+    id: "runtime-error-recovery",
+    load: async () => FlakyView,
+    loading: () => <p>Loading</p>,
+    tier: "intent",
+  });
+
+  render(<Split />);
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  shouldThrow = false;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("Recovered render")).toBeTruthy();
+});
+
+it("supports explicit suspends: true opt-in with loading, reveal, and error retry", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const load = vi.fn<() => Promise<React.ComponentType>>();
+  load.mockRejectedValueOnce(new Error("offline"));
+  load.mockResolvedValueOnce(() => <p>Suspended feature ready</p>);
+  const Split = defineSplit({
+    id: "explicit-suspends",
+    load,
+    loading: () => <p>Suspending fallback</p>,
+    tier: "intent",
+    suspends: true,
+  });
+
+  render(<Split />);
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("Suspended feature ready")).toBeTruthy();
+  expect(load).toHaveBeenCalledTimes(2);
 });
