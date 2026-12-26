@@ -182,9 +182,39 @@ function deactivateAfterFinalRelease(
   }, CSS_RELEASE_GRACE_MS);
 }
 
+let cachedHostStylesheetLink: HTMLLinkElement | null = null;
+let cachedHostStylesheetId: string | null = null;
+
+function activeHostStylesheetId(): string | null {
+  if (typeof document === "undefined") return null;
+  if (cachedHostStylesheetLink?.isConnected) {
+    return cachedHostStylesheetId;
+  }
+  cachedHostStylesheetLink = null;
+  cachedHostStylesheetId = null;
+  const links = document.head.querySelectorAll<HTMLLinkElement>(
+    'link[rel="stylesheet"][href*="/assets/"]',
+  );
+  for (const link of links) {
+    if (link.hasAttribute(CSS_MARKER)) continue;
+    const href = link.getAttribute("href");
+    if (href === null) continue;
+    const match = /\/assets\/(index-[^/?#]+\.css)(?:[?#]|$)/.exec(href);
+    if (match?.[1] !== undefined) {
+      cachedHostStylesheetLink = link;
+      cachedHostStylesheetId = match[1];
+      return cachedHostStylesheetId;
+    }
+  }
+  return null;
+}
+
 function hostTailwindUrl(url: string): string {
   keepPluginScopeAttributes();
-  return `${url}${url.includes("?") ? "&" : "?"}host-tailwind=${HOST_TAILWIND_VERSION}&css-scope=plugin-attribute-v1`;
+  const hostCss = activeHostStylesheetId();
+  const hostCssQuery =
+    hostCss === null ? "" : `&host-css=${encodeURIComponent(hostCss)}`;
+  return `${url}${url.includes("?") ? "&" : "?"}host-tailwind=${HOST_TAILWIND_VERSION}&css-scope=plugin-attribute-v1${hostCssQuery}`;
 }
 
 export function prefetchPluginCss(url: string): void {

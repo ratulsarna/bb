@@ -18,6 +18,7 @@ import {
   loadPluginAppBundle,
   pluginAppAsset,
   readHostAppUtilitiesCss,
+  setHostAppUtilitiesCssOverrideForTest,
 } from "../../../src/services/plugins/app-bundle.js";
 
 const BASE = "http://127.0.0.1:3334";
@@ -1102,7 +1103,7 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
   });
 
   describe("host utility CSS deduplication", () => {
-    it("reads the built host stylesheet referenced by index.html and rejects traversal", async () => {
+    it("reads the built host stylesheet and basename referenced by index.html and rejects traversal", async () => {
       const distDir = join(harness.config.dataDir, "mock-app-dist");
       await mkdir(join(distDir, "assets"), { recursive: true });
       await writeFile(
@@ -1113,9 +1114,10 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
         join(distDir, "index.html"),
         '<!doctype html><head><link fetchpriority="high" rel="stylesheet" crossorigin href="/assets/index-test123.css"></head>',
       );
-      expect(await readHostAppUtilitiesCss(distDir)).toBe(
-        "@layer utilities{.flex{display:flex}}",
-      );
+      expect(await readHostAppUtilitiesCss(distDir)).toEqual({
+        css: "@layer utilities{.flex{display:flex}}",
+        stylesheetId: "index-test123.css",
+      });
 
       await writeFile(
         join(distDir, "index.html"),
@@ -1129,7 +1131,7 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
       ).toBeNull();
     });
 
-    it("strips host-identical utilities when hostTailwind is true and falls back cleanly when false or absent", async () => {
+    it("gates utility stripping on matching host-css and falls back cleanly on stale, missing, or unmatched host-tailwind", async () => {
       const rootDir = join(
         harness.config.dataDir,
         "fixtures",
@@ -1138,6 +1140,7 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
       const distDir = join(rootDir, "dist");
       await mkdir(distDir, { recursive: true });
       const originalCss = [
+        '@property --tw-blur{syntax:"*";inherits:false}',
         "@layer utilities{",
         ":where([data-bb-plugin=dedup],[data-bb-plugin-root]:not([data-bb-plugin])) .flex,:where([data-bb-plugin=dedup],[data-bb-plugin-root]:not([data-bb-plugin])).flex{display:flex}",
         ":where([data-bb-plugin=dedup],[data-bb-plugin-root]:not([data-bb-plugin])) .w-\\[317px\\],:where([data-bb-plugin=dedup],[data-bb-plugin-root]:not([data-bb-plugin])).w-\\[317px\\]{width:317px}",
@@ -1154,12 +1157,15 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
         }),
       );
 
-      const hostUtilitiesCss = "@layer utilities{.flex{display:flex}}";
+      const hostUtilities = {
+        css: "@layer utilities{.flex{display:flex}}",
+        stylesheetId: "index-deploy2.css",
+      };
       const withHost = await loadPluginAppBundle("dedup", rootDir, {
-        hostUtilitiesCss,
+        hostUtilities,
       });
       const withoutHost = await loadPluginAppBundle("dedup", rootDir, {
-        hostUtilitiesCss: null,
+        hostUtilities: null,
       });
       if (withHost.assets === null || withoutHost.assets === null) {
         throw new Error("expected loaded plugin assets");
@@ -1170,37 +1176,184 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
 
       const asset = pluginAppAsset(withHost.assets, "css");
       if (asset === undefined) throw new Error("expected css asset");
+      expect(asset.hostStylesheetId).toBe("index-deploy2.css");
 
-      const strippedKeyed = (
-        await asset.read({ hostTailwind: true, scope: "plugin-attribute" })
+      const matchingHostCss = (
+        await asset.read({
+          hostTailwind: true,
+          hostCss: "index-deploy2.css",
+          scope: "plugin-attribute",
+        })
       ).toString("utf8");
-      expect(strippedKeyed).not.toContain(".flex");
-      expect(strippedKeyed).toContain(
+      expect(matchingHostCss).not.toContain("@property");
+      expect(matchingHostCss).not.toContain(".flex");
+      expect(matchingHostCss).toContain(
         ":where([data-bb-plugin-scope-dedup]) .w-\\[317px\\]",
       );
-      expect(strippedKeyed).toContain(".dedup-custom{opacity:.5}");
+      expect(matchingHostCss).toContain(".dedup-custom{opacity:.5}");
 
-      const unknownHostVersion = (
-        await asset.read({ hostTailwind: false, scope: "plugin-attribute" })
+      const staleHostCss = (
+        await asset.read({
+          hostTailwind: true,
+          hostCss: "index-deploy1.css",
+          scope: "plugin-attribute",
+        })
       ).toString("utf8");
-      expect(unknownHostVersion).toContain(
+      expect(staleHostCss).not.toContain("@property");
+      expect(staleHostCss).toContain(
         ":where([data-bb-plugin-scope-dedup]) .flex",
       );
-      expect(unknownHostVersion).toContain(
+      expect(staleHostCss).toContain(
+        ":where([data-bb-plugin-scope-dedup]) .w-\\[317px\\]",
+      );
+
+      const missingHostCss = (
+        await asset.read({
+          hostTailwind: true,
+          scope: "plugin-attribute",
+        })
+      ).toString("utf8");
+      expect(missingHostCss).toBe(staleHostCss);
+
+      const unmatchedHostTailwind = (
+        await asset.read({
+          hostTailwind: false,
+          hostCss: "index-deploy2.css",
+          scope: "plugin-attribute",
+        })
+      ).toString("utf8");
+      expect(unmatchedHostTailwind).toContain("@property --tw-blur");
+      expect(unmatchedHostTailwind).toContain(
+        ":where([data-bb-plugin-scope-dedup]) .flex",
+      );
+      expect(unmatchedHostTailwind).toContain(
         ":where([data-bb-plugin-scope-dedup]) .w-\\[317px\\]",
       );
 
       const fallbackAsset = pluginAppAsset(withoutHost.assets, "css");
       if (fallbackAsset === undefined) throw new Error("expected css asset");
+      expect(fallbackAsset.hostStylesheetId).toBeNull();
       const fallbackText = (
         await fallbackAsset.read({
           hostTailwind: true,
+          hostCss: "index-deploy2.css",
           scope: "plugin-attribute",
         })
       ).toString("utf8");
+      expect(fallbackText).not.toContain("@property");
       expect(fallbackText).toContain(
         ":where([data-bb-plugin-scope-dedup]) .flex",
       );
+    });
+
+    it("routes matching, stale, missing host-css and unmatched host-tailwind to distinct cached HTTP variants", async () => {
+      const rootDir = join(
+        harness.config.dataDir,
+        "fixtures",
+        "bb-plugin-hostcss-http",
+      );
+      await writeAppPluginFixture(rootDir, { name: "bb-plugin-hostcss-http" });
+      const distDir = join(rootDir, "dist");
+      await mkdir(distDir, { recursive: true });
+      const pad = ".hostcss-pad{content:'" + "x".repeat(1_500) + "'}";
+      const originalCss = [
+        '@property --tw-blur{syntax:"*";inherits:false}',
+        "@layer utilities{",
+        ":where([data-bb-plugin=hostcss-http],[data-bb-plugin-root]:not([data-bb-plugin])) .flex,:where([data-bb-plugin=hostcss-http],[data-bb-plugin-root]:not([data-bb-plugin])).flex{display:flex}",
+        ":where([data-bb-plugin=hostcss-http],[data-bb-plugin-root]:not([data-bb-plugin])) .w-\\[317px\\],:where([data-bb-plugin=hostcss-http],[data-bb-plugin-root]:not([data-bb-plugin])).w-\\[317px\\]{width:317px}",
+        "}",
+        pad,
+      ].join("");
+      await writeFile(join(distDir, "app.js"), "export default {};");
+      await writeFile(join(distDir, "app.css"), originalCss);
+      await writeFile(
+        join(distDir, "app.meta.json"),
+        JSON.stringify({
+          sdkMajor: PLUGIN_SDK_MAJOR,
+          sdkVersion: PLUGIN_SDK_VERSION,
+        }),
+      );
+      upsertInstalledPlugin(harness.db, {
+        ...npmPersistence("bb-plugin-hostcss-http", "0.1.0"),
+        id: "hostcss-http",
+        source: "npm:bb-plugin-hostcss-http@0.1.0",
+        rootDir,
+        version: "0.1.0",
+        enabled: true,
+      });
+
+      setHostAppUtilitiesCssOverrideForTest({
+        css: "@layer utilities{.flex{display:flex}}",
+        stylesheetId: "index-deploy2.css",
+      });
+      try {
+        await harness.pluginService.reload("hostcss-http");
+        const bundle = harness.pluginService
+          .list()
+          .find((plugin) => plugin.id === "hostcss-http")?.app.bundle;
+        if (bundle === null || bundle === undefined || bundle.cssUrl === null) {
+          throw new Error("expected loaded bundle");
+        }
+        const urls = [
+          `${BASE}${bundle.cssUrl}`,
+          `${BASE}/api/v1/plugins/hostcss-http/assets/app.css?h=${bundle.hash}`,
+        ];
+        for (const baseUrl of urls) {
+          for (const encoding of ["gzip", "br"] as const) {
+            const fetchCss = async (params: Record<string, string>) => {
+              const requested = new URL(baseUrl);
+              for (const [k, v] of Object.entries(params)) {
+                requested.searchParams.set(k, v);
+              }
+              const response = await harness.app.request(requested.toString(), {
+                headers: { "accept-encoding": encoding },
+              });
+              expect(response.status).toBe(200);
+              expect(response.headers.get("content-encoding")).toBe(encoding);
+              const bytes = Buffer.from(await response.arrayBuffer());
+              return (
+                encoding === "br"
+                  ? brotliDecompressSync(bytes)
+                  : gunzipSync(bytes)
+              ).toString("utf8");
+            };
+
+            const matched = await fetchCss({
+              "host-tailwind": HOST_TAILWIND_VERSION,
+              "css-scope": "plugin-attribute-v1",
+              "host-css": "index-deploy2.css",
+            });
+            expect(matched).not.toContain("@property");
+            expect(matched).not.toContain(".flex");
+            expect(matched).toContain(".w-\\[317px\\]");
+
+            const stale = await fetchCss({
+              "host-tailwind": HOST_TAILWIND_VERSION,
+              "css-scope": "plugin-attribute-v1",
+              "host-css": "index-deploy1.css",
+            });
+            expect(stale).not.toContain("@property");
+            expect(stale).toContain(".flex");
+            expect(stale).toContain(".w-\\[317px\\]");
+
+            const missing = await fetchCss({
+              "host-tailwind": HOST_TAILWIND_VERSION,
+              "css-scope": "plugin-attribute-v1",
+            });
+            expect(missing).toBe(stale);
+
+            const unmatched = await fetchCss({
+              "host-tailwind": "mismatched-version",
+              "css-scope": "plugin-attribute-v1",
+              "host-css": "index-deploy2.css",
+            });
+            expect(unmatched).toContain("@property --tw-blur");
+            expect(unmatched).toContain(".flex");
+          }
+        }
+      } finally {
+        setHostAppUtilitiesCssOverrideForTest(undefined);
+      }
     });
   });
 });
