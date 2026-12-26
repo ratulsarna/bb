@@ -1,6 +1,7 @@
 import { discoverSkills } from "./command-discovery.js";
 import {
   access,
+  chmod,
   lstat,
   mkdir,
   readFile,
@@ -15,7 +16,10 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { createDeferredPromise, makeTempDir } from "@bb/test-helpers";
 import { describe, expect, it, vi } from "vitest";
-import type { AgentRuntimeSkillRoot } from "@bb/agent-runtime";
+import {
+  providerProcessKey,
+  type AgentRuntimeSkillRoot,
+} from "@bb/agent-runtime";
 import type {
   HostDaemonInjectedSkillSource,
   HostDaemonSkillTreeManifest,
@@ -1321,20 +1325,428 @@ describe("injected skill staging", () => {
     await expect(
       readdir(stageRootPath).then((entries) => entries.sort()),
     ).resolves.toEqual(["catalog.json", "skills"]);
-    await expect(
-      readFile(path.join(stageRootPath, "catalog.json"), "utf8").then(
-        (content) => JSON.parse(content),
-      ),
-    ).resolves.toMatchObject({
+    const catalog = JSON.parse(
+      await readFile(path.join(stageRootPath, "catalog.json"), "utf8"),
+    );
+    expect(catalog).toMatchObject({
       catalogHash: staged.catalogHash,
       skills: [
         {
           name: "release-notes",
-          sourceRootPath: skillRootPath,
           sourceType: "project",
+          treeHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
         },
       ],
     });
+    expect(catalog.skills[0]).not.toHaveProperty("sourceRootPath");
+  });
+
+  it("deduplicates identical skills across distinct worktrees and reuses the staged directory and providerProcessKey", async () => {
+    const dataDir = await makeTempDir();
+    const worktreeA = path.join(dataDir, "worktrees", "thr_alpha-1", "bb");
+    const worktreeB = path.join(dataDir, "worktrees", "thr_beta-1", "bb");
+    const skillRootA = await writeSkill({
+      rootPath: path.join(worktreeA, ".bb", "skills"),
+      name: "release-notes",
+    });
+    const skillRootB = await writeSkill({
+      rootPath: path.join(worktreeB, ".bb", "skills"),
+      name: "release-notes",
+    });
+    const treePayload = createTreePayload("global-helper");
+    const skillTreeTransport = createTransport(treePayload);
+    const treeSource = createTreeSource("global-helper", treePayload.treeHash);
+
+    const first = await stageInjectedSkillSources({
+      workspacePath: worktreeA,
+      dataDir,
+      skillTreeTransport,
+      injectedSkillSources: [
+        treeSource,
+        createDataDirSource({
+          dataDir,
+          skillName: "release-notes",
+          skillRootPath: skillRootA,
+        }),
+      ],
+    });
+
+    const writeFileSpy = vi.spyOn(fs, "writeFile");
+    const mkdirSpy = vi.spyOn(fs, "mkdir");
+    const renameSpy = vi.spyOn(fs, "rename");
+    let second;
+    try {
+      second = await stageInjectedSkillSources({
+        workspacePath: worktreeB,
+        dataDir,
+        skillTreeTransport,
+        injectedSkillSources: [
+          treeSource,
+          createDataDirSource({
+            dataDir,
+            skillName: "release-notes",
+            skillRootPath: skillRootB,
+          }),
+        ],
+      });
+    } finally {
+      writeFileSpy.mockRestore();
+      mkdirSpy.mockRestore();
+      renameSpy.mockRestore();
+    }
+
+    expect(second.catalogHash).toBe(first.catalogHash);
+    expect(second.skillRoots).toEqual(first.skillRoots);
+    expect(
+      providerProcessKey({
+        bridgeLaunchKey: "bridge-digest.options",
+        providerId: "acp-antigravity",
+        skillRoots: second.skillRoots,
+      }),
+    ).toBe(
+      providerProcessKey({
+        bridgeLaunchKey: "bridge-digest.options",
+        providerId: "acp-antigravity",
+        skillRoots: first.skillRoots,
+      }),
+    );
+    expect(writeFileSpy).not.toHaveBeenCalled();
+    expect(mkdirSpy).not.toHaveBeenCalled();
+    expect(renameSpy).not.toHaveBeenCalled();
+
+    const stagingRoot = path.join(dataDir, "runtime", "global-skills");
+    const stagedDirs = (await readdir(stagingRoot, { withFileTypes: true }))
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+    expect(stagedDirs).toEqual([first.catalogHash]);
+
+    const catalog = JSON.parse(
+      await readFile(
+        path.join(stagingRoot, first.catalogHash, "catalog.json"),
+        "utf8",
+      ),
+    );
+    expect(catalog.skills).toHaveLength(2);
+    for (const entry of catalog.skills) {
+      expect(entry).not.toHaveProperty("sourceRootPath");
+      expect(entry.treeHash).toMatch(/^[a-f0-9]{64}$/u);
+    }
+  });
+
+  it("produces a distinct catalog hash and providerProcessKey when any effective skill attribute diverges across worktrees", async () => {
+    const dataDir = await makeTempDir();
+    const baseWorktree = path.join(dataDir, "worktrees", "thr_base-1", "bb");
+    const baseSkillRoot = await writeSkill({
+      rootPath: path.join(baseWorktree, ".bb", "skills"),
+      name: "release-notes",
+    });
+    const baseSource = createDataDirSource({
+      dataDir,
+      skillName: "release-notes",
+      skillRootPath: baseSkillRoot,
+    });
+    const baseline = await stageInjectedSkillSources({
+      workspacePath: baseWorktree,
+      dataDir,
+      injectedSkillSources: [baseSource],
+    });
+    const keyOf = (skillRoots: readonly AgentRuntimeSkillRoot[]) =>
+      providerProcessKey({
+        bridgeLaunchKey: "bridge-digest.options",
+        providerId: "acp-antigravity",
+        skillRoots,
+      });
+    const baselineKey = keyOf(baseline.skillRoots);
+
+    const makeVariantWorktree = async (id: string) => {
+      const worktree = path.join(dataDir, "worktrees", `thr_${id}-1`, "bb");
+      const skillRoot = await writeSkill({
+        rootPath: path.join(worktree, ".bb", "skills"),
+        name: "release-notes",
+      });
+      return {
+        worktree,
+        skillRoot,
+        source: createDataDirSource({
+          dataDir,
+          skillName: "release-notes",
+          skillRootPath: skillRoot,
+        }),
+      };
+    };
+
+    const contentVariant = await makeVariantWorktree("content");
+    await writeFile(
+      path.join(contentVariant.skillRoot, "references", "notes.md"),
+      "modified notes\n",
+      "utf8",
+    );
+    const contentStaged = await stageInjectedSkillSources({
+      workspacePath: contentVariant.worktree,
+      dataDir,
+      injectedSkillSources: [contentVariant.source],
+    });
+    expect(contentStaged.catalogHash).not.toBe(baseline.catalogHash);
+    expect(keyOf(contentStaged.skillRoots)).not.toBe(baselineKey);
+
+    const descVariant = await makeVariantWorktree("description");
+    const descStaged = await stageInjectedSkillSources({
+      workspacePath: descVariant.worktree,
+      dataDir,
+      injectedSkillSources: [
+        {
+          ...descVariant.source,
+          description: "Different description for release-notes.",
+        },
+      ],
+    });
+    expect(descStaged.catalogHash).not.toBe(baseline.catalogHash);
+    expect(keyOf(descStaged.skillRoots)).not.toBe(baselineKey);
+
+    const relPathVariant = await makeVariantWorktree("relpath");
+    await writeFile(
+      path.join(relPathVariant.skillRoot, "references", "extra.md"),
+      "supporting notes\n",
+      "utf8",
+    );
+    const relPathStaged = await stageInjectedSkillSources({
+      workspacePath: relPathVariant.worktree,
+      dataDir,
+      injectedSkillSources: [relPathVariant.source],
+    });
+    expect(relPathStaged.catalogHash).not.toBe(baseline.catalogHash);
+    expect(keyOf(relPathStaged.skillRoots)).not.toBe(baselineKey);
+
+    const emptyDirVariant = await makeVariantWorktree("emptydir");
+    await mkdir(path.join(emptyDirVariant.skillRoot, "empty-subdir"), {
+      recursive: true,
+    });
+    const emptyDirStaged = await stageInjectedSkillSources({
+      workspacePath: emptyDirVariant.worktree,
+      dataDir,
+      injectedSkillSources: [emptyDirVariant.source],
+    });
+    expect(emptyDirStaged.catalogHash).not.toBe(baseline.catalogHash);
+    expect(keyOf(emptyDirStaged.skillRoots)).not.toBe(baselineKey);
+
+    const addedSkillVariant = await makeVariantWorktree("added");
+    const extraSkillRoot = await writeSkill({
+      rootPath: path.join(addedSkillVariant.worktree, ".bb", "skills"),
+      name: "extra-skill",
+    });
+    const addedSkillStaged = await stageInjectedSkillSources({
+      workspacePath: addedSkillVariant.worktree,
+      dataDir,
+      injectedSkillSources: [
+        addedSkillVariant.source,
+        createDataDirSource({
+          dataDir,
+          skillName: "extra-skill",
+          skillRootPath: extraSkillRoot,
+        }),
+      ],
+    });
+    expect(addedSkillStaged.catalogHash).not.toBe(baseline.catalogHash);
+    expect(keyOf(addedSkillStaged.skillRoots)).not.toBe(baselineKey);
+
+    const sourceTypeVariant = await makeVariantWorktree("sourcetype");
+    const sourceTypeStaged = await stageInjectedSkillSources({
+      workspacePath: sourceTypeVariant.worktree,
+      dataDir,
+      injectedSkillSources: [
+        {
+          kind: "host-path",
+          sourceType: "shared-project",
+          name: "release-notes",
+          description: sourceTypeVariant.source.description,
+          sourceRootPath: sourceTypeVariant.skillRoot,
+          skillFilePath: path.join(sourceTypeVariant.skillRoot, "SKILL.md"),
+        },
+      ],
+    });
+    expect(sourceTypeStaged.catalogHash).not.toBe(baseline.catalogHash);
+    expect(keyOf(sourceTypeStaged.skillRoots)).not.toBe(baselineKey);
+
+    if (process.platform !== "win32") {
+      const modeVariant = await makeVariantWorktree("mode");
+      await chmod(
+        path.join(modeVariant.skillRoot, "references", "notes.md"),
+        0o755,
+      );
+      const modeStaged = await stageInjectedSkillSources({
+        workspacePath: modeVariant.worktree,
+        dataDir,
+        injectedSkillSources: [modeVariant.source],
+      });
+      expect(modeStaged.catalogHash).not.toBe(baseline.catalogHash);
+      expect(keyOf(modeStaged.skillRoots)).not.toBe(baselineKey);
+    }
+
+    await expect(
+      readFile(
+        path.join(
+          requireSkillRoot(baseline.skillRoots).path,
+          "release-notes",
+          "references",
+          "notes.md",
+        ),
+        "utf8",
+      ),
+    ).resolves.toBe("supporting notes\n");
+    await expect(
+      readFile(
+        path.join(
+          requireSkillRoot(contentStaged.skillRoots).path,
+          "release-notes",
+          "references",
+          "notes.md",
+        ),
+        "utf8",
+      ),
+    ).resolves.toBe("modified notes\n");
+  });
+
+  it("stages identical catalogs concurrently from distinct worktrees without races or duplicate directories", async () => {
+    const dataDir = await makeTempDir();
+    const worktrees = await Promise.all(
+      Array.from({ length: 8 }, async (_, index) => {
+        const worktree = path.join(
+          dataDir,
+          "worktrees",
+          `thr_concurrent_${index}-1`,
+          "bb",
+        );
+        const skillRoot = await writeSkill({
+          rootPath: path.join(worktree, ".bb", "skills"),
+          name: "release-notes",
+        });
+        return {
+          worktree,
+          source: createDataDirSource({
+            dataDir,
+            skillName: "release-notes",
+            skillRootPath: skillRoot,
+          }),
+        };
+      }),
+    );
+
+    const staged = await Promise.all(
+      worktrees.map(({ worktree, source }) =>
+        stageInjectedSkillSources({
+          workspacePath: worktree,
+          dataDir,
+          injectedSkillSources: [source],
+        }),
+      ),
+    );
+
+    const catalogHashes = new Set(staged.map((entry) => entry.catalogHash));
+    expect(catalogHashes.size).toBe(1);
+    const processKeys = new Set(
+      staged.map((entry) =>
+        providerProcessKey({
+          bridgeLaunchKey: "bridge-digest.options",
+          providerId: "acp-antigravity",
+          skillRoots: entry.skillRoots,
+        }),
+      ),
+    );
+    expect(processKeys.size).toBe(1);
+
+    const stagingRoot = path.join(dataDir, "runtime", "global-skills");
+    const entries = await readdir(stagingRoot);
+    expect(entries).toEqual([staged[0]!.catalogHash]);
+  });
+
+  it("falls back to a healthy worktree when a racing worktree disappears mid-copy", async () => {
+    const dataDir = await makeTempDir();
+    const vanishingWorktree = path.join(
+      dataDir,
+      "worktrees",
+      "thr_vanish-1",
+      "bb",
+    );
+    const healthyWorktree = path.join(
+      dataDir,
+      "worktrees",
+      "thr_healthy-1",
+      "bb",
+    );
+    const vanishingSkillRoot = await writeSkill({
+      rootPath: path.join(vanishingWorktree, ".bb", "skills"),
+      name: "release-notes",
+    });
+    const healthySkillRoot = await writeSkill({
+      rootPath: path.join(healthyWorktree, ".bb", "skills"),
+      name: "release-notes",
+    });
+
+    const firstStageStarted = createDeferredPromise<void>();
+    const releaseFirstStage = createDeferredPromise<void>();
+    const realMkdir = fs.mkdir.bind(fs);
+    let intercepted = false;
+    const mkdirSpy = vi
+      .spyOn(fs, "mkdir")
+      .mockImplementation(async (targetPath, options) => {
+        if (
+          !intercepted &&
+          String(targetPath).includes(".tmp-") &&
+          String(targetPath).endsWith(`${path.sep}skills`)
+        ) {
+          intercepted = true;
+          firstStageStarted.resolve();
+          await releaseFirstStage.promise;
+        }
+        return realMkdir(targetPath, options);
+      });
+
+    try {
+      const firstPromise = stageInjectedSkillSources({
+        workspacePath: vanishingWorktree,
+        dataDir,
+        injectedSkillSources: [
+          createDataDirSource({
+            dataDir,
+            skillName: "release-notes",
+            skillRootPath: vanishingSkillRoot,
+          }),
+        ],
+      });
+      await firstStageStarted.promise;
+
+      const secondPromise = stageInjectedSkillSources({
+        workspacePath: healthyWorktree,
+        dataDir,
+        injectedSkillSources: [
+          createDataDirSource({
+            dataDir,
+            skillName: "release-notes",
+            skillRootPath: healthySkillRoot,
+          }),
+        ],
+      });
+
+      await rm(vanishingSkillRoot, { recursive: true, force: true });
+      releaseFirstStage.resolve();
+
+      const [first, second] = await Promise.all([firstPromise, secondPromise]);
+      expect(first.catalogHash).toBe(EMPTY_SKILL_CATALOG_HASH);
+      expect(second.catalogHash).not.toBe(EMPTY_SKILL_CATALOG_HASH);
+      await expect(
+        readFile(
+          path.join(
+            requireSkillRoot(second.skillRoots).path,
+            "release-notes",
+            "SKILL.md",
+          ),
+          "utf8",
+        ),
+      ).resolves.toContain("name: release-notes");
+    } finally {
+      releaseFirstStage.resolve();
+      mkdirSpy.mockRestore();
+    }
   });
 
   it("stages a read-only shared host path for every provider", async () => {
