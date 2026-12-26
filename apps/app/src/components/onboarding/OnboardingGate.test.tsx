@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { defaultAppSettings, type AppSettings } from "@bb/domain";
+import {
+  defaultAppSettings,
+  defaultExperiments,
+  type AppSettings,
+} from "@bb/domain";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setAppShellBootConfigForTest } from "@/lib/app-shell-boot-config";
 import { OnboardingGate } from "./OnboardingGate";
 
 const mocks = vi.hoisted(() => ({
@@ -65,6 +70,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  setAppShellBootConfigForTest(null);
 });
 
 describe("OnboardingGate", () => {
@@ -147,5 +153,43 @@ describe("OnboardingGate", () => {
     renderGate();
 
     expect(screen.getByText("App shell")).toBeTruthy();
+  });
+
+  it("renders the app immediately on a cold browser when boot config reports onboarding completed", () => {
+    setAppShellBootConfigForTest({
+      onboardingCompleted: true,
+      experiments: defaultExperiments,
+      realtime: {
+        serverEpoch: "epoch-1",
+        stateRevision: 0,
+        pluginsRevision: 0,
+      },
+    });
+    mocks.useSystemConfig.mockReturnValue({ data: undefined, isError: false });
+
+    renderGate();
+
+    expect(screen.getByText("App shell")).toBeTruthy();
+  });
+
+  it("still holds blank and prefetches install info on a cold browser when boot config reports onboarding incomplete", () => {
+    setAppShellBootConfigForTest({
+      onboardingCompleted: false,
+      experiments: defaultExperiments,
+      realtime: {
+        serverEpoch: "epoch-1",
+        stateRevision: 0,
+        pluginsRevision: 0,
+      },
+    });
+    mocks.useSystemConfig.mockReturnValue({ data: undefined, isError: false });
+
+    renderGate();
+
+    expect(screen.queryByText("App shell")).toBeNull();
+    expect(mocks.useHostProviderCliStatus).toHaveBeenLastCalledWith({
+      hostId: "host-1",
+      enabled: true,
+    });
   });
 });

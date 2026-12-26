@@ -180,6 +180,22 @@ describe("production static cache headers", () => {
         version: PLUGIN_SHELL_SUMMARY_VERSION,
         plugins: listed.plugins.map(toPluginShellSummary),
       });
+      const bootConfigRaw =
+        /<script type="application\/json" id="bb-boot-config">(.*?)<\/script>/su.exec(
+          shell,
+        )?.[1];
+      expect(bootConfigRaw).toBeDefined();
+      expect(JSON.parse(bootConfigRaw ?? "")).toMatchObject({
+        onboardingCompleted: false,
+        experiments: expect.objectContaining({
+          sidebarPagination: expect.any(Boolean),
+        }),
+        realtime: {
+          serverEpoch: expect.any(String),
+          stateRevision: expect.any(Number),
+          pluginsRevision: expect.any(Number),
+        },
+      });
     } finally {
       await serverApp.closeWebSockets();
       await harness.cleanup();

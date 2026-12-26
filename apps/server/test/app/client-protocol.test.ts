@@ -271,6 +271,57 @@ describe("client websocket protocol", () => {
     expect(otherSocket.messages).toHaveLength(0);
   });
 
+  it("returns realtime revisions on sync ping and advances state and plugin revisions accurately", () => {
+    const hub = new NotificationHub();
+    const socket = createMockHubSocket();
+
+    onClientSocketOpen(hub, socket);
+    onClientSocketMessage(
+      hub,
+      socket,
+      JSON.stringify({ type: "ping", sync: true }),
+    );
+    const initial = JSON.parse(socket.messages[0]!);
+    expect(initial).toEqual({
+      type: "pong",
+      revisions: {
+        serverEpoch: expect.any(String),
+        stateRevision: 0,
+        pluginsRevision: 0,
+      },
+    });
+
+    hub.notifyHost("host-1", ["host-connected"]);
+    onClientSocketMessage(
+      hub,
+      socket,
+      JSON.stringify({ type: "ping", sync: true }),
+    );
+    expect(JSON.parse(socket.messages[1]!)).toEqual({
+      type: "pong",
+      revisions: {
+        serverEpoch: initial.revisions.serverEpoch,
+        stateRevision: 1,
+        pluginsRevision: 0,
+      },
+    });
+
+    hub.notifySystem(["plugins-changed"]);
+    onClientSocketMessage(
+      hub,
+      socket,
+      JSON.stringify({ type: "ping", sync: true }),
+    );
+    expect(JSON.parse(socket.messages[2]!)).toEqual({
+      type: "pong",
+      revisions: {
+        serverEpoch: initial.revisions.serverEpoch,
+        stateRevision: 2,
+        pluginsRevision: 1,
+      },
+    });
+  });
+
   it("rejects direct watch messages", () => {
     const hub = new NotificationHub();
     const socket = createMockHubSocket();

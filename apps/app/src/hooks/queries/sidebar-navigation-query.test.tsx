@@ -20,6 +20,7 @@ import {
   SIDEBAR_BOOTSTRAP_CACHE_KEY,
   resetSidebarBootstrapCacheForTest,
 } from "@/lib/sidebar-bootstrap-cache";
+import { setAppShellBootConfigForTest } from "@/lib/app-shell-boot-config";
 import { makeThreadListEntry } from "@bb/test-helpers/domain-fixtures";
 import { createQueryClientTestHarness } from "@/test/queryClientTestHarness";
 import { useSidebarNavigation } from "./sidebar-navigation-query";
@@ -77,6 +78,7 @@ afterEach(() => {
   vi.clearAllMocks();
   window.localStorage.clear();
   resetSidebarBootstrapCacheForTest();
+  setAppShellBootConfigForTest(null);
 });
 
 describe("useSidebarNavigation", () => {
@@ -324,5 +326,67 @@ describe("useSidebarNavigation", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("starts sidebar-bootstrap and replays cached placeholderData immediately when boot config is seeded", async () => {
+    window.localStorage.setItem(
+      SIDEBAR_BOOTSTRAP_CACHE_KEY,
+      JSON.stringify(BOOTSTRAP),
+    );
+    setAppShellBootConfigForTest({
+      onboardingCompleted: true,
+      experiments: {
+        ...earlyAdopterExperiments,
+        sidebarPagination: false,
+      },
+      realtime: {
+        serverEpoch: "epoch-1",
+        stateRevision: 0,
+        pluginsRevision: 0,
+      },
+    });
+    vi.spyOn(sdk.system, "config").mockImplementation(pendingForever);
+    vi.mocked(request).mockImplementation(pendingForever);
+
+    const { wrapper } = viewportHarness(false);
+    const { result } = renderHook(() => useSidebarNavigation(), { wrapper });
+
+    expect(result.current.isPlaceholderData).toBe(true);
+    expect(result.current.data?.projects[0]?.name).toBe("Felt walk");
+    await waitFor(() =>
+      expect(apiClient["sidebar-bootstrap"].$get).toHaveBeenCalledTimes(1),
+    );
+    expect(apiClient["sidebar-bootstrap"].$get).toHaveBeenCalledWith(
+      undefined,
+      expect.anything(),
+    );
+  });
+
+  it("uses compact sidebar-bootstrap immediately when boot config enables sidebarPagination", async () => {
+    const compact = {
+      ...BOOTSTRAP,
+      page: { nextCursor: "next", hasUnread: false, pendingCount: 0 },
+    };
+    setAppShellBootConfigForTest({
+      onboardingCompleted: true,
+      experiments: earlyAdopterExperiments,
+      realtime: {
+        serverEpoch: "epoch-1",
+        stateRevision: 0,
+        pluginsRevision: 0,
+      },
+    });
+    vi.spyOn(sdk.system, "config").mockImplementation(pendingForever);
+    vi.mocked(request).mockResolvedValue(compact);
+
+    const { wrapper } = viewportHarness(false);
+    const { result } = renderHook(() => useSidebarNavigation(), { wrapper });
+
+    await waitFor(() => expect(result.current.data).toEqual(compact));
+    expect(apiClient["sidebar-bootstrap"].$get).toHaveBeenCalledTimes(1);
+    expect(apiClient["sidebar-bootstrap"].$get).toHaveBeenCalledWith(
+      { query: { view: "compact" } },
+      expect.anything(),
+    );
   });
 });

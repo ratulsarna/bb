@@ -15,12 +15,14 @@ export {
   changedMessageLenientSchema,
   pingMessageSchema,
   pongMessageLenientSchema,
+  realtimeRevisionsSchema,
   realtimeSubscriptionTargetKey,
 } from "@bb/domain";
 
 export type {
   ChangedMessage,
   ClientMessage,
+  RealtimeRevisions,
   RealtimeSubscriptionTarget,
 } from "@bb/domain";
 

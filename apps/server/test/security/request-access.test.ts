@@ -125,6 +125,7 @@ describe("who may reach the API", () => {
     const shell = await send(target, "/", { peer: LAN_PEER });
     const html = await shell.text();
     expect(html).toContain('{"authenticated":false}');
+    expect(html).not.toContain('id="bb-boot-config"');
     expect(html).not.toContain('id="bb-plugin-list"');
   });
 
@@ -319,6 +320,7 @@ describe("pairing", () => {
     });
     const signedInHtml = await shell.text();
     expect(signedInHtml).toContain('{"authenticated":true}');
+    expect(signedInHtml).toContain('id="bb-boot-config"');
     expect(signedInHtml).toContain('id="bb-plugin-list"');
 
     const replay = await send(target, "/api/v1/access/pairings/redeem", {

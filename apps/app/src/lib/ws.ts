@@ -16,6 +16,7 @@ import type {
   ClientMessage,
   ChangedMessage,
   PluginSignal,
+  RealtimeRevisions,
   RealtimeSubscriptionTarget,
   ThreadOpenFile,
   ThreadOpenSignal,
@@ -34,7 +35,7 @@ type ThreadPaneActionCallback = (signal: ThreadPaneActionSignal) => void;
 type PluginSignalCallback = (signal: PluginSignal) => void;
 type ThreadTimelineCallback = (signal: ReceivedThreadTimelineSignal) => void;
 export type WebSocketConnectedEvent =
-  | { reconnected: false }
+  | { reconnected: false; revisions?: RealtimeRevisions }
   | {
       reconnected: true;
       disconnectedAt: number;
@@ -58,6 +59,7 @@ export const REALTIME_RESUME_PONG_TIMEOUT_MS = 1_500;
 export const REALTIME_RESUME_HIDDEN_THRESHOLD_MS = 5_000;
 export const REALTIME_MIN_RECONNECTION_DELAY_MS = 250;
 export const REALTIME_RECONNECTION_DELAY_JITTER_MS = 250;
+export const REALTIME_INITIAL_SYNC_TIMEOUT_MS = 1_500;
 
 export interface WebSocketManagerBrowserEvents {
   subscribeToVisibility: (listener: () => void) => () => void;
@@ -136,6 +138,9 @@ export class WebSocketManager {
   private socketLostCallbacks = new Set<SocketLostCallback>();
   private resumedCallbacks = new Set<ResumedCallback>();
   private hasConnected = false;
+  private expectInitialSync = false;
+  private initialSyncPending = false;
+  private initialSyncTimer: ReturnType<typeof setTimeout> | null = null;
   private connectionState: WebSocketConnectionState = "connecting";
   private readonly browserEvents: WebSocketManagerBrowserEvents;
   private unsubscribeBrowserEvents: (() => void) | null = null;
@@ -157,6 +162,10 @@ export class WebSocketManager {
 
   constructor(browserEvents?: WebSocketManagerBrowserEvents) {
     this.browserEvents = browserEvents ?? createDefaultBrowserEvents();
+  }
+
+  enableInitialConnectSync(): void {
+    this.expectInitialSync = true;
   }
 
   connect(): void {
@@ -191,12 +200,15 @@ export class WebSocketManager {
           targets,
           ...this.timelineTagsFor(targets),
         });
+      if (!reconnected && this.expectInitialSync) {
+        this.requestInitialConnectSync();
+        return;
+      }
+      this.clearInitialSync();
       const event: WebSocketConnectedEvent = reconnected
         ? { reconnected, disconnectedAt: disconnectedAt ?? Date.now() }
         : { reconnected };
-      for (const callback of this.connectedCallbacks) {
-        callback(event);
-      }
+      this.notifyConnected(event);
     };
 
     socket.onmessage = (event: MessageEvent) => {
@@ -443,7 +455,35 @@ export class WebSocketManager {
     this.lastServerActivityAt = Date.now();
   }
 
+  private notifyConnected(event: WebSocketConnectedEvent): void {
+    for (const callback of this.connectedCallbacks) {
+      callback(event);
+    }
+  }
+
+  private requestInitialConnectSync(): void {
+    this.clearInitialSync();
+    this.initialSyncPending = true;
+    this.sendMessage({ type: "ping", sync: true });
+    this.initialSyncTimer = setTimeout(() => {
+      if (!this.initialSyncPending) {
+        return;
+      }
+      this.clearInitialSync();
+      this.notifyConnected({ reconnected: false });
+    }, REALTIME_INITIAL_SYNC_TIMEOUT_MS);
+  }
+
+  private clearInitialSync(): void {
+    this.initialSyncPending = false;
+    if (this.initialSyncTimer !== null) {
+      clearTimeout(this.initialSyncTimer);
+      this.initialSyncTimer = null;
+    }
+  }
+
   private markSocketLost(at: number): void {
+    this.clearInitialSync();
     this.stopPingLoop();
     if (this.hasConnected && this.disconnectedAt === null) {
       this.disconnectedAt = at;
@@ -474,6 +514,15 @@ export class WebSocketManager {
     const message = result.data;
     switch (message.type) {
       case "pong":
+        if (this.initialSyncPending) {
+          this.clearInitialSync();
+          this.notifyConnected(
+            message.revisions === undefined
+              ? { reconnected: false }
+              : { reconnected: false, revisions: message.revisions },
+          );
+          return;
+        }
         this.pingInFlight = false;
         if (this.probeQueued) {
           this.probeQueued = false;
@@ -519,6 +568,7 @@ export class WebSocketManager {
   }
 
   disconnect(): void {
+    this.clearInitialSync();
     this.stopPingLoop();
     if (this.hasConnected && this.disconnectedAt === null) {
       this.disconnectedAt = Date.now();

@@ -15,6 +15,7 @@ import { whenScreenPainted } from "../lib/screen-paint";
 import { getPluginPanelRoutePluginId } from "../lib/route-paths";
 import { namesPlugin, restoredPageLazyParts } from "../lib/restored-lazy-parts";
 import { useSystemConfig } from "./queries/system-queries";
+import { getAppShellBootConfig } from "../lib/app-shell-boot-config";
 import { pluginShellSummaryQueryOptions } from "./queries/plugin-shell-summary-queries";
 import { appQueryClient } from "../lib/app-query-client";
 import { prefetchPluginModule } from "../lib/plugin-module-preload";
@@ -26,7 +27,8 @@ const PRIORITY_PRELOAD_HOLD_MAX_MS = 10_000;
 
 export function usePluginFrontendBoot(): void {
   const systemConfig = useSystemConfig();
-  const resolved = systemConfig.data !== undefined;
+  const resolved =
+    systemConfig.data !== undefined || getAppShellBootConfig() !== null;
   useEffect(() => {
     const pathname = window.location.pathname;
     const priorityPluginIds = frontendPriorityPluginIds(pathname);

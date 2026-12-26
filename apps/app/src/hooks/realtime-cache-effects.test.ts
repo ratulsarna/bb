@@ -40,6 +40,8 @@ import {
   threadTimelineQueryKeyPrefix,
   threadTimelineTurnSummaryDetailsQueryKey,
   pluginContributionsQueryKey,
+  pluginSafeModeQueryKey,
+  pluginShellSummaryQueryKey,
   uiPreferencesQueryKey,
 } from "./queries/query-keys";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -3423,6 +3425,199 @@ describe("createRealtimeCacheEffects", () => {
       expect(queryClient.getQueryState(projectsKey)?.isInvalidated).toBe(true);
       expect(queryClient.getQueryState(configKey)?.isInvalidated).toBe(true);
       effects.dispose();
+    });
+  });
+
+  describe("initial websocket connect revision gating", () => {
+    const BASELINE = {
+      serverEpoch: "epoch-1",
+      stateRevision: 10,
+      pluginsRevision: 3,
+    };
+
+    function seedStartupQueries(queryClient: QueryClient, updatedAt: number) {
+      const configKey = systemConfigQueryKey();
+      const shellSummaryKey = pluginShellSummaryQueryKey();
+      const safeModeKey = pluginSafeModeQueryKey();
+      const sidebarKey = sidebarNavigationQueryKey();
+      const hostsKey = hostsQueryKey();
+      const serverMoveKey = serverMoveStatusQueryKey();
+      queryClient.setQueryData(configKey, makeSystemConfig(), { updatedAt });
+      queryClient.setQueryData(shellSummaryKey, [], { updatedAt });
+      queryClient.setQueryData(safeModeKey, false, { updatedAt });
+      queryClient.setQueryData(
+        sidebarKey,
+        { projects: [], personalProject: null, hosts: [] },
+        { updatedAt },
+      );
+      queryClient.setQueryData(hostsKey, [], { updatedAt });
+      queryClient.setQueryData(serverMoveKey, null, { updatedAt });
+      return {
+        configKey,
+        shellSummaryKey,
+        safeModeKey,
+        sidebarKey,
+        hostsKey,
+        serverMoveKey,
+      };
+    }
+
+    it("skips duplicate invalidation on initial connect when server revisions match baseline", async () => {
+      const queryClient = createAppQueryClient();
+      const keys = seedStartupQueries(queryClient, Date.now() - 500);
+      const effects = createRealtimeCacheEffects({
+        queryClient,
+        getInitialRealtimeBaseline: () => BASELINE,
+        visibility: createFakeVisibility(),
+      });
+      try {
+        effects.handleConnected({
+          reconnected: false,
+          revisions: { ...BASELINE },
+        });
+        await Promise.resolve();
+
+        expect(queryClient.getQueryState(keys.configKey)?.isInvalidated).toBe(
+          false,
+        );
+        expect(
+          queryClient.getQueryState(keys.shellSummaryKey)?.isInvalidated,
+        ).toBe(false);
+        expect(queryClient.getQueryState(keys.safeModeKey)?.isInvalidated).toBe(
+          false,
+        );
+        expect(queryClient.getQueryState(keys.sidebarKey)?.isInvalidated).toBe(
+          false,
+        );
+        expect(queryClient.getQueryState(keys.hostsKey)?.isInvalidated).toBe(
+          false,
+        );
+        expect(
+          queryClient.getQueryState(keys.serverMoveKey)?.isInvalidated,
+        ).toBe(false);
+      } finally {
+        effects.dispose();
+        queryClient.clear();
+      }
+    });
+
+    it("invalidates pre-connect realtime queries without plugin churn when only stateRevision advances", async () => {
+      const queryClient = createAppQueryClient();
+      const keys = seedStartupQueries(queryClient, Date.now() - 500);
+      const effects = createRealtimeCacheEffects({
+        queryClient,
+        getInitialRealtimeBaseline: () => BASELINE,
+        visibility: createFakeVisibility(),
+      });
+      try {
+        effects.handleConnected({
+          reconnected: false,
+          revisions: {
+            ...BASELINE,
+            stateRevision: BASELINE.stateRevision + 1,
+          },
+        });
+        await Promise.resolve();
+
+        expect(queryClient.getQueryState(keys.hostsKey)?.isInvalidated).toBe(
+          true,
+        );
+        expect(queryClient.getQueryState(keys.sidebarKey)?.isInvalidated).toBe(
+          true,
+        );
+        expect(
+          queryClient.getQueryState(keys.serverMoveKey)?.isInvalidated,
+        ).toBe(true);
+        expect(queryClient.getQueryState(keys.configKey)?.isInvalidated).toBe(
+          false,
+        );
+        expect(
+          queryClient.getQueryState(keys.shellSummaryKey)?.isInvalidated,
+        ).toBe(false);
+        expect(queryClient.getQueryState(keys.safeModeKey)?.isInvalidated).toBe(
+          false,
+        );
+      } finally {
+        effects.dispose();
+        queryClient.clear();
+      }
+    });
+
+    it("invalidates plugins and pre-connect queries when pluginsRevision or serverEpoch advances", async () => {
+      for (const revisions of [
+        {
+          ...BASELINE,
+          stateRevision: BASELINE.stateRevision + 1,
+          pluginsRevision: BASELINE.pluginsRevision + 1,
+        },
+        {
+          serverEpoch: "epoch-2",
+          stateRevision: 0,
+          pluginsRevision: 0,
+        },
+      ]) {
+        const queryClient = createAppQueryClient();
+        const keys = seedStartupQueries(queryClient, Date.now() - 500);
+        const effects = createRealtimeCacheEffects({
+          queryClient,
+          getInitialRealtimeBaseline: () => BASELINE,
+          visibility: createFakeVisibility(),
+        });
+        try {
+          effects.handleConnected({ reconnected: false, revisions });
+          await Promise.resolve();
+
+          expect(queryClient.getQueryState(keys.configKey)?.isInvalidated).toBe(
+            true,
+          );
+          expect(
+            queryClient.getQueryState(keys.shellSummaryKey)?.isInvalidated,
+          ).toBe(true);
+          expect(
+            queryClient.getQueryState(keys.safeModeKey)?.isInvalidated,
+          ).toBe(true);
+          expect(queryClient.getQueryState(keys.hostsKey)?.isInvalidated).toBe(
+            true,
+          );
+          expect(
+            queryClient.getQueryState(keys.sidebarKey)?.isInvalidated,
+          ).toBe(true);
+        } finally {
+          effects.dispose();
+          queryClient.clear();
+        }
+      }
+    });
+
+    it("always invalidates stale queries and plugins on real reconnects", async () => {
+      const queryClient = createAppQueryClient();
+      const disconnectedAt = Date.now();
+      const keys = seedStartupQueries(queryClient, disconnectedAt - 500);
+      const effects = createRealtimeCacheEffects({
+        queryClient,
+        getInitialRealtimeBaseline: () => BASELINE,
+        visibility: createFakeVisibility(),
+      });
+      try {
+        effects.handleConnected({ reconnected: true, disconnectedAt });
+        await Promise.resolve();
+
+        expect(queryClient.getQueryState(keys.configKey)?.isInvalidated).toBe(
+          true,
+        );
+        expect(
+          queryClient.getQueryState(keys.shellSummaryKey)?.isInvalidated,
+        ).toBe(true);
+        expect(queryClient.getQueryState(keys.hostsKey)?.isInvalidated).toBe(
+          true,
+        );
+        expect(queryClient.getQueryState(keys.sidebarKey)?.isInvalidated).toBe(
+          true,
+        );
+      } finally {
+        effects.dispose();
+        queryClient.clear();
+      }
     });
   });
 });

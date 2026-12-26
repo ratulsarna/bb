@@ -1,5 +1,7 @@
 import { observeDispatchAdmissionReleases } from "./services/threads/dispatch-admission.js";
 import {
+  getAppSettings,
+  getExperiments,
   getOrCreateServerId,
   listThreadIdsWithProvisioningQueueWaitsForProvider,
 } from "@bb/db";
@@ -39,8 +41,10 @@ import { extname, join, resolve } from "node:path";
 import { Hono, type Context } from "hono";
 import {
   APP_SHELL_ACCESS_ELEMENT_ID,
+  APP_SHELL_BOOT_CONFIG_ELEMENT_ID,
   APP_SHELL_PLUGIN_LIST_ELEMENT_ID,
   type AppShellAccessState,
+  type AppShellBootConfig,
   terminalWebSocketQuerySchema,
 } from "@bb/server-contract";
 import { compress } from "hono/compress";
@@ -1178,12 +1182,24 @@ export function createApp(
       const accessState = renderJsonScriptElement(APP_SHELL_ACCESS_ELEMENT_ID, {
         authenticated,
       } satisfies AppShellAccessState);
-      return authenticated
-        ? `${accessState}${renderJsonScriptElement(
-            APP_SHELL_PLUGIN_LIST_ELEMENT_ID,
-            pluginService.shellSummary(),
-          )}`
-        : accessState;
+      if (!authenticated) {
+        return accessState;
+      }
+      const realtime = deps.hub.getRealtimeRevisions();
+      const bootConfig = renderJsonScriptElement(
+        APP_SHELL_BOOT_CONFIG_ELEMENT_ID,
+        {
+          onboardingCompleted:
+            getAppSettings(deps.db).onboardingCompletedAt !== null,
+          experiments: getExperiments(deps.db),
+          realtime,
+        } satisfies AppShellBootConfig,
+      );
+      const pluginList = renderJsonScriptElement(
+        APP_SHELL_PLUGIN_LIST_ELEMENT_ID,
+        pluginService.shellSummary(),
+      );
+      return `${accessState}${bootConfig}${pluginList}`;
     });
   } else {
     app.get("/", (context) => context.text("bb server"));
