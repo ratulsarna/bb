@@ -49,7 +49,10 @@ function isRestoreReadyThreadStatus(status: Thread["status"]): boolean {
 
 export function resolveThreadEnvironmentRestore(
   deps: ThreadEnvironmentRestoreDeps,
-  args: { thread: RestoreCandidateThread },
+  args: {
+    thread: RestoreCandidateThread;
+    environment?: EnvironmentRow | null;
+  },
 ): ThreadEnvironmentRestoreResolution {
   const { thread } = args;
   if (thread.deletedAt !== null || thread.archivedAt !== null) {
@@ -61,7 +64,10 @@ export function resolveThreadEnvironmentRestore(
   if (thread.environmentId === null) {
     return { restorable: false, refusal: "never_attached" };
   }
-  const environment = getEnvironment(deps.db, thread.environmentId);
+  const environment =
+    args.environment !== undefined
+      ? args.environment
+      : getEnvironment(deps.db, thread.environmentId);
   if (environment === null) {
     return { restorable: false, refusal: "never_attached" };
   }
@@ -98,7 +104,10 @@ export function resolveThreadEnvironmentRestore(
 
 export function canRestoreThreadEnvironment(
   deps: ThreadEnvironmentRestoreDeps,
-  args: { thread: RestoreCandidateThread },
+  args: {
+    thread: RestoreCandidateThread;
+    environment?: EnvironmentRow | null;
+  },
 ): boolean {
   return resolveThreadEnvironmentRestore(deps, args).restorable;
 }

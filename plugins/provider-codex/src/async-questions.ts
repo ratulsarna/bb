@@ -15,6 +15,10 @@ import { truncateCodePoints } from "./mcp-elicitation-permission.js";
 const CODEX_PROVIDER_ID = "codex";
 const QUESTION_TIMEOUT_MS = 60 * 60 * 1000;
 const EVENT_PAGE_SIZE = 100;
+const LATEST_EXTENSION_STATE_SEQUENCE_SYMBOL = Symbol.for(
+  "bb:internal:latestExtensionStateSequence",
+);
+const THREAD_EVENT_FILTER_SYMBOL = Symbol.for("bb:internal:threadEventFilter");
 
 function cursorKey(threadId: string): string {
   return `async-question-cursor:${threadId}`;
@@ -24,8 +28,21 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function readLatestExtensionStateSequence(
+  payload: unknown,
+): number | null | undefined {
+  if (typeof payload !== "object" || payload === null) return undefined;
+  const value: unknown = Reflect.get(
+    payload,
+    LATEST_EXTENSION_STATE_SEQUENCE_SYMBOL,
+  );
+  if (value === null || typeof value === "number") return value;
+  return undefined;
+}
+
 export function registerAsyncQuestions(bb: BbPluginApi): void {
   const threadWork = new Map<string, Promise<void>>();
+  const cursors = new Map<string, number>();
 
   function enqueue(threadId: string, work: () => Promise<void>): void {
     const next = (threadWork.get(threadId) ?? Promise.resolve())
@@ -41,11 +58,26 @@ export function registerAsyncQuestions(bb: BbPluginApi): void {
     });
   }
 
+  async function loadCursor(threadId: string): Promise<number> {
+    const cached = cursors.get(threadId);
+    if (cached !== undefined) return cached;
+    const stored = (await bb.storage.kv.get<number>(cursorKey(threadId))) ?? 0;
+    cursors.set(threadId, stored);
+    return stored;
+  }
+
   async function readNewQuestions(
     threadId: string,
+    latestExtensionStateSequence: number | null | undefined,
   ): Promise<CodexAsyncQuestionState[]> {
-    const storedCursor =
-      (await bb.storage.kv.get<number>(cursorKey(threadId))) ?? 0;
+    if (latestExtensionStateSequence === null) return [];
+    const storedCursor = await loadCursor(threadId);
+    if (
+      latestExtensionStateSequence !== undefined &&
+      latestExtensionStateSequence <= storedCursor
+    ) {
+      return [];
+    }
     let cursor = storedCursor;
     const questions: CodexAsyncQuestionState[] = [];
     for (;;) {
@@ -69,6 +101,7 @@ export function registerAsyncQuestions(bb: BbPluginApi): void {
       if (page.length < EVENT_PAGE_SIZE) break;
     }
     if (cursor > storedCursor) {
+      cursors.set(threadId, cursor);
       await bb.storage.kv.set(cursorKey(threadId), cursor);
     }
     return questions;
@@ -110,20 +143,56 @@ export function registerAsyncQuestions(bb: BbPluginApi): void {
     });
   }
 
-  bb.events.on("experimental_thread.events", ({ thread }) => {
-    if (thread.providerId !== CODEX_PROVIDER_ID) return;
-    enqueue(thread.id, async () => {
-      for (const state of await readNewQuestions(thread.id)) {
-        void ask(thread.id, state).catch((error: unknown) => {
+  function mayHaveNewQuestions(payload: {
+    thread: { id: string; providerId: string };
+  }): boolean {
+    if (payload.thread.providerId !== CODEX_PROVIDER_ID) return false;
+    const latestExtensionStateSequence =
+      readLatestExtensionStateSequence(payload);
+    if (latestExtensionStateSequence === null) return false;
+    if (latestExtensionStateSequence !== undefined) {
+      const cachedCursor = cursors.get(payload.thread.id);
+      if (
+        cachedCursor !== undefined &&
+        latestExtensionStateSequence <= cachedCursor
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  const onThreadEvents = (payload: {
+    thread: { id: string; providerId: string };
+    sequence: number;
+  }) => {
+    if (!mayHaveNewQuestions(payload)) return;
+    const latestExtensionStateSequence =
+      readLatestExtensionStateSequence(payload);
+    const threadId = payload.thread.id;
+    enqueue(threadId, async () => {
+      for (const state of await readNewQuestions(
+        threadId,
+        latestExtensionStateSequence,
+      )) {
+        void ask(threadId, state).catch((error: unknown) => {
           bb.log.warn(
-            `async question handling failed for thread ${thread.id}: ${errorMessage(error)}`,
+            `async question handling failed for thread ${threadId}: ${errorMessage(error)}`,
           );
         });
       }
     });
+  };
+  Object.defineProperty(onThreadEvents, THREAD_EVENT_FILTER_SYMBOL, {
+    value: mayHaveNewQuestions,
+    enumerable: false,
+    configurable: true,
   });
 
+  bb.events.on("experimental_thread.events", onThreadEvents);
+
   bb.events.on("thread.deleted", ({ thread }) => {
+    cursors.delete(thread.id);
     void bb.storage.kv.delete(cursorKey(thread.id));
   });
 }

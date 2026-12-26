@@ -54,6 +54,7 @@ interface AssertValidParentThreadArgs {
 interface ResolveParentDepthArgs {
   childThreadId?: string;
   parentThread: ParentThread;
+  getThreadById?: (threadId: string) => ParentThread | null;
 }
 
 interface ResolveThreadSubtreeDepthArgs {
@@ -76,6 +77,8 @@ function resolveParentDepth(
   let depth = 0;
   let parentThread: ParentThread | null = args.parentThread;
   const visitedThreadIds = new Set<string>();
+  const lookup =
+    args.getThreadById ?? ((threadId: string) => getThread(deps.db, threadId));
 
   while (parentThread !== null) {
     if (args.childThreadId && parentThread.id === args.childThreadId) {
@@ -93,7 +96,7 @@ function resolveParentDepth(
       return depth;
     }
 
-    parentThread = getThread(deps.db, parentThread.parentThreadId);
+    parentThread = lookup(parentThread.parentThreadId);
   }
 
   return depth;
@@ -126,6 +129,7 @@ function resolveThreadSubtreeDepth(
 
 interface CanThreadSpawnChildArgs {
   thread: ParentThread;
+  getThreadById?: (threadId: string) => ParentThread | null;
 }
 
 export function canThreadSpawnChild(
@@ -134,6 +138,7 @@ export function canThreadSpawnChild(
 ): boolean {
   const depth = resolveParentDepth(deps, {
     parentThread: args.thread,
+    getThreadById: args.getThreadById,
   });
   return depth < MAX_THREAD_HIERARCHY_DEPTH;
 }

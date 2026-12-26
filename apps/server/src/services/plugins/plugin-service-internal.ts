@@ -247,6 +247,7 @@ export type PluginMentionResolveResult =
 export interface PluginThreadEventEmitter {
   emitEnvironmentRemoved(removal: EnvironmentRemoval): void;
   emitThreadEvents(threadId: string): void;
+  emitThreadEventsBatch?(threadIds: readonly string[]): void;
   emitTerminalInput(
     terminal: import("@bb/server-contract").TerminalSession,
   ): void;

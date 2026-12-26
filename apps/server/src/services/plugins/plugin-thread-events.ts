@@ -4,14 +4,18 @@ import type { PendingInteraction, Thread } from "@bb/domain";
 import type { ThreadQueuedMessage } from "@bb/domain";
 import type { PluginThreadEventEmitter } from "./plugin-service.js";
 
-const pendingThreadEvents = new Map<string, ReturnType<typeof setTimeout>>();
+const pendingThreadEvents = new Set<string>();
+let pendingThreadEventsTimer: ReturnType<typeof setTimeout> | null = null;
 
 let emitter: PluginThreadEventEmitter | undefined;
 
 export function setPluginThreadEventEmitter(
   next: PluginThreadEventEmitter | undefined,
 ): void {
-  for (const timer of pendingThreadEvents.values()) clearTimeout(timer);
+  if (pendingThreadEventsTimer !== null) {
+    clearTimeout(pendingThreadEventsTimer);
+    pendingThreadEventsTimer = null;
+  }
   pendingThreadEvents.clear();
   emitter = next;
 }
@@ -87,13 +91,25 @@ export function emitPluginThreadStatusEntered(thread: Thread): void {
 }
 
 export function emitPluginThreadEvents(threadId: string): void {
-  if (emitter === undefined || pendingThreadEvents.has(threadId)) return;
+  if (emitter === undefined) return;
+  pendingThreadEvents.add(threadId);
+  if (pendingThreadEventsTimer !== null) return;
   const timer = setTimeout(() => {
-    pendingThreadEvents.delete(threadId);
-    emitter?.emitThreadEvents(threadId);
+    pendingThreadEventsTimer = null;
+    if (pendingThreadEvents.size === 0) return;
+    const threadIds = [...pendingThreadEvents];
+    pendingThreadEvents.clear();
+    if (emitter === undefined) return;
+    if (emitter.emitThreadEventsBatch !== undefined) {
+      emitter.emitThreadEventsBatch(threadIds);
+    } else {
+      for (const id of threadIds) {
+        emitter.emitThreadEvents(id);
+      }
+    }
   }, 1_000);
   timer.unref?.();
-  pendingThreadEvents.set(threadId, timer);
+  pendingThreadEventsTimer = timer;
 }
 
 export function emitPluginTerminalInput(

@@ -48,9 +48,13 @@ import {
   listInstalledPlugins,
   prunePluginSchedules,
   upsertPluginSchedule,
+  type EnvironmentRow,
   type InstalledPluginRow,
 } from "@bb/db";
-import { toThreadResponseFromThread } from "../threads/thread-runtime-display.js";
+import {
+  toThreadResponseFromThread,
+  toThreadResponsesFromThreads,
+} from "../threads/thread-runtime-display.js";
 import { threadOfEvent } from "@get-bb/plugin-sdk/internal/thread-event-gate";
 import {
   brandingAssetHash,
@@ -985,10 +989,41 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
     );
   }
 
+  const THREAD_EVENT_FILTER_SYMBOL = Symbol.for(
+    "bb:internal:threadEventFilter",
+  );
+
+  function matchesThreadEventFilter(
+    handler: unknown,
+    payload: unknown,
+  ): boolean {
+    if (typeof handler !== "function") return true;
+    const filter: unknown = Reflect.get(handler, THREAD_EVENT_FILTER_SYMBOL);
+    if (typeof filter !== "function") return true;
+    try {
+      return (filter as (candidate: unknown) => boolean)(payload);
+    } catch {
+      return true;
+    }
+  }
+
   function hasThreadEventHandlers(event: PluginThreadEventName): boolean {
     if (loaded.size === 0) return false;
     for (const plugin of loaded.values()) {
       if (plugin.handle.threadEventHandlers[event].length > 0) return true;
+    }
+    return false;
+  }
+
+  function hasMatchingThreadEventHandler(
+    event: PluginThreadEventName,
+    candidate: unknown,
+  ): boolean {
+    if (loaded.size === 0) return false;
+    for (const plugin of loaded.values()) {
+      for (const handler of plugin.handle.threadEventHandlers[event]) {
+        if (matchesThreadEventFilter(handler, candidate)) return true;
+      }
     }
     return false;
   }
@@ -1122,6 +1157,39 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
     }
   }
 
+  function dispatchThreadEventPayload<E extends PluginThreadEventName>(
+    event: E,
+    delivered: PluginThreadEventPayloads[E],
+  ): void {
+    const thread = threadOfEvent(event, delivered);
+    const subject =
+      thread === null
+        ? null
+        : {
+            threadId: thread.threadId,
+            createdAt: () =>
+              thread.createdAt ??
+              getThread(deps.db, thread.threadId)?.createdAt ??
+              null,
+          };
+    for (const plugin of loaded.values()) {
+      const handlers = plugin.handle.threadEventHandlers[event];
+      if (handlers.length === 0) continue;
+      const matchingHandlers = handlers.filter((handler) =>
+        matchesThreadEventFilter(handler, delivered),
+      );
+      if (matchingHandlers.length === 0) continue;
+      plugin.handle.threadEventGate.deliver(subject, () => {
+        if (loaded.get(plugin.pluginId) !== plugin) return;
+        for (const handler of matchingHandlers) {
+          void invokeWrapped(plugin, `${event} handler`, () =>
+            handler(delivered),
+          );
+        }
+      });
+    }
+  }
+
   /**
    * Fire-and-forget dispatch: the lifecycle seam returns immediately; the
    * payload is assembled and handlers run on the next macrotask, after the
@@ -1143,6 +1211,7 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
   ): void {
     if (!hasThreadEventHandlers(event)) return;
     setImmediate(() => {
+      if (!hasThreadEventHandlers(event)) return;
       let payload: PluginThreadEventPayloads[E] | null;
       try {
         payload = buildPayload();
@@ -1153,28 +1222,68 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
         return;
       }
       if (payload === null) return;
-      const delivered = payload;
-      const thread = threadOfEvent(event, delivered);
-      const subject =
-        thread === null
-          ? null
-          : {
-              threadId: thread.threadId,
-              createdAt: () =>
-                thread.createdAt ??
-                getThread(deps.db, thread.threadId)?.createdAt ??
-                null,
-            };
-      for (const plugin of loaded.values()) {
-        if (plugin.handle.threadEventHandlers[event].length === 0) continue;
-        plugin.handle.threadEventGate.deliver(subject, () => {
-          if (loaded.get(plugin.pluginId) !== plugin) return;
-          for (const handler of [...plugin.handle.threadEventHandlers[event]]) {
-            void invokeWrapped(plugin, `${event} handler`, () =>
-              handler(delivered),
-            );
-          }
-        });
+      dispatchThreadEventPayload(event, payload);
+    });
+  }
+
+  function emitThreadEventBatch<E extends PluginThreadEventName>(
+    event: E,
+    buildPayloads: () => readonly PluginThreadEventPayloads[E][],
+  ): void {
+    if (!hasThreadEventHandlers(event)) return;
+    setImmediate(() => {
+      if (!hasThreadEventHandlers(event)) return;
+      let payloads: readonly PluginThreadEventPayloads[E][];
+      try {
+        payloads = buildPayloads();
+      } catch (error) {
+        logger.warn(
+          `failed to build ${event} plugin event payloads: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return;
+      }
+      for (const payload of payloads) {
+        dispatchThreadEventPayload(event, payload);
+      }
+    });
+  }
+
+  function emitPairedThreadEvents<
+    E1 extends PluginThreadEventName,
+    E2 extends PluginThreadEventName,
+    TShared,
+  >(args: {
+    first: E1;
+    second: E2;
+    buildShared: () => TShared | null;
+    toFirst: (shared: TShared) => PluginThreadEventPayloads[E1];
+    toSecond: (shared: TShared) => PluginThreadEventPayloads[E2];
+  }): void {
+    if (
+      !hasThreadEventHandlers(args.first) &&
+      !hasThreadEventHandlers(args.second)
+    ) {
+      return;
+    }
+    setImmediate(() => {
+      const liveFirst = hasThreadEventHandlers(args.first);
+      const liveSecond = hasThreadEventHandlers(args.second);
+      if (!liveFirst && !liveSecond) return;
+      let shared: TShared | null;
+      try {
+        shared = args.buildShared();
+      } catch (error) {
+        logger.warn(
+          `failed to build ${args.first}/${args.second} plugin event payload: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return;
+      }
+      if (shared === null) return;
+      if (liveFirst) {
+        dispatchThreadEventPayload(args.first, args.toFirst(shared));
+      }
+      if (liveSecond) {
+        dispatchThreadEventPayload(args.second, args.toSecond(shared));
       }
     });
   }
@@ -1187,7 +1296,7 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
     };
   }
 
-  function buildThreadDto(thread: Thread) {
+  function buildThreadDto(thread: Thread, environment?: EnvironmentRow | null) {
     return toThreadResponseFromThread(
       {
         db: deps.db,
@@ -1196,7 +1305,25 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
           supportsSessionRewind: () => false,
         },
       },
-      { thread },
+      environment === undefined ? { thread } : { thread, environment },
+    );
+  }
+
+  function buildThreadDtos(
+    threads: readonly Thread[],
+    environmentsById?: ReadonlyMap<string, EnvironmentRow | null>,
+  ) {
+    return toThreadResponsesFromThreads(
+      {
+        db: deps.db,
+        hub: deps.hub,
+        providerRegistry: deps.providerRegistry ?? {
+          supportsSessionRewind: () => false,
+        },
+      },
+      environmentsById === undefined
+        ? { threads }
+        : { threads, environmentsById },
     );
   }
 
@@ -2593,13 +2720,17 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
     bindSdk,
     resolveRpcCaller: rpcCallers.resolve,
     buildThreadDto,
+    buildThreadDtos,
     builtinSourceWatchers,
     checkEngineRange,
     checkPluginSdkRange,
     disposeAll,
     disposeOne,
     buildQueuedMessageEventEmitter,
+    emitPairedThreadEvents,
     emitThreadEvent,
+    emitThreadEventBatch,
+    hasMatchingThreadEventHandler,
     getStatus,
     handlerStats,
     handleUncaughtException,

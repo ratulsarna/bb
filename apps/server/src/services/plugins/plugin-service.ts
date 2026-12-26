@@ -12,6 +12,7 @@ import { watch } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { eq, placeholder, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import {
   CUSTOM_THEME_CSS_MAX_LENGTH,
@@ -78,12 +79,13 @@ import {
   deleteAllPluginSettings,
   deleteInstalledPlugin,
   deletePluginSchedules,
+  environments,
+  events,
   forgetPluginProviders,
   getDisabledPluginProviderCatalog,
   getInstalledPlugin,
   getPluginSafeMode,
   getThread,
-  getLatestThreadSequence,
   listDuePluginSchedules,
   pluginScheduleKey,
   listInstalledPlugins,
@@ -94,6 +96,7 @@ import {
   listThreadPluginMetadataRows,
   getPluginSourceInstall,
   listPluginSourceInstalls,
+  type EnvironmentRow,
   type PluginSourceInstallRow,
   recordUserPluginEnabledChoice,
   recordUserPluginRemoval,
@@ -101,6 +104,7 @@ import {
   setDisabledPluginProviderCatalog,
   setInstalledPluginEnabled,
   setPluginSafeMode,
+  threads,
   type InstalledPluginRow,
   type PluginMarketplaceRow,
 } from "@bb/db";
@@ -754,13 +758,17 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
     bindSdk: bindRuntimeSdk,
     resolveRpcCaller,
     buildThreadDto,
+    buildThreadDtos,
     builtinSourceWatchers,
     checkEngineRange,
     checkPluginSdkRange,
     disposeAll,
     disposeOne,
     buildQueuedMessageEventEmitter,
+    emitPairedThreadEvents,
     emitThreadEvent,
+    emitThreadEventBatch,
+    hasMatchingThreadEventHandler,
     getStatus,
     handlerStats,
     handleUncaughtException,
@@ -1526,6 +1534,154 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
     ]);
   }
 
+  const LATEST_EXTENSION_STATE_SEQUENCE_SYMBOL = Symbol.for(
+    "bb:internal:latestExtensionStateSequence",
+  );
+  const THREAD_EVENTS_BATCH_SIZE = 500;
+
+  const threadEventSnapshotSelection = {
+    thread: threads,
+    environment: environments,
+    latestSequence: sql<number>`COALESCE((
+      SELECT ev.sequence
+      FROM ${events} AS ev
+      WHERE ev.thread_id = ${threads.id}
+      ORDER BY ev.sequence DESC
+      LIMIT 1
+    ), 0)`.as("latestSequence"),
+    latestExtensionStateSequence: sql<number | null>`(
+      SELECT ev.sequence
+      FROM ${events} AS ev INDEXED BY events_thread_state_thread_sequence_idx
+      WHERE ev.thread_id = ${threads.id}
+        AND ev.type IN ('thread/goal/updated', 'thread/goal/cleared', 'thread/extensionState/updated')
+        AND ev.type = 'thread/extensionState/updated'
+      ORDER BY ev.sequence DESC
+      LIMIT 1
+    )`.as("latestExtensionStateSequence"),
+  };
+
+  let singleThreadEventSnapshotQuery:
+    | ReturnType<typeof createSingleThreadEventSnapshotQuery>
+    | undefined;
+  let batchThreadEventSnapshotsQuery:
+    | ReturnType<typeof createBatchThreadEventSnapshotsQuery>
+    | undefined;
+
+  function createSingleThreadEventSnapshotQuery() {
+    return deps.db
+      .select(threadEventSnapshotSelection)
+      .from(threads)
+      .leftJoin(environments, eq(environments.id, threads.environmentId))
+      .where(eq(threads.id, placeholder("threadId")))
+      .prepare();
+  }
+
+  function createBatchThreadEventSnapshotsQuery() {
+    return deps.db
+      .select(threadEventSnapshotSelection)
+      .from(threads)
+      .leftJoin(environments, eq(environments.id, threads.environmentId))
+      .where(
+        sql`${threads.id} IN (SELECT value FROM json_each(${placeholder("threadIds")}))`,
+      )
+      .prepare();
+  }
+
+  function attachLatestExtensionStateSequence<T extends object>(
+    payload: T,
+    latestExtensionStateSequence: number | null,
+  ): T {
+    Object.defineProperty(payload, LATEST_EXTENSION_STATE_SEQUENCE_SYMBOL, {
+      value: latestExtensionStateSequence,
+      enumerable: false,
+      configurable: true,
+    });
+    return payload;
+  }
+
+  function buildThreadEventsPayloads(threadIds: readonly string[]) {
+    const uniqueThreadIds = [...new Set(threadIds)];
+    if (uniqueThreadIds.length === 0) return [];
+    const rowsById = new Map<
+      string,
+      {
+        thread: typeof threads.$inferSelect;
+        environment: EnvironmentRow | null;
+        latestSequence: number;
+        latestExtensionStateSequence: number | null;
+      }
+    >();
+    if (uniqueThreadIds.length === 1) {
+      singleThreadEventSnapshotQuery ??= createSingleThreadEventSnapshotQuery();
+      const row = singleThreadEventSnapshotQuery.get({
+        threadId: uniqueThreadIds[0]!,
+      });
+      if (row !== undefined) {
+        rowsById.set(row.thread.id, row);
+      }
+    } else {
+      batchThreadEventSnapshotsQuery ??= createBatchThreadEventSnapshotsQuery();
+      for (
+        let offset = 0;
+        offset < uniqueThreadIds.length;
+        offset += THREAD_EVENTS_BATCH_SIZE
+      ) {
+        const batch = uniqueThreadIds.slice(
+          offset,
+          offset + THREAD_EVENTS_BATCH_SIZE,
+        );
+        const rows = batchThreadEventSnapshotsQuery.all({
+          threadIds: JSON.stringify(batch),
+        });
+        for (const row of rows) {
+          rowsById.set(row.thread.id, row);
+        }
+      }
+    }
+
+    const matched: Array<{
+      thread: typeof threads.$inferSelect;
+      sequence: number;
+      latestExtensionStateSequence: number | null;
+    }> = [];
+    const environmentsById = new Map<string, EnvironmentRow | null>();
+    for (const threadId of uniqueThreadIds) {
+      const row = rowsById.get(threadId);
+      if (row === undefined) continue;
+      const candidate = attachLatestExtensionStateSequence(
+        { thread: row.thread, sequence: row.latestSequence },
+        row.latestExtensionStateSequence,
+      );
+      if (
+        !hasMatchingThreadEventHandler("experimental_thread.events", candidate)
+      ) {
+        continue;
+      }
+      matched.push({
+        thread: row.thread,
+        sequence: row.latestSequence,
+        latestExtensionStateSequence: row.latestExtensionStateSequence,
+      });
+      if (row.thread.environmentId !== null) {
+        environmentsById.set(row.thread.environmentId, row.environment);
+      }
+    }
+    if (matched.length === 0) return [];
+    const dtos = buildThreadDtos(
+      matched.map((item) => item.thread),
+      environmentsById,
+    );
+    return matched.map((item, index) =>
+      attachLatestExtensionStateSequence(
+        {
+          thread: dtos[index]!,
+          sequence: item.sequence,
+        },
+        item.latestExtensionStateSequence,
+      ),
+    );
+  }
+
   return {
     isBuiltin: isBuiltinPluginId,
 
@@ -1570,15 +1726,14 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
         }));
       },
       emitThreadEvents(threadId) {
-        emitThreadEvent("experimental_thread.events", () => {
-          const thread = getThread(deps.db, threadId);
-          return thread === null
-            ? null
-            : {
-                thread: buildThreadDto(thread),
-                sequence: getLatestThreadSequence(deps.db, { threadId }),
-              };
-        });
+        emitThreadEventBatch("experimental_thread.events", () =>
+          buildThreadEventsPayloads([threadId]),
+        );
+      },
+      emitThreadEventsBatch(threadIds) {
+        emitThreadEventBatch("experimental_thread.events", () =>
+          buildThreadEventsPayloads(threadIds),
+        );
       },
       emitTerminalInput(terminal) {
         emitThreadEvent("experimental_terminal.input", () => ({ terminal }));
@@ -1599,35 +1754,54 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
         }));
       },
       emitThreadIdle(thread) {
-        emitThreadEvent("thread.idle", () => ({
-          thread: buildThreadDto(thread),
-          lastAssistantText: getLatestTurnFinalOutput(deps.db, thread.id),
-        }));
-        emitThreadEvent("experimental_thread.settled", () => ({
-          outcome: "completed",
-          thread: buildThreadDto(thread),
-          lastAssistantText: getLatestTurnFinalOutput(deps.db, thread.id),
-        }));
+        emitPairedThreadEvents({
+          first: "thread.idle",
+          second: "experimental_thread.settled",
+          buildShared: () => ({
+            thread: buildThreadDto(thread),
+            lastAssistantText: getLatestTurnFinalOutput(deps.db, thread.id),
+          }),
+          toFirst: ({ thread: dto, lastAssistantText }) => ({
+            thread: dto,
+            lastAssistantText,
+          }),
+          toSecond: ({ thread: dto, lastAssistantText }) => ({
+            outcome: "completed",
+            thread: dto,
+            lastAssistantText,
+          }),
+        });
       },
       emitThreadFailed(thread) {
-        emitThreadEvent("thread.failed", () => ({
-          thread: buildThreadDto(thread),
-          error: getLastThreadErrorMessage(deps.db, thread.id),
-        }));
-        emitThreadEvent("experimental_thread.settled", () => ({
-          outcome: "failed",
-          thread: buildThreadDto(thread),
-          error: getLastThreadErrorMessage(deps.db, thread.id),
-        }));
+        emitPairedThreadEvents({
+          first: "thread.failed",
+          second: "experimental_thread.settled",
+          buildShared: () => ({
+            thread: buildThreadDto(thread),
+            error: getLastThreadErrorMessage(deps.db, thread.id),
+          }),
+          toFirst: ({ thread: dto, error }) => ({
+            thread: dto,
+            error,
+          }),
+          toSecond: ({ thread: dto, error }) => ({
+            outcome: "failed",
+            thread: dto,
+            error,
+          }),
+        });
       },
       emitThreadArchived(thread) {
-        emitThreadEvent("thread.archived", () => ({
-          thread: buildThreadDto(thread),
-        }));
-        emitThreadEvent("experimental_thread.settled", () => ({
-          outcome: "archived",
-          thread: buildThreadDto(thread),
-        }));
+        emitPairedThreadEvents({
+          first: "thread.archived",
+          second: "experimental_thread.settled",
+          buildShared: () => ({ thread: buildThreadDto(thread) }),
+          toFirst: ({ thread: dto }) => ({ thread: dto }),
+          toSecond: ({ thread: dto }) => ({
+            outcome: "archived",
+            thread: dto,
+          }),
+        });
       },
       emitThreadUnarchived(thread) {
         emitThreadEvent("thread.unarchived", () => ({
@@ -1641,13 +1815,16 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
         }));
       },
       emitThreadDeleted(thread) {
-        emitThreadEvent("thread.deleted", () => ({
-          thread: buildThreadDto(thread),
-        }));
-        emitThreadEvent("experimental_thread.settled", () => ({
-          outcome: "deleted",
-          thread: buildThreadDto(thread),
-        }));
+        emitPairedThreadEvents({
+          first: "thread.deleted",
+          second: "experimental_thread.settled",
+          buildShared: () => ({ thread: buildThreadDto(thread) }),
+          toFirst: ({ thread: dto }) => ({ thread: dto }),
+          toSecond: ({ thread: dto }) => ({
+            outcome: "deleted",
+            thread: dto,
+          }),
+        });
       },
       emitThreadRead(threadId) {
         emitThreadEvent("experimental_thread.read", () => {
