@@ -351,6 +351,7 @@ const PREVIOUS_INSTANCE_KEPT = "the previous instance is still running";
 
 const DEFAULT_LOAD_TIMEOUT_MS = 30_000;
 const DEFAULT_PREPARATION_TIMEOUT_MS = 60_000;
+const LOAD_ALL_PREPARE_CONCURRENCY = 8;
 const EARLIER_LOAD_STILL_WAITING =
   "an earlier load is still waiting on this plugin's files; reload it once they are readable";
 const DEFAULT_SERVICE_STOP_TIMEOUT_MS = 5_000;
@@ -1485,37 +1486,48 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
         artifact: "app",
       })
     ) {
-      const meta = await readPluginAppBundleMeta(row.rootDir);
-      const sdkChanged = meta?.sdkVersion !== PLUGIN_SDK_VERSION;
-      const sourceChanged =
-        !sdkChanged && (await isMutableArtifactStale(row.rootDir, "app"));
-      if (sdkChanged || sourceChanged) {
-        const reason = sdkChanged
-          ? `built with SDK ${meta?.sdkVersion ?? "unknown"}, running SDK is ${PLUGIN_SDK_VERSION}`
-          : "plugin source is newer than dist/app.js";
-        pluginLog.info(row.id, `rebuilding frontend bundle (${reason})`);
-        try {
-          const app = await buildPluginApp(
-            row.rootDir,
-            deps.appVersion,
-            await getPluginBuildToolchain(deps),
-            { minify: true, hostProvidedZod: true },
-          );
-          logPluginBuildWarnings({
-            pluginLog,
-            pluginId: row.id,
-            warnings: app.migrationWarnings,
-          });
-          setDevBuildProblem(row.id, "frontend", null);
-        } catch (error) {
-          const message =
-            error instanceof Error ? error.message : String(error);
-          pluginLog.warn(row.id, `frontend bundle rebuild failed: ${message}`);
-          return {
-            snapshot: { state: { hasApp: true, bundle: null }, assets: null },
-            problem: `frontend bundle rebuild failed: ${message}`,
-          };
-        }
+      const buildProblem = await withArtifactLock(
+        `app:${row.rootDir}`,
+        async (): Promise<string | null> => {
+          const meta = await readPluginAppBundleMeta(row.rootDir);
+          const sdkChanged = meta?.sdkVersion !== PLUGIN_SDK_VERSION;
+          const sourceChanged =
+            !sdkChanged && (await isMutableArtifactStale(row.rootDir, "app"));
+          if (!sdkChanged && !sourceChanged) return null;
+          const reason = sdkChanged
+            ? `built with SDK ${meta?.sdkVersion ?? "unknown"}, running SDK is ${PLUGIN_SDK_VERSION}`
+            : "plugin source is newer than dist/app.js";
+          pluginLog.info(row.id, `rebuilding frontend bundle (${reason})`);
+          try {
+            const app = await buildPluginApp(
+              row.rootDir,
+              deps.appVersion,
+              await getPluginBuildToolchain(deps),
+              { minify: true, hostProvidedZod: true },
+            );
+            logPluginBuildWarnings({
+              pluginLog,
+              pluginId: row.id,
+              warnings: app.migrationWarnings,
+            });
+            setDevBuildProblem(row.id, "frontend", null);
+            return null;
+          } catch (error) {
+            const message =
+              error instanceof Error ? error.message : String(error);
+            pluginLog.warn(
+              row.id,
+              `frontend bundle rebuild failed: ${message}`,
+            );
+            return `frontend bundle rebuild failed: ${message}`;
+          }
+        },
+      );
+      if (buildProblem !== null) {
+        return {
+          snapshot: { state: { hasApp: true, bundle: null }, assets: null },
+          problem: buildProblem,
+        };
       }
     }
     return {
@@ -1539,24 +1551,26 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
         artifact: "host",
       })
     ) {
-      if (
-        !(await isMutablePluginHostReusable({
-          dataDir: deps.dataDir,
-          pluginId: row.id,
-          pluginVersion: manifest.version,
-          rootDir: row.rootDir,
-          bbVersion: deps.appVersion,
-        }))
-      ) {
-        await buildMutablePluginHost({
-          dataDir: deps.dataDir,
-          pluginId: row.id,
-          rootDir: row.rootDir,
-          bbVersion: deps.appVersion,
-          toolchain: await getPluginBuildToolchain(deps),
-        });
-        setDevBuildProblem(row.id, "host", null);
-      }
+      await withArtifactLock(`host:${row.rootDir}`, async () => {
+        if (
+          !(await isMutablePluginHostReusable({
+            dataDir: deps.dataDir,
+            pluginId: row.id,
+            pluginVersion: manifest.version,
+            rootDir: row.rootDir,
+            bbVersion: deps.appVersion,
+          }))
+        ) {
+          await buildMutablePluginHost({
+            dataDir: deps.dataDir,
+            pluginId: row.id,
+            rootDir: row.rootDir,
+            bbVersion: deps.appVersion,
+            toolchain: await getPluginBuildToolchain(deps),
+          });
+          setDevBuildProblem(row.id, "host", null);
+        }
+      });
     }
     const jsPath = join(row.rootDir, "dist", "host.js");
     const metaPath = join(row.rootDir, "dist", "host.meta.json");
@@ -1681,10 +1695,71 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
     loadAttempts.get(pluginId)?.abort(new Error(reason));
   }
 
-  async function populateIdentity(
+  type PreparedIdentity =
+    | {
+        ok: true;
+        manifest: PluginManifest;
+        brandingAssets: PluginBrandingAssetSet;
+      }
+    | { ok: false };
+
+  type PreparedRunnablePlugin =
+    | {
+        kind: "ready";
+        manifest: PluginManifest;
+        brandingAssets: PluginBrandingAssetSet;
+        appBundle: {
+          snapshot: PluginAppBundleSnapshot;
+          problem: string | null;
+        };
+        hostArtifact: PluginHostArtifactSnapshot | null;
+        hostArtifactProblem: string | null;
+        serverEntry:
+          | { ok: true; value: ResolvedServerEntry }
+          | { ok: false; error: unknown };
+      }
+    | {
+        kind: "failed";
+        status: PluginRuntimeStatus;
+        detail: string;
+        identity: PreparedIdentity | null;
+      }
+    | {
+        kind: "aborted";
+        detail: string;
+        identity: PreparedIdentity | null;
+      };
+
+  type PreparedLoadAllEntry =
+    | { kind: "already-loaded" }
+    | {
+        kind: "not-runnable";
+        identity: PreparedIdentity;
+        aborted: boolean;
+      }
+    | { kind: "prepared"; prepared: PreparedRunnablePlugin }
+    | { kind: "threw"; error: unknown };
+
+  function applyIdentity(
+    pluginId: string,
+    identity: PreparedIdentity | null,
+    aborted: boolean,
+  ): void {
+    if (identity === null) return;
+    if (identity.ok) {
+      identities.set(pluginId, {
+        manifest: identity.manifest,
+        brandingAssets: identity.brandingAssets,
+      });
+    } else if (!aborted) {
+      identities.delete(pluginId);
+    }
+  }
+
+  async function readIdentity(
     row: InstalledPluginRow,
     attempt: PluginLoadAttempt,
-  ): Promise<void> {
+  ): Promise<PreparedIdentity> {
     try {
       const manifest = await attempt.prepare(() =>
         readPluginManifest(row.rootDir),
@@ -1692,10 +1767,21 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
       const assets = await attempt.prepare(() =>
         loadPluginBrandingAssets(row.id, manifest),
       );
-      identities.set(row.id, { manifest, brandingAssets: assets });
+      return { ok: true, manifest, brandingAssets: assets };
     } catch {
-      if (!attempt.signal.aborted) identities.delete(row.id);
+      return { ok: false };
     }
+  }
+
+  async function populateIdentity(
+    row: InstalledPluginRow,
+    attempt: PluginLoadAttempt,
+  ): Promise<void> {
+    applyIdentity(
+      row.id,
+      await readIdentity(row, attempt),
+      attempt.signal.aborted,
+    );
   }
 
   function disposeUnavailableProviderRegistrations(pluginId: string): void {
@@ -2000,6 +2086,210 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
     }
   }
 
+  async function prepareRunnablePlugin(
+    row: InstalledPluginRow,
+    attempt: PluginLoadAttempt,
+    hasPrevious: boolean,
+  ): Promise<PreparedRunnablePlugin> {
+    try {
+      await attempt.prepare(() => stat(row.rootDir));
+    } catch {
+      return attempt.signal.aborted
+        ? {
+            kind: "aborted",
+            detail: abortMessage(attempt.signal),
+            identity: null,
+          }
+        : {
+            kind: "failed",
+            status: "missing",
+            detail: `plugin directory not found: ${row.rootDir} (reinstall)`,
+            identity: { ok: false },
+          };
+    }
+    let manifest: PluginManifest;
+    try {
+      manifest = await attempt.prepare(() => readPluginManifest(row.rootDir));
+    } catch (error) {
+      return attempt.signal.aborted
+        ? {
+            kind: "aborted",
+            detail: abortMessage(attempt.signal),
+            identity: null,
+          }
+        : {
+            kind: "failed",
+            status: "error",
+            detail: error instanceof Error ? error.message : String(error),
+            identity: { ok: false },
+          };
+    }
+    let brandingAssetsResult:
+      | { ok: true; assets: PluginBrandingAssetSet }
+      | { ok: false; error: unknown };
+    try {
+      brandingAssetsResult = {
+        ok: true,
+        assets: await attempt.prepare(() =>
+          loadPluginBrandingAssets(row.id, manifest),
+        ),
+      };
+    } catch (error) {
+      if (attempt.signal.aborted && error === attempt.signal.reason) {
+        return {
+          kind: "aborted",
+          detail: abortMessage(attempt.signal),
+          identity: null,
+        };
+      }
+      brandingAssetsResult = { ok: false, error };
+    }
+    const identity: PreparedIdentity = brandingAssetsResult.ok
+      ? { ok: true, manifest, brandingAssets: brandingAssetsResult.assets }
+      : { ok: false };
+    const engineProblem =
+      checkEngineRange(manifest) ?? checkPluginSdkRange(manifest);
+    if (engineProblem) {
+      return {
+        kind: "failed",
+        status: "incompatible",
+        detail: engineProblem,
+        identity,
+      };
+    }
+    let artifactProblem: string | null;
+    try {
+      artifactProblem = await attempt.prepare(() =>
+        packagedBuiltinArtifactProblem(row, manifest),
+      );
+    } catch (error) {
+      if (attempt.signal.aborted && error === attempt.signal.reason) {
+        return {
+          kind: "aborted",
+          detail: abortMessage(attempt.signal),
+          identity,
+        };
+      }
+      throw error;
+    }
+    if (artifactProblem !== null) {
+      return {
+        kind: "failed",
+        status: "incompatible",
+        detail: artifactProblem,
+        identity,
+      };
+    }
+    let appBundle: {
+      snapshot: PluginAppBundleSnapshot;
+      problem: string | null;
+    };
+    let hostArtifact: PluginHostArtifactSnapshot | null = null;
+    let hostArtifactProblem: string | null = null;
+    let serverEntry:
+      | { ok: true; value: ResolvedServerEntry }
+      | { ok: false; error: unknown };
+
+    if (hasPrevious) {
+      appBundle = await attempt.prepare(() =>
+        loadAppBundleCandidate(row, manifest),
+      );
+      try {
+        hostArtifact = await attempt.prepare(() =>
+          loadHostArtifactCandidate(row, manifest),
+        );
+      } catch (error) {
+        hostArtifactProblem =
+          error instanceof Error ? error.message : String(error);
+        if (attempt.signal.aborted) {
+          return {
+            kind: "aborted",
+            detail: abortMessage(attempt.signal),
+            identity,
+          };
+        }
+        return {
+          kind: "failed",
+          status: "error",
+          detail: hostArtifactProblem,
+          identity,
+        };
+      }
+      if (!brandingAssetsResult.ok) {
+        throw brandingAssetsResult.error;
+      }
+      try {
+        serverEntry = {
+          ok: true,
+          value: await attempt.prepare(() => resolveServerEntry(row, manifest)),
+        };
+      } catch (error) {
+        if (attempt.signal.aborted && error === attempt.signal.reason) {
+          return {
+            kind: "aborted",
+            detail: abortMessage(attempt.signal),
+            identity,
+          };
+        }
+        serverEntry = { ok: false, error };
+      }
+    } else {
+      const [appResult, hostResult, serverResult] = await Promise.all([
+        attempt
+          .prepare(() => loadAppBundleCandidate(row, manifest))
+          .then(
+            (value) => ({ ok: true as const, value }),
+            (error: unknown) => ({ ok: false as const, error }),
+          ),
+        attempt
+          .prepare(() => loadHostArtifactCandidate(row, manifest))
+          .then(
+            (value) => ({ ok: true as const, value }),
+            (error: unknown) => ({ ok: false as const, error }),
+          ),
+        attempt
+          .prepare(() => resolveServerEntry(row, manifest))
+          .then(
+            (value) => ({ ok: true as const, value }),
+            (error: unknown) => ({ ok: false as const, error }),
+          ),
+      ]);
+      if (attempt.signal.aborted) {
+        return {
+          kind: "aborted",
+          detail: abortMessage(attempt.signal),
+          identity,
+        };
+      }
+      if (!appResult.ok) {
+        throw appResult.error;
+      }
+      appBundle = appResult.value;
+      if (hostResult.ok) {
+        hostArtifact = hostResult.value;
+      } else {
+        hostArtifactProblem =
+          hostResult.error instanceof Error
+            ? hostResult.error.message
+            : String(hostResult.error);
+      }
+      if (!brandingAssetsResult.ok) {
+        throw brandingAssetsResult.error;
+      }
+      serverEntry = serverResult;
+    }
+
+    return {
+      kind: "ready",
+      manifest,
+      brandingAssets: brandingAssetsResult.assets,
+      appBundle,
+      hostArtifact,
+      hostArtifactProblem,
+      serverEntry,
+    };
+  }
+
   async function loadOneAttempt(
     row: InstalledPluginRow,
     attempt: PluginLoadAttempt,
@@ -2021,73 +2311,52 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
       return null;
     }
     if (row.enabled && !loaded.has(row.id)) setStatus(row.id, "starting");
-    await populateIdentity(row, attempt);
     if (!row.enabled) {
+      await populateIdentity(row, attempt);
       setStatus(row.id, "disabled");
       return null;
     }
-    const previous = loaded.get(row.id);
-    function failPreparation(
-      status: PluginRuntimeStatus,
-      detail: string,
-    ): string {
-      return attempt.signal.aborted
-        ? failBeforeFactory(row, "error", abortMessage(attempt.signal))
-        : failBeforeFactory(row, status, detail);
-    }
     const hung = hungServices.get(row.id);
     if (hung !== undefined && hung.size > 0) {
+      await populateIdentity(row, attempt);
       const detail = hungServicesDetail(hung);
       setStatus(row.id, "degraded", detail);
       pluginLog.warn(row.id, `not loaded (degraded): ${detail}`);
       return detail;
     }
-    try {
-      await attempt.prepare(() => stat(row.rootDir));
-    } catch {
-      return failPreparation(
-        "missing",
-        `plugin directory not found: ${row.rootDir} (reinstall)`,
-      );
-    }
-    let manifest: PluginManifest;
-    try {
-      manifest = await attempt.prepare(() => readPluginManifest(row.rootDir));
-    } catch (error) {
-      return failPreparation(
-        "error",
-        error instanceof Error ? error.message : String(error),
-      );
-    }
-    const engineProblem =
-      checkEngineRange(manifest) ?? checkPluginSdkRange(manifest);
-    if (engineProblem) {
-      return failPreparation("incompatible", engineProblem);
-    }
-    const artifactProblem = await attempt.prepare(() =>
-      packagedBuiltinArtifactProblem(row, manifest),
+    const prepared = await prepareRunnablePlugin(
+      row,
+      attempt,
+      loaded.has(row.id),
     );
-    if (artifactProblem !== null) {
-      return failPreparation("incompatible", artifactProblem);
+    return await activatePreparedPlugin(row, attempt, prepared);
+  }
+
+  async function activatePreparedPlugin(
+    row: InstalledPluginRow,
+    attempt: PluginLoadAttempt,
+    prepared: PreparedRunnablePlugin,
+  ): Promise<string | null> {
+    if (prepared.kind === "aborted") {
+      applyIdentity(row.id, prepared.identity, true);
+      return failBeforeFactory(row, "error", prepared.detail);
     }
-    const appBundleCandidate = await attempt.prepare(() =>
-      loadAppBundleCandidate(row, manifest),
-    );
-    let hostArtifactCandidate: PluginHostArtifactSnapshot | null = null;
-    let hostArtifactProblem: string | null = null;
-    try {
-      hostArtifactCandidate = await attempt.prepare(() =>
-        loadHostArtifactCandidate(row, manifest),
-      );
-    } catch (error) {
-      hostArtifactProblem =
-        error instanceof Error ? error.message : String(error);
-      if (previous !== undefined || attempt.signal.aborted) {
-        return failPreparation("error", hostArtifactProblem);
-      }
+    if (prepared.kind === "failed") {
+      applyIdentity(row.id, prepared.identity, false);
+      return failBeforeFactory(row, prepared.status, prepared.detail);
     }
-    const brandingAssetCandidate = await attempt.prepare(() =>
-      loadPluginBrandingAssets(row.id, manifest),
+    const previous = loaded.get(row.id);
+    const {
+      manifest,
+      brandingAssets: brandingAssetCandidate,
+      appBundle: appBundleCandidate,
+      hostArtifact: hostArtifactCandidate,
+    } = prepared;
+    let hostArtifactProblem = prepared.hostArtifactProblem;
+    applyIdentity(
+      row.id,
+      { ok: true, manifest, brandingAssets: brandingAssetCandidate },
+      false,
     );
     const settingsDescriptorsRef: { current: PluginSettingDescriptors } = {
       current: {},
@@ -2287,9 +2556,10 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
       invocations: new Set(),
     };
     try {
-      const serverEntry = await attempt.prepare(() =>
-        resolveServerEntry(row, manifest),
-      );
+      if (!prepared.serverEntry.ok) {
+        throw prepared.serverEntry.error;
+      }
+      const serverEntry = prepared.serverEntry.value;
       if (row.sourceKind === "path" || row.sourceKind === "builtin") {
         const mutation = setMutableRootVersion(
           row.rootDir,
@@ -2535,14 +2805,224 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
     }
   }
 
+  function rowsMatchForPreparedLoad(
+    preparedRow: InstalledPluginRow,
+    currentRow: InstalledPluginRow,
+  ): boolean {
+    return (
+      preparedRow.rootDir === currentRow.rootDir &&
+      preparedRow.version === currentRow.version &&
+      preparedRow.source === currentRow.source &&
+      preparedRow.enabled === currentRow.enabled &&
+      preparedRow.sourceKind === currentRow.sourceKind &&
+      preparedRow.sourceBuiltinName === currentRow.sourceBuiltinName &&
+      preparedRow.provenance === currentRow.provenance
+    );
+  }
+
+  function identityFromPreparedEntry(
+    entry: PreparedLoadAllEntry,
+  ): { identity: PreparedIdentity; aborted: boolean } | null {
+    if (entry.kind === "not-runnable") {
+      return { identity: entry.identity, aborted: entry.aborted };
+    }
+    if (entry.kind !== "prepared") return null;
+    if (entry.prepared.kind === "ready") {
+      return {
+        identity: {
+          ok: true,
+          manifest: entry.prepared.manifest,
+          brandingAssets: entry.prepared.brandingAssets,
+        },
+        aborted: false,
+      };
+    }
+    if (entry.prepared.identity === null) return null;
+    return {
+      identity: entry.prepared.identity,
+      aborted: entry.prepared.kind === "aborted",
+    };
+  }
+
+  async function applyPreparedOrReadIdentity(
+    row: InstalledPluginRow,
+    entry: PreparedLoadAllEntry,
+  ): Promise<void> {
+    const existing = identityFromPreparedEntry(entry);
+    if (existing !== null) {
+      applyIdentity(row.id, existing.identity, existing.aborted);
+      return;
+    }
+    const attempt = startLoadAttempt(row.id);
+    try {
+      await populateIdentity(row, attempt);
+    } finally {
+      attempt.endPreparation();
+    }
+  }
+
+  async function prepareForLoadAll(
+    row: InstalledPluginRow,
+  ): Promise<PreparedLoadAllEntry> {
+    return await withLifecycleLock(row.id, async () => {
+      if (loaded.has(row.id)) return { kind: "already-loaded" };
+      const attempt = startLoadAttempt(row.id);
+      try {
+        const held = await heldDetail(row);
+        if (held !== null || isSuppressedBySafeMode(row) || !row.enabled) {
+          return {
+            kind: "not-runnable",
+            identity: await readIdentity(row, attempt),
+            aborted: attempt.signal.aborted,
+          };
+        }
+        const hung = hungServices.get(row.id);
+        if (hung !== undefined && hung.size > 0) {
+          return {
+            kind: "not-runnable",
+            identity: await readIdentity(row, attempt),
+            aborted: attempt.signal.aborted,
+          };
+        }
+        setStatus(row.id, "starting");
+        const prepared = await prepareRunnablePlugin(row, attempt, false);
+        return { kind: "prepared", prepared };
+      } catch (error) {
+        if (attempt.signal.aborted && error === attempt.signal.reason) {
+          return {
+            kind: "prepared",
+            prepared: {
+              kind: "aborted",
+              detail: abortMessage(attempt.signal),
+              identity: null,
+            },
+          };
+        }
+        return { kind: "threw", error };
+      } finally {
+        attempt.endPreparation();
+      }
+    });
+  }
+
   async function loadAll(): Promise<void> {
     const rows = listInstalledPlugins(deps.db).sort((a, b) =>
       a.id.localeCompare(b.id),
     );
     await withServerBridgesHeld(async () => {
-      for (const row of rows) {
-        if (loaded.has(row.id)) continue;
-        await withLifecycleLock(row.id, () => loadOne(row));
+      const pendingRows = rows.filter((row) => !loaded.has(row.id));
+      if (pendingRows.length === 0) return;
+      const preparedSlots = pendingRows.map(() => {
+        let resolveEntry!: (entry: PreparedLoadAllEntry) => void;
+        const promise = new Promise<PreparedLoadAllEntry>((resolve) => {
+          resolveEntry = resolve;
+        });
+        return { promise, resolve: resolveEntry };
+      });
+      let nextIndex = 0;
+      let cancelled = false;
+      const workerCount = Math.min(
+        LOAD_ALL_PREPARE_CONCURRENCY,
+        pendingRows.length,
+      );
+      const preparePool = Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (!cancelled) {
+            const index = nextIndex;
+            nextIndex += 1;
+            if (index >= pendingRows.length) return;
+            const row = pendingRows[index];
+            const slot = preparedSlots[index];
+            if (row === undefined || slot === undefined) return;
+            slot.resolve(await prepareForLoadAll(row));
+          }
+        }),
+      );
+      try {
+        for (let index = 0; index < pendingRows.length; index += 1) {
+          const row = pendingRows[index];
+          const slot = preparedSlots[index];
+          if (row === undefined || slot === undefined) continue;
+          const entry = await slot.promise;
+          if (loaded.has(row.id)) continue;
+          await withLifecycleLock(row.id, async () => {
+            if (loaded.has(row.id)) return;
+            const current = getInstalledPlugin(deps.db, row.id);
+            if (current === undefined) return;
+            if (!rowsMatchForPreparedLoad(row, current)) {
+              await loadOne(current);
+              return;
+            }
+            if (entry.kind === "already-loaded") {
+              await loadOne(current);
+              return;
+            }
+            if (entry.kind === "threw") {
+              throw entry.error;
+            }
+            const held = await heldDetail(current);
+            if (held !== null) {
+              await disposeOne(current.id);
+              await applyPreparedOrReadIdentity(current, entry);
+              setStatus(current.id, "disabled", held);
+              pluginLog.warn(current.id, `not loaded (held): ${held}`);
+              return;
+            }
+            if (isSuppressedBySafeMode(current)) {
+              await disposeOne(current.id);
+              await applyPreparedOrReadIdentity(current, entry);
+              if ((hungServices.get(current.id)?.size ?? 0) === 0) {
+                setStatus(current.id, "disabled", PLUGIN_SAFE_MODE_DETAIL);
+              }
+              return;
+            }
+            if (!current.enabled) {
+              await applyPreparedOrReadIdentity(current, entry);
+              setStatus(current.id, "disabled");
+              return;
+            }
+            const hung = hungServices.get(current.id);
+            if (hung !== undefined && hung.size > 0) {
+              await applyPreparedOrReadIdentity(current, entry);
+              const detail = hungServicesDetail(hung);
+              setStatus(current.id, "degraded", detail);
+              pluginLog.warn(current.id, `not loaded (degraded): ${detail}`);
+              return;
+            }
+            if (entry.kind === "not-runnable") {
+              await loadOne(current);
+              return;
+            }
+            if (entry.prepared.kind === "aborted") {
+              applyIdentity(current.id, entry.prepared.identity, true);
+              failBeforeFactory(current, "error", entry.prepared.detail);
+              return;
+            }
+            if (entry.prepared.kind === "failed") {
+              applyIdentity(current.id, entry.prepared.identity, false);
+              failBeforeFactory(
+                current,
+                entry.prepared.status,
+                entry.prepared.detail,
+              );
+              return;
+            }
+            const attempt = startLoadAttempt(current.id);
+            try {
+              await activatePreparedPlugin(current, attempt, entry.prepared);
+            } catch (error) {
+              if (!attempt.signal.aborted || error !== attempt.signal.reason) {
+                throw error;
+              }
+              failBeforeFactory(current, "error", abortMessage(attempt.signal));
+            } finally {
+              attempt.endPreparation();
+            }
+          });
+        }
+      } finally {
+        cancelled = true;
+        await preparePool;
       }
     });
   }
