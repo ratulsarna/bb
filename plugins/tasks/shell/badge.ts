@@ -2,11 +2,11 @@ import {
   experimental_useRpcQuery,
   type ExperimentalBadge,
 } from "@get-bb/plugin-sdk/app";
-import { tasksRpcContract } from "../shared/contract.js";
+import { tasksBadgeRpcContract } from "../shared/entry-contract.js";
 
 export function useTasksBadge(): ExperimentalBadge | null {
   const { data } = experimental_useRpcQuery({
-    contract: tasksRpcContract,
+    contract: tasksBadgeRpcContract,
     method: "sidebarOpenTaskCount",
     input: null,
   });

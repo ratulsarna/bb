@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import Ajv from "ajv";
 import { experimental_BbHttpError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { createAjv } from "./ajv.js";
 import {
   WORKFLOW_CALL_CACHE_VERSION,
   computeWorkflowCallCacheKey,
@@ -272,7 +272,7 @@ function validateValue(
   try {
     assertBoundedJson(schema, "JSON Schema", SCHEMA_LIMITS);
     assertBoundedJson(value, "JSON value", VALUE_LIMITS);
-    const ajv = new Ajv({ strict: false, allErrors: true });
+    const ajv = createAjv();
     const validate = ajv.compile(schema);
     if (validate(value)) return { valid: true };
     return {

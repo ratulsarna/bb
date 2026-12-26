@@ -1,10 +1,9 @@
-import SINGLEFILE_RELEASE_SYNC from "@jitl/quickjs-singlefile-cjs-release-sync";
-import {
-  newQuickJSWASMModuleFromVariant,
-  type QuickJSContext,
-  type QuickJSDeferredPromise,
-  type QuickJSHandle,
-  type QuickJSRuntime,
+import type {
+  QuickJSContext,
+  QuickJSDeferredPromise,
+  QuickJSHandle,
+  QuickJSRuntime,
+  QuickJSWASMModule,
 } from "quickjs-emscripten-core";
 import { assertJsonValue } from "./json-value.js";
 import type {
@@ -79,17 +78,31 @@ function workAroundDetachedQuickJsHeapViews(runtime: QuickJSRuntime): void {
   };
 }
 
-const quickJsModule = newQuickJSWASMModuleFromVariant(
-  SINGLEFILE_RELEASE_SYNC,
-).then((module) => {
-  const runtime = module.newRuntime();
-  try {
-    workAroundDetachedQuickJsHeapViews(runtime);
-  } finally {
-    runtime.dispose();
-  }
-  return module;
-});
+let quickJsModulePromise: Promise<QuickJSWASMModule> | null = null;
+
+function loadQuickJsModule(): Promise<QuickJSWASMModule> {
+  quickJsModulePromise ??= Promise.all([
+    import("@jitl/quickjs-singlefile-cjs-release-sync"),
+    import("quickjs-emscripten-core"),
+  ])
+    .then(
+      async ([{ default: variant }, { newQuickJSWASMModuleFromVariant }]) => {
+        const module = await newQuickJSWASMModuleFromVariant(variant);
+        const runtime = module.newRuntime();
+        try {
+          workAroundDetachedQuickJsHeapViews(runtime);
+        } finally {
+          runtime.dispose();
+        }
+        return module;
+      },
+    )
+    .catch((error: unknown) => {
+      quickJsModulePromise = null;
+      throw error;
+    });
+  return quickJsModulePromise;
+}
 
 function errorMessage(value: unknown): string {
   return value instanceof Error ? value.message : String(value);
@@ -667,7 +680,7 @@ export async function executeWorkflowScript({
     }
   }
   if (isAborted(signal)) throw new Error("Workflow cancelled");
-  const QuickJS = await quickJsModule;
+  const QuickJS = await loadQuickJsModule();
   const runtime = QuickJS.newRuntime();
   runtime.setMemoryLimit(limits.memoryLimitBytes);
   runtime.setMaxStackSize(limits.maxStackBytes);

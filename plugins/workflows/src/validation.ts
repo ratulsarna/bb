@@ -1,5 +1,5 @@
-import Ajv from "ajv";
 import { z } from "zod";
+import { createAjv } from "./ajv.js";
 import { canonicalizeJson } from "./cache.js";
 import type {
   JsonObject,
@@ -286,7 +286,7 @@ export function assertValidJsonSchema(
 ): asserts schema is JsonSchema {
   assertSafeJsonSchema(schema, path);
   try {
-    new Ajv({ strict: false, allErrors: true }).compile(schema);
+    createAjv().compile(schema);
   } catch (error) {
     throw new Error(
       `${path} is not a valid JSON Schema: ${error instanceof Error ? error.message : String(error)}`,

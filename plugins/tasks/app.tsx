@@ -1,9 +1,18 @@
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
-import { TasksAppShell } from "./shell/app-shell.js";
 import { useTasksBadge } from "./shell/badge.js";
-import { TasksNavigationPanel } from "./shell/navigation-panel.js";
+import { createLazySlot } from "./shell/lazy-slot.js";
 import { requestNewTask } from "./shell/new-task-requests.js";
-import { TaskDirectiveCard, TaskEmbedPanel } from "./views/embed/index.js";
+import { TaskDirectiveCard } from "./views/embed/directive-card.js";
+
+const TasksAppShell = createLazySlot(() =>
+  import("./shell/app-shell.js").then((mod) => mod.TasksAppShell),
+);
+const TasksNavigationPanel = createLazySlot(() =>
+  import("./shell/navigation-panel.js").then((mod) => mod.TasksNavigationPanel),
+);
+const TaskEmbedPanel = createLazySlot(() =>
+  import("./views/embed/index.js").then((mod) => mod.TaskEmbedPanel),
+);
 
 export default definePluginApp((app) => {
   app.slots.navPanel({
