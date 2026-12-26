@@ -707,3 +707,145 @@ it("abandons a keyed read whose response never arrives and rereads for changes i
     client.clear();
   }
 });
+
+it("validates keyed RPC payloads in a single pass without walking nested trees twice", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  let nestedLeafReads = 0;
+  const host = {
+    pluginId: "demo",
+    queryClient: client,
+    subscribe: () => () => {},
+    call: async () => {
+      const nested = {};
+      Object.defineProperty(nested, "leaf", {
+        enumerable: true,
+        get() {
+          nestedLeafReads += 1;
+          return "ok";
+        },
+      });
+      return { a: { nested } };
+    },
+  };
+  const contract = defineRpcContract({
+    rows: {
+      input: z.object({ keys: z.array(z.string()) }),
+      output: z.record(z.string(), z.unknown()),
+      keyTags: (key) => [`row:${key}`],
+    },
+  });
+  const hooks = createRpcQueryHooks(() => host);
+  const probe = renderHook(() =>
+    hooks.experimental_useRpcKeyedQuery({
+      contract,
+      method: "rows",
+      keys: ["a"],
+    }),
+  );
+  try {
+    await waitFor(() => {
+      expect(probe.result.current.error).toBeNull();
+      expect(Object.keys(probe.result.current.data ?? {})).toEqual(["a"]);
+    });
+    expect(nestedLeafReads).toBe(1);
+  } finally {
+    probe.unmount();
+    client.clear();
+  }
+});
+
+it.each([
+  ["array", ["not-a-record"]],
+  ["null", null],
+  ["string", "not-a-record"],
+  ["number", 42],
+  ["object with NaN", { a: { bad: Number.NaN } }],
+  ["object with undefined", { a: { bad: undefined } }],
+  ["object with Date", { a: { bad: new Date(0) } }],
+])(
+  "rejects invalid keyed RPC payload (%s) with invalid_response",
+  async (_label, payload) => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const host = {
+      pluginId: "demo",
+      queryClient: client,
+      subscribe: () => () => {},
+      call: async () => payload,
+    };
+    const contract = defineRpcContract({
+      rows: {
+        input: z.object({ keys: z.array(z.string()) }),
+        output: z.record(z.string(), z.unknown()),
+      },
+    });
+    const hooks = createRpcQueryHooks(() => host);
+    const probe = renderHook(() =>
+      hooks.experimental_useRpcKeyedQuery({
+        contract,
+        method: "rows",
+        keys: ["a"],
+      }),
+    );
+    try {
+      await waitFor(() => {
+        expect(probe.result.current.error).toBeInstanceOf(
+          experimental_PluginRpcCallError,
+        );
+        expect(probe.result.current.error?.code).toBe("invalid_response");
+      });
+    } finally {
+      probe.unmount();
+      client.clear();
+    }
+  },
+);
+
+it("rejects circular unkeyed and keyed RPC payloads cleanly as invalid_response", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const circular: Record<string, unknown> = { ok: true };
+  circular.self = circular;
+  const host = {
+    pluginId: "demo",
+    queryClient: client,
+    subscribe: () => () => {},
+    call: async () => circular,
+  };
+  const contract = defineRpcContract({
+    plain: {
+      input: z.null(),
+      output: z.unknown(),
+    },
+    rows: {
+      input: z.object({ keys: z.array(z.string()) }),
+      output: z.record(z.string(), z.unknown()),
+    },
+  });
+  const hooks = createRpcQueryHooks(() => host);
+  const probe = renderHook(() => ({
+    plain: hooks.experimental_useRpcQuery({
+      contract,
+      method: "plain",
+      input: null,
+    }),
+    keyed: hooks.experimental_useRpcKeyedQuery({
+      contract,
+      method: "rows",
+      keys: ["a"],
+    }),
+  }));
+  try {
+    await waitFor(() => {
+      expect(probe.result.current.plain.error?.code).toBe("invalid_response");
+      expect(probe.result.current.keyed.error?.code).toBe("invalid_response");
+    });
+  } finally {
+    probe.unmount();
+    client.clear();
+  }
+});
