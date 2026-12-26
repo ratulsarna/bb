@@ -1,43 +1,94 @@
-import {
-  environmentHostLifecycleSchema,
-  environmentStatusSchema,
-  environmentWorkspaceDisplayKindSchema,
-  projectExecutionDefaultsSchema,
-  threadFailureKindSchema,
-  threadOriginKindSchema,
-  threadParentNotificationsSchema,
-  threadQueuedWorkSchema,
-  threadRuntimeStateSchema,
-  threadStatusSchema,
-  threadVisibilitySchema,
+import type {
+  EnvironmentHostLifecycle,
+  EnvironmentStatus,
+  EnvironmentWorkspaceDisplayKind,
+  PermissionMode,
+  ThreadFailureKind,
+  ThreadOriginKind,
+  ThreadParentNotifications,
+  ThreadQueuedWork,
+  ThreadRuntimeDisplayStatus,
+  ThreadStatus,
+  ThreadVisibility,
 } from "@bb/domain";
 import type { SidebarBootstrapResponse } from "@bb/server-contract";
-import { z } from "zod";
-import { createLastKnownCache } from "@/lib/last-known-cache";
+import { createJsonLocalStorage } from "@/lib/browser-storage";
 
 type PlainRecord = Record<string, unknown>;
 
-const THREAD_STATUSES = new Set<string>(threadStatusSchema.options);
-const THREAD_DISPLAY_STATUSES = new Set<string>(
-  threadRuntimeStateSchema.shape.displayStatus.options,
-);
-const THREAD_FAILURE_KINDS = new Set<string>(threadFailureKindSchema.options);
-const THREAD_VISIBILITIES = new Set<string>(threadVisibilitySchema.options);
-const THREAD_PARENT_NOTIFICATIONS = new Set<string>(
-  threadParentNotificationsSchema.options,
-);
-const THREAD_ORIGIN_KINDS = new Set<string>(threadOriginKindSchema.options);
-const THREAD_QUEUED_WORKS = new Set<string>(threadQueuedWorkSchema.options);
-const ENVIRONMENT_STATUSES = new Set<string>(environmentStatusSchema.options);
-const ENVIRONMENT_HOST_LIFECYCLES = new Set<string>(
-  environmentHostLifecycleSchema.options,
-);
-const ENVIRONMENT_WORKSPACE_DISPLAY_KINDS = new Set<string>(
-  environmentWorkspaceDisplayKindSchema.options,
-);
+function keySet<T extends string>(map: Readonly<Record<T, true>>): Set<string> {
+  return new Set(Object.keys(map));
+}
+
+const THREAD_STATUSES = keySet<ThreadStatus>({
+  pending: true,
+  idle: true,
+  starting: true,
+  active: true,
+  stopping: true,
+  error: true,
+});
+const THREAD_DISPLAY_STATUSES = keySet<ThreadRuntimeDisplayStatus>({
+  pending: true,
+  idle: true,
+  starting: true,
+  active: true,
+  stopping: true,
+  error: true,
+  provisioning: true,
+  "waiting-for-host": true,
+});
+const THREAD_FAILURE_KINDS = keySet<ThreadFailureKind>({
+  provisioning: true,
+});
+const THREAD_VISIBILITIES = keySet<ThreadVisibility>({
+  visible: true,
+  hidden: true,
+});
+const THREAD_PARENT_NOTIFICATIONS = keySet<ThreadParentNotifications>({
+  auto: true,
+  stuck: true,
+  off: true,
+});
+const THREAD_ORIGIN_KINDS = keySet<ThreadOriginKind>({
+  fork: true,
+});
+const THREAD_QUEUED_WORKS = keySet<ThreadQueuedWork>({
+  none: true,
+  waiting: true,
+  failed: true,
+});
+const ENVIRONMENT_STATUSES = keySet<EnvironmentStatus>({
+  creating: true,
+  provisioning: true,
+  ready: true,
+  error: true,
+  destroyed: true,
+});
+const ENVIRONMENT_HOST_LIFECYCLES = keySet<EnvironmentHostLifecycle>({
+  active: true,
+  removing: true,
+  "cleanup-failed": true,
+  removed: true,
+});
+const ENVIRONMENT_WORKSPACE_DISPLAY_KINDS =
+  keySet<EnvironmentWorkspaceDisplayKind>({
+    "managed-worktree": true,
+    "unmanaged-worktree": true,
+    other: true,
+  });
+const PERMISSION_MODES = keySet<PermissionMode>({
+  "accept-edits": true,
+  auto: true,
+  full: true,
+});
 
 function isRecord(value: unknown): value is PlainRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isNonEmptyString(value: unknown): boolean {
+  return typeof value === "string" && value.length > 0;
 }
 
 function isNullableString(value: unknown): boolean {
@@ -66,8 +117,7 @@ function isThreadSection(value: unknown): boolean {
   return (
     keys.length === 4 &&
     typeof value.id === "string" &&
-    typeof value.name === "string" &&
-    value.name.length > 0 &&
+    isNonEmptyString(value.name) &&
     typeof value.createdAt === "number" &&
     typeof value.updatedAt === "number"
   );
@@ -84,6 +134,18 @@ function isProjectSource(value: unknown): boolean {
     typeof value.isDefault === "boolean" &&
     typeof value.createdAt === "number" &&
     typeof value.updatedAt === "number"
+  );
+}
+
+function isProjectExecutionDefaults(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return (
+    isNonEmptyString(value.providerId) &&
+    isNonEmptyString(value.model) &&
+    isNonEmptyString(value.serviceTier) &&
+    isNonEmptyString(value.reasoningLevel) &&
+    typeof value.permissionMode === "string" &&
+    PERMISSION_MODES.has(value.permissionMode)
   );
 }
 
@@ -170,8 +232,7 @@ function isProjectWithThreads(value: unknown): boolean {
   }
   if (
     value.defaultExecutionOptions !== null &&
-    !projectExecutionDefaultsSchema.safeParse(value.defaultExecutionOptions)
-      .success
+    !isProjectExecutionDefaults(value.defaultExecutionOptions)
   ) {
     return false;
   }
@@ -223,19 +284,58 @@ function isSidebarBootstrapResponse(
   return true;
 }
 
-const fastSidebarBootstrapResponseSchema = z.custom<SidebarBootstrapResponse>(
-  isSidebarBootstrapResponse,
+const CACHE_PREFIX = "bb.sidebar-bootstrap";
+const CACHE_VERSION = "1";
+const ZERO_SCOPE_KEY = `${CACHE_PREFIX}.${CACHE_VERSION}`;
+const VERSION_PREFIX = `${ZERO_SCOPE_KEY}.`;
+const storage = createJsonLocalStorage<SidebarBootstrapResponse | null>(
+  (value): value is SidebarBootstrapResponse | null =>
+    isSidebarBootstrapResponse(value),
 );
 
-const sidebarBootstrapCache = createLastKnownCache({
-  prefix: "bb.sidebar-bootstrap",
-  version: "1",
-  schema: fastSidebarBootstrapResponseSchema,
-});
+let pruned = false;
 
-export const SIDEBAR_BOOTSTRAP_CACHE_KEY = sidebarBootstrapCache.key();
-export const COMPACT_SIDEBAR_BOOTSTRAP_CACHE_KEY =
-  sidebarBootstrapCache.key("compact");
+function pruneOtherVersions(): void {
+  if (pruned) return;
+  pruned = true;
+  try {
+    const stale: string[] = [];
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const stored = window.localStorage.key(index);
+      if (
+        stored !== null &&
+        stored.startsWith(`${CACHE_PREFIX}.`) &&
+        stored !== ZERO_SCOPE_KEY &&
+        !stored.startsWith(VERSION_PREFIX)
+      ) {
+        stale.push(stored);
+      }
+    }
+    for (const key of stale) window.localStorage.removeItem(key);
+  } catch {}
+}
+
+function readStoredBootstrap(key: string): SidebarBootstrapResponse | null {
+  try {
+    pruneOtherVersions();
+    return storage.getItem(key, null);
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredBootstrap(
+  key: string,
+  value: SidebarBootstrapResponse,
+): void {
+  pruneOtherVersions();
+  try {
+    storage.setItem(key, value);
+  } catch {}
+}
+
+export const SIDEBAR_BOOTSTRAP_CACHE_KEY = ZERO_SCOPE_KEY;
+export const COMPACT_SIDEBAR_BOOTSTRAP_CACHE_KEY = `${VERSION_PREFIX}compact`;
 export const MAX_CACHED_SIDEBAR_THREADS_PER_PROJECT = 30;
 
 const SIDEBAR_BOOTSTRAP_WRITE_IDLE_TIMEOUT_MS = 5_000;
@@ -284,14 +384,12 @@ function flushPendingCompactWrite(): void {
   const value = pendingCompactWrite;
   pendingCompactWrite = null;
   if (value === null) return;
-  sidebarBootstrapCache.write(COMPACT_SIDEBAR_BOOTSTRAP_CACHE_KEY, value);
+  writeStoredBootstrap(COMPACT_SIDEBAR_BOOTSTRAP_CACHE_KEY, value);
 }
 
 export function readCachedCompactSidebarBootstrap(): SidebarBootstrapResponse | null {
   if (compactReplay === undefined) {
-    compactReplay = sidebarBootstrapCache.read(
-      COMPACT_SIDEBAR_BOOTSTRAP_CACHE_KEY,
-    );
+    compactReplay = readStoredBootstrap(COMPACT_SIDEBAR_BOOTSTRAP_CACHE_KEY);
   }
   return compactReplay;
 }
@@ -318,12 +416,12 @@ function flushPendingWrite(): void {
   const value = pendingWrite;
   pendingWrite = null;
   if (value === null) return;
-  sidebarBootstrapCache.write(SIDEBAR_BOOTSTRAP_CACHE_KEY, value);
+  writeStoredBootstrap(SIDEBAR_BOOTSTRAP_CACHE_KEY, value);
 }
 
 export function readCachedSidebarBootstrap(): SidebarBootstrapResponse | null {
   if (replay === undefined) {
-    replay = sidebarBootstrapCache.read(SIDEBAR_BOOTSTRAP_CACHE_KEY);
+    replay = readStoredBootstrap(SIDEBAR_BOOTSTRAP_CACHE_KEY);
   }
   return replay;
 }

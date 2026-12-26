@@ -237,10 +237,55 @@ describe("sidebar-bootstrap-cache", () => {
         ],
       }),
     ],
+    [
+      "invalid project defaultExecutionOptions permissionMode",
+      JSON.stringify({
+        ...makeFullBootstrap(1),
+        projects: [
+          {
+            ...makeFullBootstrap(1).projects[0]!,
+            defaultExecutionOptions: {
+              providerId: "codex",
+              model: "gpt-5",
+              serviceTier: "default",
+              reasoningLevel: "high",
+              permissionMode: "invalid-mode",
+            },
+          },
+        ],
+      }),
+    ],
   ])("rejects corrupt cached payload: %s", (_label, raw) => {
     window.localStorage.setItem(SIDEBAR_BOOTSTRAP_CACHE_KEY, raw);
     window.localStorage.setItem(COMPACT_SIDEBAR_BOOTSTRAP_CACHE_KEY, raw);
     expect(readCachedSidebarBootstrap()).toBeNull();
     expect(readCachedCompactSidebarBootstrap()).toBeNull();
+  });
+
+  it("accepts valid non-null project defaultExecutionOptions", () => {
+    const valid = makeFullBootstrap(1);
+    const withDefaults: SidebarBootstrapResponse = {
+      ...valid,
+      projects: [
+        {
+          ...valid.projects[0]!,
+          defaultExecutionOptions: {
+            providerId: "codex",
+            model: "gpt-5",
+            serviceTier: "default",
+            reasoningLevel: "high",
+            permissionMode: "full",
+          },
+        },
+      ],
+    };
+    expect(() =>
+      sidebarBootstrapResponseSchema.parse(withDefaults),
+    ).not.toThrow();
+    window.localStorage.setItem(
+      SIDEBAR_BOOTSTRAP_CACHE_KEY,
+      JSON.stringify(withDefaults),
+    );
+    expect(readCachedSidebarBootstrap()).toEqual(withDefaults);
   });
 });
