@@ -656,10 +656,13 @@ export function listActiveVisiblePinnedThreadRoots(
   return filterVisiblePinnedThreadRoots({ pinnedThreads });
 }
 
+const { startupContext: _omittedStartupContext, ...threadListColumns } =
+  getTableColumns(threads);
+
 function threadWithPendingInteractionBaseQuery(db: DbQueryConnection) {
   return db
     .select({
-      ...getTableColumns(threads),
+      ...threadListColumns,
       environmentBranchName: environments.branchName,
       environmentHostId: environments.hostId,
       environmentIsWorktree: environments.isWorktree,
@@ -705,7 +708,9 @@ function resolvePinnedThreadNeighbor(
   );
 }
 
-export interface ThreadWithPendingInteractionState extends ThreadRow {
+type ThreadListRow = Omit<ThreadRow, "startupContext">;
+
+export interface ThreadWithPendingInteractionState extends ThreadListRow {
   environmentBranchName: string | null;
   environmentHostId: string | null;
   environmentIsWorktree: boolean | null;
@@ -717,7 +722,7 @@ export interface ThreadWithPendingInteractionState extends ThreadRow {
   hasPendingInteraction: boolean;
 }
 
-interface ThreadWithPendingInteractionStateRow extends ThreadRow {
+interface ThreadWithPendingInteractionStateRow extends ThreadListRow {
   environmentBranchName: string | null;
   environmentHostId: string | null;
   environmentIsWorktree: boolean | null;

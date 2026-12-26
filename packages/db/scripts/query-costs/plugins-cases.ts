@@ -17,8 +17,11 @@ import {
   deletePluginMarketplace,
   getPluginMarketplace,
   getPluginMarketplaceIcon,
+  getPluginMarketplaceManifestJson,
+  getPluginMarketplaceMetadata,
   listPluginMarketplaceIconMetadata,
   listPluginMarketplaceIcons,
+  listPluginMarketplaceMetadata,
   listPluginMarketplaces,
   recordPluginMarketplaceRefreshFailure,
   replacePluginMarketplaceIcons,
@@ -579,8 +582,22 @@ const CASES: readonly QueryCostCase<PluginsSeed>[] = [
     run: (db, _fixture, seed) => getPluginMarketplace(db, seed.marketplaceName),
   },
   {
+    name: `${MARKETPLACES}#getPluginMarketplaceMetadata`,
+    run: (db, _fixture, seed) =>
+      getPluginMarketplaceMetadata(db, seed.marketplaceName),
+  },
+  {
+    name: `${MARKETPLACES}#getPluginMarketplaceManifestJson`,
+    run: (db, _fixture, seed) =>
+      getPluginMarketplaceManifestJson(db, seed.marketplaceName),
+  },
+  {
     name: `${MARKETPLACES}#listPluginMarketplaces`,
     run: (db) => listPluginMarketplaces(db),
+  },
+  {
+    name: `${MARKETPLACES}#listPluginMarketplaceMetadata`,
+    run: (db) => listPluginMarketplaceMetadata(db),
   },
   {
     name: `${MARKETPLACES}#deletePluginMarketplace`,

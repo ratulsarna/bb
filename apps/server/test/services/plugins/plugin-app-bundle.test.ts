@@ -720,6 +720,202 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
     expect(await fresh.text()).toContain('"second"');
   });
 
+  it("serves cached compressed app assets without calling asset.read() and holds >80 assets without thrashing", async () => {
+    const assetUrls: string[] = [];
+    const pluginCount = 43;
+    const jsPayload = `export const payload = ${JSON.stringify("compressible-js-".repeat(160))};\n`;
+    const cssPayload = `:where([data-bb-plugin=cachetest]) .box{padding:8px;${"margin:4px;".repeat(180)}}\n`;
+
+    for (let i = 0; i < pluginCount; i += 1) {
+      const id = `cachep${i}`;
+      const rootDir = join(
+        harness.config.dataDir,
+        "fixtures",
+        `bb-plugin-${id}`,
+      );
+      await writeAppPluginFixture(rootDir, { name: `bb-plugin-${id}` });
+      const dist = join(rootDir, "dist");
+      await mkdir(dist, { recursive: true });
+      await writeFile(join(dist, "app.js"), `${jsPayload}// plugin ${i}\n`);
+      await writeFile(
+        join(dist, "app.css"),
+        `${cssPayload}/* plugin ${i} */\n`,
+      );
+      await writeFile(
+        join(dist, "app.meta.json"),
+        JSON.stringify({
+          sdkMajor: PLUGIN_SDK_MAJOR,
+          sdkVersion: PLUGIN_SDK_VERSION,
+        }),
+      );
+      upsertInstalledPlugin(harness.db, {
+        ...npmPersistence(`bb-plugin-${id}`, "0.1.0"),
+        id,
+        source: `npm:bb-plugin-${id}@0.1.0`,
+        rootDir,
+        version: "0.1.0",
+        enabled: true,
+      });
+      await harness.pluginService.reload(id);
+      const bundle = harness.pluginService
+        .list()
+        .find((plugin) => plugin.id === id)?.app.bundle;
+      if (bundle === null || bundle === undefined) {
+        throw new Error(`missing bundle for ${id}`);
+      }
+      assetUrls.push(bundle.jsUrl);
+      if (bundle.cssUrl !== null) {
+        assetUrls.push(bundle.cssUrl);
+      }
+    }
+
+    const chunkPluginId = "cachechunk";
+    const chunkRoot = join(
+      harness.config.dataDir,
+      "fixtures",
+      `bb-plugin-${chunkPluginId}`,
+    );
+    await writeAppPluginFixture(chunkRoot, {
+      name: `bb-plugin-${chunkPluginId}`,
+    });
+    const chunkDist = join(chunkRoot, "dist");
+    await mkdir(join(chunkDist, "chunks"), { recursive: true });
+    await writeFile(join(chunkDist, "app.js"), `${jsPayload}// chunk host\n`);
+    await writeFile(
+      join(chunkDist, "chunks", "Panel-CACHE.js"),
+      `${jsPayload}// lazy chunk\n`,
+    );
+    await writeFile(
+      join(chunkDist, "app.meta.json"),
+      JSON.stringify({
+        sdkMajor: PLUGIN_SDK_MAJOR,
+        sdkVersion: PLUGIN_SDK_VERSION,
+        artifactFormatVersion: 2,
+        pluginId: chunkPluginId,
+        pluginVersion: "0.1.0",
+        builtWith: {
+          bbVersion: "0.0.0-test",
+          pluginSdkVersion: PLUGIN_SDK_VERSION,
+        },
+        runtimeSlots: ["react"],
+        chunks: ["chunks/Panel-CACHE.js"],
+        entryChunks: [],
+        chunkRuntimeSlots: [],
+      }),
+    );
+    upsertInstalledPlugin(harness.db, {
+      ...npmPersistence(`bb-plugin-${chunkPluginId}`, "0.1.0"),
+      id: chunkPluginId,
+      source: `npm:bb-plugin-${chunkPluginId}@0.1.0`,
+      rootDir: chunkRoot,
+      version: "0.1.0",
+      enabled: true,
+    });
+    await harness.pluginService.reload(chunkPluginId);
+    const chunkBundle = harness.pluginService
+      .list()
+      .find((plugin) => plugin.id === chunkPluginId)?.app.bundle;
+    if (chunkBundle === null || chunkBundle === undefined) {
+      throw new Error("missing chunk bundle");
+    }
+    assetUrls.push(chunkBundle.jsUrl, ...chunkBundle.lazyChunkUrls);
+
+    expect(assetUrls.length).toBe(88);
+
+    let readCalls = 0;
+    const origGetAssetByHash = harness.pluginService.getAppAssetByHash.bind(
+      harness.pluginService,
+    );
+    const origGetChunkByHash = harness.pluginService.getAppChunkByHash.bind(
+      harness.pluginService,
+    );
+    harness.pluginService.getAppAssetByHash = (hash, kind) => {
+      const asset = origGetAssetByHash(hash, kind);
+      if (asset === undefined) return undefined;
+      return {
+        ...asset,
+        read: (options) => {
+          readCalls += 1;
+          return asset.read(options);
+        },
+      };
+    };
+    harness.pluginService.getAppChunkByHash = (hash, file) => {
+      const asset = origGetChunkByHash(hash, file);
+      if (asset === undefined) return undefined;
+      return {
+        ...asset,
+        read: (options) => {
+          readCalls += 1;
+          return asset.read(options);
+        },
+      };
+    };
+
+    try {
+      for (const url of assetUrls) {
+        const res = await harness.app.request(`${BASE}${url}`, {
+          headers: { "accept-encoding": "br, gzip" },
+        });
+        expect(res.status).toBe(200);
+        expect(res.headers.get("content-encoding")).toBe("br");
+        expect(
+          brotliDecompressSync(Buffer.from(await res.arrayBuffer())).length,
+        ).toBeGreaterThan(1_024);
+      }
+      expect(readCalls).toBe(88);
+
+      readCalls = 0;
+      for (const url of assetUrls) {
+        const res = await harness.app.request(`${BASE}${url}`, {
+          headers: { "accept-encoding": "br, gzip" },
+        });
+        expect(res.status).toBe(200);
+        expect(res.headers.get("content-encoding")).toBe("br");
+      }
+      expect(readCalls).toBe(0);
+
+      const firstRoot = join(
+        harness.config.dataDir,
+        "fixtures",
+        "bb-plugin-cachep0",
+      );
+      const oldJsUrl = assetUrls[0]!;
+      await writeFile(
+        join(firstRoot, "dist", "app.js"),
+        `${jsPayload}// plugin 0 reloaded\n`,
+      );
+      await harness.pluginService.reload("cachep0");
+      const reloadedBundle = harness.pluginService
+        .list()
+        .find((plugin) => plugin.id === "cachep0")?.app.bundle;
+      expect(reloadedBundle).not.toBeNull();
+      expect(reloadedBundle?.jsUrl).not.toBe(oldJsUrl);
+
+      const oldRes = await harness.app.request(`${BASE}${oldJsUrl}`, {
+        headers: { "accept-encoding": "br, gzip" },
+      });
+      expect(oldRes.status).toBe(404);
+
+      readCalls = 0;
+      const newRes = await harness.app.request(
+        `${BASE}${reloadedBundle?.jsUrl ?? ""}`,
+        { headers: { "accept-encoding": "br, gzip" } },
+      );
+      expect(newRes.status).toBe(200);
+      expect(newRes.headers.get("content-encoding")).toBe("br");
+      expect(
+        brotliDecompressSync(
+          Buffer.from(await newRes.arrayBuffer()),
+        ).toString(),
+      ).toContain("// plugin 0 reloaded");
+      expect(readCalls).toBe(1);
+    } finally {
+      harness.pluginService.getAppAssetByHash = origGetAssetByHash;
+      harness.pluginService.getAppChunkByHash = origGetChunkByHash;
+    }
+  }, 60_000);
+
   it("clears the served bundle and sets a status detail when a required rebuild fails", async () => {
     const rootDir = join(
       harness.config.dataDir,
