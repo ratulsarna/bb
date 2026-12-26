@@ -208,6 +208,8 @@ import {
   type SidebarBootstrapResponse,
   type SidebarThreadPageQuery,
   type SidebarThreadPageResponse,
+  type SidebarThreadSubtreeQuery,
+  type SidebarThreadSubtreeResponse,
   type SystemAttentionResponse,
   type SystemConfigReloadResponse,
   type SystemConfigResponse,
@@ -401,6 +403,7 @@ import {
   threadListQuerySchema,
   sidebarBootstrapQuerySchema,
   sidebarThreadPageQuerySchema,
+  sidebarThreadSubtreeQuerySchema,
   threadOpenRequestSchema,
   threadPaneActionRequestSchema,
   threadSearchQuerySchema,
@@ -1513,6 +1516,17 @@ export const publicApiRoutes = {
         sidebarThreadPageQuerySchema,
       ),
       response: jsonResponse<SidebarThreadPageResponse>(),
+    }),
+    sidebarSubtree: defineRoute({
+      path: "/threads/:id/sidebar-subtree",
+      method: "get",
+      request: optionalQueryRequest<PathId, SidebarThreadSubtreeQuery>(
+        sidebarThreadSubtreeQuerySchema,
+      ),
+      response: [
+        jsonResponse<SidebarThreadSubtreeResponse>(),
+        jsonResponse<ApiError>({ status: 404 }),
+      ],
     }),
     list: defineRoute({
       path: "/threads",

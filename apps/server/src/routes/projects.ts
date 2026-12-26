@@ -26,6 +26,7 @@ import {
   listProjectExecutionDefaultsByProjectIds,
   listPublicProjects,
   listPinnedSidebarThreads,
+  listSidebarBootstrapSummaryThreads,
   getSidebarAttentionSummary,
   listSidebarAttentionThreadIds,
   type ThreadWithPendingInteractionState,
@@ -282,6 +283,27 @@ function buildProjectsWithThreadsResponseFromRows(
   }));
 }
 
+const MAX_EXPANDED_SIDEBAR_THREAD_IDS = 200;
+
+function parseSidebarThreadIdList(
+  value: string | undefined,
+  paramName: string,
+): string[] {
+  if (value === undefined || value.trim().length === 0) return [];
+  const ids = value
+    .split(",")
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0);
+  if (ids.length > MAX_EXPANDED_SIDEBAR_THREAD_IDS) {
+    throw new ApiError(
+      400,
+      "invalid_request",
+      `${paramName} accepts at most ${MAX_EXPANDED_SIDEBAR_THREAD_IDS} thread ids`,
+    );
+  }
+  return [...new Set(ids)];
+}
+
 function buildSidebarBootstrapResponse(
   deps: AppDeps,
   query: SidebarBootstrapQuery,
@@ -295,14 +317,27 @@ function buildSidebarBootstrapResponse(
     );
   }
   const publicProjects = listPublicProjects(deps.db);
+  const expandedThreadIds = parseSidebarThreadIdList(
+    query.expanded,
+    "expanded",
+  );
+  const includeThreadIds = parseSidebarThreadIdList(
+    query.includeThreadIds,
+    "includeThreadIds",
+  );
   if (query.view === "compact") {
-    const { rows, nextCursor } = readSidebarThreadPage(deps, {
+    const isSummary = query.children === "summary";
+    const { rows, childCounts, nextCursor } = readSidebarThreadPage(deps, {
       limit: query.limit,
+      children: query.children,
+      includePinnedRoots: isSummary,
+      expandedThreadIds,
+      includeThreadIds,
     });
     const [personal, ...projects] = buildProjectsWithThreadsResponseFromRows(
       deps,
       [personalProject, ...publicProjects],
-      [...listPinnedSidebarThreads(deps.db), ...rows],
+      isSummary ? rows : [...listPinnedSidebarThreads(deps.db), ...rows],
     );
     if (!personal) throw new Error("Personal project response was not built");
     const attention =
@@ -315,6 +350,7 @@ function buildSidebarBootstrapResponse(
       sections: listThreadSections(deps.db),
       projects,
       personalProject: personal,
+      ...(childCounts === undefined ? {} : { childCounts }),
       page: {
         nextCursor,
         hasUnread:
@@ -325,6 +361,30 @@ function buildSidebarBootstrapResponse(
           attention?.pendingThreadIds.length ?? summary?.pendingCount ?? 0,
         ...(attention === undefined ? {} : { attention }),
       },
+    };
+  }
+  if (query.children === "summary") {
+    const { threads, childCounts } = listSidebarBootstrapSummaryThreads(
+      deps.db,
+      { expandedThreadIds, includeThreadIds },
+    );
+    const [personal, ...projects] = buildProjectsWithThreadsResponseFromRows(
+      deps,
+      [personalProject, ...publicProjects],
+      threads,
+    );
+    if (!personal) {
+      throw new ApiError(
+        500,
+        "internal_error",
+        "Personal project response was not built",
+      );
+    }
+    return {
+      sections: listThreadSections(deps.db),
+      projects,
+      personalProject: personal,
+      childCounts,
     };
   }
   const personalProjectResponse = buildProjectsWithThreadsResponseFromRows(

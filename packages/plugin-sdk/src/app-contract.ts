@@ -1647,6 +1647,16 @@ export interface PluginSidebarSection {
   updatedAt: number;
 }
 
+export interface PluginSidebarChildTreesState {
+  childCounts: Readonly<Record<string, number>>;
+  loadedRootIds: ReadonlySet<string>;
+  loadingRootIds: ReadonlySet<string>;
+  loadSubtree(
+    threadId: string,
+    options?: { includeAncestors?: boolean },
+  ): Promise<string | null>;
+}
+
 export interface PluginSidebarThreadsState {
   /** The bounded active list, when explicitly requested by the caller. */
   experimental_page?: {
@@ -7027,6 +7037,7 @@ export interface PluginSdkApp {
       sourceThreadId?: string;
     };
   }): PluginSidebarThreadsState;
+  experimental_useSidebarChildTrees(): PluginSidebarChildTreesState;
   /**
    * Thread actions bound to the host's mutations (see
    * {@link PluginSidebarThreadActions}). Experimental: see

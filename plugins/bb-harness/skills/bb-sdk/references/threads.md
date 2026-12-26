@@ -425,6 +425,7 @@ Returns: `{ id: string; projectId: string; environmentId: string | null; provide
 
 ```ts
 {
+  experimental_includeDeleted?: boolean;
   include?: string;
   threadId: string;
 }
@@ -438,6 +439,7 @@ Returns: `{ id: string; projectId: string; environmentId: string | null; provide
 
 ```ts
 {
+  experimental_includeDeleted?: boolean;
   pluginId: string;
   threadId: string;
 }
@@ -475,10 +477,13 @@ Returns: `{ id: string; projectId: string; environmentId: string | null; provide
 
 ## threads.listRunning
 
+Opt into strict admission occupancy; the default reports starting/active live threads.
+
 `args` (optional):
 
 ```ts
 {
+  experimental_includeDispatchOccupancy?: boolean;
 }
 ```
 
@@ -725,6 +730,7 @@ Returns: `{ ok: true; delivery: "sent"; messageSequence: number | null; } | { ok
 
 ```ts
 {
+  children?: "all" | "summary";
   cursor?: string;
   limit?: number;
   sectionId?: string;

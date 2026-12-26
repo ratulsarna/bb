@@ -9,7 +9,10 @@ import {
 } from "../model/project-thread-groups.js";
 import { sectionKeyForThreadSection } from "../model/section-keys.js";
 import type { CollapsibleSidebarSectionId } from "../model/sidebar-section-id.js";
-import { useBbContext } from "@get-bb/plugin-sdk/app";
+import {
+  experimental_useSidebarChildTrees,
+  useBbContext,
+} from "@get-bb/plugin-sdk/app";
 import type { OrganizationMode as SidebarOrganizationMode } from "../../shared/preferences.js";
 import { useSidebarData } from "../model/use-sidebar-data.js";
 import {
@@ -213,6 +216,7 @@ function useSidebarThreadRevealCore({
   personalProjectId,
 }: SidebarThreadRevealInputs): void {
   const organizationMode = useAtomValue(sidebarOrganizationModeAtom);
+  const childTrees = experimental_useSidebarChildTrees();
   const expandThreadAncestors = useExpandThreadAncestors();
   const revealEnvironmentIds = useSetAtom(revealEnvironmentIdsAtom);
   const revealProjectIds = useSetAtom(revealProjectIdsAtom);
@@ -228,6 +232,27 @@ function useSidebarThreadRevealCore({
     [threads],
   );
   const revealState = useRef(INITIAL_SIDEBAR_THREAD_REVEAL_STATE);
+  const requestedSubtreeThreadId = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (
+      selectedThreadId === undefined ||
+      !threadsReady ||
+      !preferencesReady ||
+      threadById.has(selectedThreadId) ||
+      requestedSubtreeThreadId.current === selectedThreadId
+    ) {
+      return;
+    }
+    requestedSubtreeThreadId.current = selectedThreadId;
+    void childTrees.loadSubtree(selectedThreadId, { includeAncestors: true });
+  }, [
+    childTrees,
+    preferencesReady,
+    selectedThreadId,
+    threadById,
+    threadsReady,
+  ]);
 
   useEffect(() => {
     const step = stepSidebarThreadReveal(revealState.current, {

@@ -51,7 +51,12 @@ function compactSidebarPageOptions(cursor: string | null, limit: number) {
       const next = pageParam ?? startCursor;
       if (next === null) return { startCursor, nextCursor: null, threads: [] };
       return {
-        ...(await sdk.threads.sidebarPage({ cursor: next, limit, signal })),
+        ...(await sdk.threads.sidebarPage({
+          cursor: next,
+          limit,
+          children: "summary",
+          signal,
+        })),
         startCursor,
       };
     },
@@ -83,7 +88,17 @@ export function mergeSidebarThreadPages(
   for (const project of [...navigation.projects, navigation.personalProject]) {
     for (const thread of project.threads) seen.add(thread.id);
   }
+  let mergedChildCounts: Record<string, number> | undefined =
+    navigation.childCounts === undefined
+      ? undefined
+      : { ...navigation.childCounts };
   for (const page of extra.pages) {
+    if (page.childCounts !== undefined) {
+      mergedChildCounts = {
+        ...(mergedChildCounts ?? {}),
+        ...page.childCounts,
+      };
+    }
     for (const thread of page.threads) {
       if (seen.has(thread.id)) continue;
       seen.add(thread.id);
@@ -102,6 +117,9 @@ export function mergeSidebarThreadPages(
   };
   const merged = {
     ...navigation,
+    ...(mergedChildCounts === undefined
+      ? {}
+      : { childCounts: mergedChildCounts }),
     projects: navigation.projects.map(mergeProject),
     personalProject: mergeProject(navigation.personalProject),
   };

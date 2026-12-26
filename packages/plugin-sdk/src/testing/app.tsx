@@ -113,6 +113,7 @@ import {
   type ExperimentalThreadState,
   type ExperimentalEnvironmentState,
   type ExperimentalThreadStorageFilesState,
+  type PluginSidebarChildTreesState,
   type PluginSidebarThreadsState,
   type PluginSourceCodeRendererRegistration,
   type ExperimentalThreadContextSegmentRegistration,
@@ -411,6 +412,7 @@ interface SlotEnv {
   composer: TestComposerStore;
   composerLog: ComposerLog;
   sidebarThreads: PluginSidebarThreadsState;
+  sidebarChildTrees: PluginSidebarChildTreesState;
   sidebarActions: PluginSidebarThreadActions;
   sidebarActionCalls: SidebarActionCall[];
   sidebarNavigation: ExperimentalSidebarNavigationState;
@@ -1968,6 +1970,10 @@ function useTestSidebarThreads(
   return { ...sidebarThreads, experimental_page: undefined };
 }
 
+function useTestSidebarChildTrees(): PluginSidebarChildTreesState {
+  return useSlotEnv("experimental_useSidebarChildTrees").sidebarChildTrees;
+}
+
 const testPluginSdkApp = {
   experimental_lazy: testLazy,
   experimental_getApplicationLinkApprovals: async (): Promise<string[]> => [],
@@ -2196,6 +2202,7 @@ const testPluginSdkApp = {
   experimental_InfoList: TestInfoList,
   experimental_InfoListRow: TestInfoListRow,
   experimental_useSidebarThreads: useTestSidebarThreads,
+  experimental_useSidebarChildTrees: useTestSidebarChildTrees,
   experimental_useThread(threadId): ExperimentalThreadState {
     return (
       useSlotEnv("experimental_useThread").threadStates.get(threadId) ??
@@ -2828,6 +2835,7 @@ export interface RenderSlotOptions<
    * a ready, empty list. Pass `{ status: "loading" }` to test that branch.
    */
   sidebarThreads?: Partial<PluginSidebarThreadsState>;
+  sidebarChildTrees?: Partial<PluginSidebarChildTreesState>;
   /**
    * The provider directory `experimental_useProviders()` reports. Omitted →
    * a ready, empty list. Pass `{ status: "loading" }` to test that branch.
@@ -3485,6 +3493,14 @@ export function renderSlot<
   const sidebarShortcuts = new Map(
     Object.entries(options.sidebarShortcuts ?? {}),
   );
+  const sidebarChildTrees: PluginSidebarChildTreesState = {
+    childCounts: options.sidebarChildTrees?.childCounts ?? {},
+    loadedRootIds:
+      options.sidebarChildTrees?.loadedRootIds ?? new Set<string>(),
+    loadingRootIds:
+      options.sidebarChildTrees?.loadingRootIds ?? new Set<string>(),
+    loadSubtree: options.sidebarChildTrees?.loadSubtree ?? (async () => null),
+  };
   const sidebarThreads: PluginSidebarThreadsState = {
     experimental_page: options.sidebarThreads?.experimental_page,
     experimental_archived:
@@ -3943,6 +3959,7 @@ export function renderSlot<
     composer,
     composerLog,
     sidebarThreads,
+    sidebarChildTrees,
     sidebarActions,
     sidebarActionCalls,
     sidebarNavigation,

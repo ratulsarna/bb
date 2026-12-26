@@ -1,4 +1,5 @@
 import { useConversationOutline } from "@/lib/conversation-outline";
+import { useSidebarChildTrees } from "./sidebar-child-trees";
 import { lazyComponent } from "./lazy-component";
 import { useTimelineViewport } from "@/lib/timeline-viewport";
 import { applicationLinkApprovals } from "./application-url";
@@ -259,6 +260,7 @@ export const pluginSdkAppImplementation = {
   experimental_lazy: lazyComponent,
   experimental_InfoListRow: PluginInfoListRow,
   experimental_useSidebarThreads: useSidebarThreads,
+  experimental_useSidebarChildTrees: useSidebarChildTrees,
   experimental_useThread: useThreadState,
   experimental_useConversationOutline: useConversationOutline,
   experimental_useTimelineViewport: useTimelineViewport,

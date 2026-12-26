@@ -126,7 +126,7 @@ describe("useSidebarNavigation", () => {
       await waitFor(() => expect(result.current.data).toEqual(compact));
       expect(get).toHaveBeenCalledTimes(1);
       expect(get).toHaveBeenCalledWith(
-        { query: { view: "compact" } },
+        { query: { children: "summary", view: "compact" } },
         expect.anything(),
       );
 
@@ -144,7 +144,10 @@ describe("useSidebarNavigation", () => {
       });
       await waitFor(() => expect(result.current.data).toEqual(BOOTSTRAP));
       expect(get).toHaveBeenCalledTimes(2);
-      expect(get).toHaveBeenLastCalledWith(undefined, expect.anything());
+      expect(get).toHaveBeenLastCalledWith(
+        { query: { children: "summary" } },
+        expect.anything(),
+      );
     },
   );
 
@@ -158,9 +161,33 @@ describe("useSidebarNavigation", () => {
       await waitFor(() => expect(result.current.data).toEqual(BOOTSTRAP));
       const get = apiClient["sidebar-bootstrap"].$get;
       expect(get).toHaveBeenCalledTimes(1);
-      expect(get).toHaveBeenCalledWith(undefined, expect.anything());
+      expect(get).toHaveBeenCalledWith(
+        { query: { children: "summary" } },
+        expect.anything(),
+      );
     },
   );
+
+  it("includes thread ids with saved composer drafts on summary bootstrap", async () => {
+    window.localStorage.setItem(
+      "bb.promptbox.contents-proj_felt-thr_draft_child-3",
+      JSON.stringify({ text: "saved draft", mentions: [], attachments: [] }),
+    );
+    vi.spyOn(sdk.system, "config").mockResolvedValue(makeSystemConfig());
+    vi.mocked(request).mockResolvedValue(BOOTSTRAP);
+    const { wrapper } = viewportHarness(false);
+    const { result } = renderHook(() => useSidebarNavigation(), { wrapper });
+    await waitFor(() => expect(result.current.data).toEqual(BOOTSTRAP));
+    expect(apiClient["sidebar-bootstrap"].$get).toHaveBeenCalledExactlyOnceWith(
+      {
+        query: {
+          children: "summary",
+          includeThreadIds: "thr_draft_child",
+        },
+      },
+      expect.anything(),
+    );
+  });
 
   it("keeps custom bootstrap and continuation pages separate from the default size", async () => {
     const continuation = makeThreadListEntry({
@@ -195,7 +222,7 @@ describe("useSidebarNavigation", () => {
     rerender({ limit: 25 });
     await waitFor(() => expect(result.current.data).toEqual(small));
     expect(apiClient["sidebar-bootstrap"].$get).toHaveBeenLastCalledWith(
-      { query: { view: "compact", limit: "25" } },
+      { query: { children: "summary", view: "compact", limit: "25" } },
       expect.anything(),
     );
     expect(loadNext).not.toHaveBeenCalled();
@@ -208,6 +235,7 @@ describe("useSidebarNavigation", () => {
     expect(loadNext).toHaveBeenCalledExactlyOnceWith({
       cursor: "small-start",
       limit: 25,
+      children: "summary",
       signal: expect.any(AbortSignal),
     });
     rerender({});
@@ -226,7 +254,7 @@ describe("useSidebarNavigation", () => {
     const { result } = renderHook(() => useSidebarNavigation(), { wrapper });
     await waitFor(() => expect(result.current.data).toEqual(BOOTSTRAP));
     expect(apiClient["sidebar-bootstrap"].$get).toHaveBeenCalledExactlyOnceWith(
-      { query: { view: "compact", attention: "ids" } },
+      { query: { children: "summary", view: "compact", attention: "ids" } },
       expect.anything(),
     );
   });

@@ -30,6 +30,7 @@ export {
   useSidebarThreadRowStatus,
   useSidebarThreads as experimental_useSidebarThreads,
 } from "@/lib/plugin-sidebar-hooks";
+export { useSidebarChildTrees as experimental_useSidebarChildTrees } from "@/lib/sidebar-child-trees";
 export { searchPickerOptions as experimental_searchPickerOptions } from "@bb/fuzzy-match";
 export { useEnvironmentState as experimental_useEnvironment } from "@/lib/environment-state";
 export {

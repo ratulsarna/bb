@@ -186,3 +186,99 @@ it("keeps successful mentions when storage search fails", async () => {
   );
   expect(picker.result.current.isError).toBe(false);
 });
+
+it("finds an unloaded idle child thread as a @thread mention candidate before expanding its parent", async () => {
+  const parent = makeThreadListEntry({
+    id: "thr_parent_summary",
+    projectId: "proj_picker",
+    title: "Parent feature thread",
+    titleFallback: null,
+    createdAt: 10,
+    updatedAt: 10,
+  });
+  const unloadedChild = makeThreadListEntry({
+    id: "thr_unloaded_idle_child",
+    projectId: "proj_picker",
+    parentThreadId: parent.id,
+    title: "Unloaded subagent audit",
+    titleFallback: null,
+    createdAt: 9,
+    updatedAt: 9,
+  });
+  const initial = makeSidebarBootstrapResponse({
+    childCounts: { [parent.id]: 3 },
+    projects: [
+      makeProjectWithThreadsResponse({
+        id: "proj_picker",
+        name: "Picker project",
+        threads: [parent],
+      }),
+    ],
+  });
+  vi.spyOn(sdk.system, "config").mockResolvedValue(makeSystemConfig());
+  const searchSpy = vi.spyOn(sdk.threads, "search").mockResolvedValue({
+    active: {
+      total: 1,
+      totalCapped: false,
+      results: [{ thread: unloadedChild, matches: [] }],
+    },
+    archived: {
+      total: 0,
+      totalCapped: false,
+      results: [],
+    },
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input.toString(),
+        "http://localhost",
+      );
+      if (url.pathname === "/api/v1/sidebar-bootstrap") {
+        return new Response(JSON.stringify(initial), {
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.pathname === "/api/v1/plugins/contributions") {
+        return new Response(
+          JSON.stringify({ threadActions: [], mentionProviders: [] }),
+          { headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.pathname === "/api/v1/projects/proj_picker/paths") {
+        return new Response(JSON.stringify({ paths: [] }), {
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected request: ${url.pathname}`);
+    }),
+  );
+
+  const { queryClient, wrapper } = createQueryClientTestHarness();
+  queryClients.push(queryClient);
+  queryClient.setQueryData(sidebarNavigationQueryKey(), initial);
+  const hook = renderHook(
+    ({ query }: { query: string | null }) =>
+      usePromptMentions(
+        { projectId: "proj_picker", environmentId: null },
+        query === null ? null : { text: query, trigger: "@" },
+      ),
+    { wrapper, initialProps: { query: null as string | null } },
+  );
+
+  hook.rerender({ query: "Unloaded subagent" });
+  await waitFor(() =>
+    expect(hook.result.current.results.suggestions).toContainEqual(
+      expect.objectContaining({
+        kind: "thread",
+        threadId: unloadedChild.id,
+      }),
+    ),
+  );
+  expect(searchSpy).toHaveBeenCalledWith(
+    expect.objectContaining({
+      query: "Unloaded subagent",
+    }),
+  );
+});

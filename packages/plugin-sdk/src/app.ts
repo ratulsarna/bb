@@ -301,6 +301,9 @@ export const useComposerView = runtimeFunction("useComposerView");
 export const experimental_useSidebarThreads = runtimeFunction(
   "experimental_useSidebarThreads",
 );
+export const experimental_useSidebarChildTrees = runtimeFunction(
+  "experimental_useSidebarChildTrees",
+);
 export const experimental_useThreadStorageFiles = runtimeFunction(
   "experimental_useThreadStorageFiles",
 );

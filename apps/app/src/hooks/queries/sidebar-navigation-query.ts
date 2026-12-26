@@ -1,4 +1,4 @@
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { PERSONAL_PROJECT_ID, type ThreadListEntry } from "@bb/domain";
 import {
@@ -27,28 +27,43 @@ import {
   writeCachedCompactSidebarBootstrap,
   writeCachedSidebarBootstrap,
 } from "@/lib/sidebar-bootstrap-cache";
+import {
+  collectSavedPromptDraftThreadIds,
+  getExpandedSidebarThreadIds,
+} from "@/lib/sidebar-child-trees";
 
 function fetchSidebarNavigation(
   signal?: AbortSignal,
   compact = false,
   limit = DEFAULT_SIDEBAR_THREAD_PAGE_LIMIT,
+  expandedThreadIds: readonly string[] = [],
+  includeThreadIds: readonly string[] = [],
 ): Promise<SidebarBootstrapResponse> {
+  const expanded =
+    expandedThreadIds.length > 0 ? expandedThreadIds.join(",") : undefined;
+  const includeIds =
+    includeThreadIds.length > 0 ? includeThreadIds.join(",") : undefined;
   return request<SidebarBootstrapResponse>(
     apiClient["sidebar-bootstrap"].$get(
-      compact
-        ? {
-            query: {
-              view: "compact",
-              ...(limit === DEFAULT_SIDEBAR_THREAD_PAGE_LIMIT
-                ? {}
-                : { limit: String(limit) }),
-              ...(typeof window !== "undefined" &&
-              window.bbDesktop?.setAttentionThreads !== undefined
-                ? { attention: "ids" }
-                : {}),
-            },
-          }
-        : undefined,
+      {
+        query: {
+          children: "summary",
+          ...(expanded === undefined ? {} : { expanded }),
+          ...(includeIds === undefined ? {} : { includeThreadIds: includeIds }),
+          ...(compact
+            ? {
+                view: "compact",
+                ...(limit === DEFAULT_SIDEBAR_THREAD_PAGE_LIMIT
+                  ? {}
+                  : { limit: String(limit) }),
+                ...(typeof window !== "undefined" &&
+                window.bbDesktop?.setAttentionThreads !== undefined
+                  ? { attention: "ids" }
+                  : {}),
+              }
+            : {}),
+        },
+      },
       requestOptions(signal),
     ),
   );
@@ -60,6 +75,7 @@ interface SidebarNavigationOptions extends QueryOptions {
 }
 
 export function useSidebarNavigation(options?: SidebarNavigationOptions) {
+  const queryClient = useQueryClient();
   const requested = options?.enabled ?? true;
   const wantsCompact = options?.view !== "full";
   const limit = options?.limit ?? DEFAULT_SIDEBAR_THREAD_PAGE_LIMIT;
@@ -80,7 +96,13 @@ export function useSidebarNavigation(options?: SidebarNavigationOptions) {
         ? compactSidebarNavigationQueryKey(limit)
         : sidebarNavigationQueryKey(),
     queryFn: async ({ signal }) => {
-      const response = await fetchSidebarNavigation(signal, compact, limit);
+      const response = await fetchSidebarNavigation(
+        signal,
+        compact,
+        limit,
+        getExpandedSidebarThreadIds(queryClient),
+        collectSavedPromptDraftThreadIds(),
+      );
       if (!compact) writeCachedSidebarBootstrap(response);
       else if (replayCompact) writeCachedCompactSidebarBootstrap(response);
       return response;
@@ -146,6 +168,16 @@ export function useSidebarNavigationThreadSelection<T>(
       select(listSidebarNavigationThreads(navigation)),
     [select],
   );
+  return toSidebarNavigationThreadSelection(
+    useQuery(
+      sidebarNavigationThreadSelectionQueryOptions(selectFromNavigation),
+    ),
+  );
+}
+
+export function useSidebarNavigationSelection<T>(
+  selectFromNavigation: (navigation: SidebarBootstrapResponse) => T | undefined,
+): SidebarNavigationThreadSelection<T> {
   return toSidebarNavigationThreadSelection(
     useQuery(
       sidebarNavigationThreadSelectionQueryOptions(selectFromNavigation),

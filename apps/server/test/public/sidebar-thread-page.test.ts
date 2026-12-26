@@ -9,6 +9,7 @@ import { PERSONAL_PROJECT_ID } from "@bb/domain";
 import {
   sidebarBootstrapResponseSchema,
   sidebarThreadPageResponseSchema,
+  sidebarThreadSubtreeResponseSchema,
 } from "@bb/server-contract";
 import { eq } from "drizzle-orm";
 import { expect, it } from "vitest";
@@ -210,5 +211,192 @@ it("loads one page of visible roots plus all pinned trees without cutting apart 
     expect(
       (await app.request("/api/v1/threads/sidebar-page?limit=0")).status,
     ).toBe(400);
+  });
+});
+
+it("serves lazy child summary bootstrap, compact summary pages, and subtree expansion", async () => {
+  await withTestHarness(async ({ app, db, deps }) => {
+    function seed(
+      input: Omit<
+        Parameters<typeof createThread>[2],
+        "projectId" | "providerId" | "createdByUserId"
+      > = {},
+      ts = 1000,
+    ) {
+      const thread = createThread(db, deps.hub, {
+        projectId: PERSONAL_PROJECT_ID,
+        providerId: "codex",
+        status: "idle",
+        createdByUserId: getOwnerUserId(db),
+        ...input,
+      });
+      db.update(threads)
+        .set({ createdAt: ts, latestAttentionAt: ts, lastReadAt: ts })
+        .where(eq(threads.id, thread.id))
+        .run();
+      return thread;
+    }
+
+    const root1 = seed({}, 3000);
+    const idleChild = seed({ parentThreadId: root1.id }, 2900);
+    const idleGrandchild = seed({ parentThreadId: idleChild.id }, 2800);
+    const activeChild = seed(
+      { parentThreadId: root1.id, status: "active" },
+      2700,
+    );
+    const root2 = seed({}, 2000);
+    const root2IdleChild = seed({ parentThreadId: root2.id }, 1900);
+    const pinned = seed({ pinned: true }, 1500);
+    const pinnedIdleChild = seed({ parentThreadId: pinned.id }, 1400);
+
+    const summaryRes = await app.request(
+      "/api/v1/sidebar-bootstrap?children=summary",
+    );
+    expect(summaryRes.status).toBe(200);
+    const summary = sidebarBootstrapResponseSchema.parse(
+      await summaryRes.json(),
+    );
+    const summaryIds = new Set(
+      summary.personalProject.threads.map((thread) => thread.id),
+    );
+    expect(summaryIds).toEqual(
+      new Set([root1.id, activeChild.id, root2.id, pinned.id]),
+    );
+    expect(summary.childCounts).toEqual({
+      [root1.id]: 3,
+      [root2.id]: 1,
+      [pinned.id]: 1,
+    });
+
+    const expandedRes = await app.request(
+      `/api/v1/sidebar-bootstrap?children=summary&expanded=${root1.id}`,
+    );
+    expect(expandedRes.status).toBe(200);
+    const expanded = sidebarBootstrapResponseSchema.parse(
+      await expandedRes.json(),
+    );
+    const expandedIds = new Set(
+      expanded.personalProject.threads.map((thread) => thread.id),
+    );
+    expect(expandedIds.has(idleChild.id)).toBe(true);
+    expect(expandedIds.has(idleGrandchild.id)).toBe(true);
+    expect(expandedIds.has(root2IdleChild.id)).toBe(false);
+
+    expect(
+      (await app.request(`/api/v1/sidebar-bootstrap?expanded=${root1.id}`))
+        .status,
+    ).toBe(400);
+    expect(
+      (
+        await app.request(
+          `/api/v1/sidebar-bootstrap?includeThreadIds=${idleGrandchild.id}`,
+        )
+      ).status,
+    ).toBe(400);
+
+    const withIncludedRes = await app.request(
+      `/api/v1/sidebar-bootstrap?children=summary&includeThreadIds=${idleGrandchild.id}`,
+    );
+    expect(withIncludedRes.status).toBe(200);
+    const withIncluded = sidebarBootstrapResponseSchema.parse(
+      await withIncludedRes.json(),
+    );
+    const withIncludedIds = new Set(
+      withIncluded.personalProject.threads.map((thread) => thread.id),
+    );
+    expect(withIncludedIds.has(root1.id)).toBe(true);
+    expect(withIncludedIds.has(idleChild.id)).toBe(true);
+    expect(withIncludedIds.has(idleGrandchild.id)).toBe(true);
+    expect(withIncludedIds.has(root2IdleChild.id)).toBe(false);
+    expect(withIncluded.childCounts?.[root1.id]).toBe(3);
+
+    const compactWithIncludedRes = await app.request(
+      `/api/v1/sidebar-bootstrap?view=compact&children=summary&limit=1&includeThreadIds=${idleGrandchild.id},${root2IdleChild.id}`,
+    );
+    expect(compactWithIncludedRes.status).toBe(200);
+    const compactWithIncluded = sidebarBootstrapResponseSchema.parse(
+      await compactWithIncludedRes.json(),
+    );
+    expect(
+      new Set(compactWithIncluded.personalProject.threads.map((t) => t.id)),
+    ).toEqual(
+      new Set([
+        root1.id,
+        idleChild.id,
+        idleGrandchild.id,
+        activeChild.id,
+        pinned.id,
+      ]),
+    );
+
+    const compactSummaryRes = await app.request(
+      "/api/v1/sidebar-bootstrap?view=compact&children=summary&limit=1",
+    );
+    expect(compactSummaryRes.status).toBe(200);
+    const compactSummary = sidebarBootstrapResponseSchema.parse(
+      await compactSummaryRes.json(),
+    );
+    expect(
+      new Set(compactSummary.personalProject.threads.map((t) => t.id)),
+    ).toEqual(new Set([root1.id, activeChild.id, pinned.id]));
+    expect(compactSummary.childCounts).toEqual({
+      [root1.id]: 3,
+      [pinned.id]: 1,
+    });
+    expect(compactSummary.page?.nextCursor).not.toBeNull();
+
+    const pageRes = await app.request(
+      "/api/v1/threads/sidebar-page?" +
+        new URLSearchParams({
+          cursor: compactSummary.page!.nextCursor!,
+          limit: "1",
+          children: "summary",
+        }),
+    );
+    expect(pageRes.status).toBe(200);
+    const page = sidebarThreadPageResponseSchema.parse(await pageRes.json());
+    expect(page.threads.map((t) => t.id)).toEqual([root2.id]);
+    expect(page.childCounts).toEqual({ [root2.id]: 1 });
+    expect(page.nextCursor).toBeNull();
+
+    const subtreeRes = await app.request(
+      `/api/v1/threads/${root1.id}/sidebar-subtree`,
+    );
+    expect(subtreeRes.status).toBe(200);
+    const subtree = sidebarThreadSubtreeResponseSchema.parse(
+      await subtreeRes.json(),
+    );
+    expect(subtree.rootThreadId).toBe(root1.id);
+    expect(new Set(subtree.threads.map((t) => t.id))).toEqual(
+      new Set([root1.id, idleChild.id, idleGrandchild.id, activeChild.id]),
+    );
+
+    const ancestorSubtreeRes = await app.request(
+      `/api/v1/threads/${idleGrandchild.id}/sidebar-subtree?ancestors=true`,
+    );
+    expect(ancestorSubtreeRes.status).toBe(200);
+    const ancestorSubtree = sidebarThreadSubtreeResponseSchema.parse(
+      await ancestorSubtreeRes.json(),
+    );
+    expect(ancestorSubtree.rootThreadId).toBe(root1.id);
+    expect(new Set(ancestorSubtree.threads.map((t) => t.id))).toEqual(
+      new Set([root1.id, idleChild.id, idleGrandchild.id, activeChild.id]),
+    );
+
+    const pinnedSubtreeRes = await app.request(
+      `/api/v1/threads/${pinnedIdleChild.id}/sidebar-subtree?ancestors=true`,
+    );
+    expect(pinnedSubtreeRes.status).toBe(200);
+    const pinnedSubtree = sidebarThreadSubtreeResponseSchema.parse(
+      await pinnedSubtreeRes.json(),
+    );
+    expect(pinnedSubtree.rootThreadId).toBe(pinned.id);
+    expect(new Set(pinnedSubtree.threads.map((t) => t.id))).toEqual(
+      new Set([pinned.id, pinnedIdleChild.id]),
+    );
+
+    expect(
+      (await app.request("/api/v1/threads/thr_missing/sidebar-subtree")).status,
+    ).toBe(404);
   });
 });

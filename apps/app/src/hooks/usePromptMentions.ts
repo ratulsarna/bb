@@ -154,6 +154,7 @@ export function usePromptMentions(
   });
   const threadsQuery = useThreadMentionCandidates({
     enabled: includeBuiltInSources && hasQuery,
+    query: trimmedQuery,
   });
   const pluginContributions = usePluginContributions();
   const hasMentionProviders =
