@@ -868,6 +868,7 @@ function rpcQueryHostFor(
       wsManager.subscribe(target);
       return () => wsManager.unsubscribe(target);
     },
+    isRealtimeConnected: () => wsManager.getConnectionState() === "connected",
   };
   hosts.set(pluginId, host);
   return host;

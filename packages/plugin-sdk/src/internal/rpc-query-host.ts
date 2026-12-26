@@ -4,7 +4,11 @@ import type {
 } from "../rpc-contract.js";
 import { experimental_PluginRpcCallError } from "../rpc-contract.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useIsFetching, type QueryClient } from "@tanstack/react-query";
+import {
+  useIsFetching,
+  type Query,
+  type QueryClient,
+} from "@tanstack/react-query";
 import {
   invalidateTags,
   useTaggedQuery,
@@ -48,6 +52,7 @@ export interface RpcQueryHost {
     method: string,
     read: { input: JsonValue } | { key: string },
   ): () => void;
+  isRealtimeConnected?(): boolean;
 }
 interface RpcResponse {
   result: JsonValue;
@@ -198,6 +203,183 @@ const tagsOf = (data: RpcResponse) => [
   ...data.tags,
   ...Object.values(data.keyTags).flat(),
 ];
+
+function hasResponseTags(
+  data:
+    | { tags: readonly string[]; keyTags: Record<string, readonly string[]> }
+    | undefined,
+): boolean {
+  if (data === undefined) return false;
+  if (data.tags.length > 0) return true;
+  for (const key in data.keyTags) {
+    if ((data.keyTags[key]?.length ?? 0) > 0) return true;
+  }
+  return false;
+}
+
+function isRpcResponseLike(data: unknown): data is {
+  tags: readonly string[];
+  keyTags: Record<string, readonly string[]>;
+} {
+  if (typeof data !== "object" || data === null) return false;
+  return (
+    Array.isArray(Reflect.get(data, "tags")) &&
+    typeof Reflect.get(data, "keyTags") === "object" &&
+    Reflect.get(data, "keyTags") !== null
+  );
+}
+
+interface RetainedPluginSubscriptions {
+  hosts: Map<string, RpcQueryHost>;
+  retained: Map<string, { queries: Set<Query>; unsubscribe: () => void }>;
+}
+
+const retainedSubscriptionsByClient = new WeakMap<
+  QueryClient,
+  RetainedPluginSubscriptions
+>();
+
+function syncRetainedPluginQuery(
+  state: RetainedPluginSubscriptions,
+  query: Query,
+  removed: boolean,
+): void {
+  const key = query.queryKey;
+  if (
+    !Array.isArray(key) ||
+    key[0] !== "plugin-rpc" ||
+    typeof key[1] !== "string"
+  ) {
+    return;
+  }
+  const pluginId = key[1];
+  const tagged =
+    !removed &&
+    isRpcResponseLike(query.state.data) &&
+    hasResponseTags(query.state.data);
+  const entry = state.retained.get(pluginId);
+  if (tagged) {
+    if (entry !== undefined) {
+      entry.queries.add(query);
+      return;
+    }
+    const host = state.hosts.get(pluginId);
+    if (host === undefined) return;
+    state.retained.set(pluginId, {
+      queries: new Set([query]),
+      unsubscribe: host.subscribe(pluginId),
+    });
+    return;
+  }
+  if (entry === undefined) return;
+  entry.queries.delete(query);
+  if (entry.queries.size === 0) {
+    state.retained.delete(pluginId);
+    entry.unsubscribe();
+  }
+}
+
+function registerRetainedPluginHost(
+  host: RpcQueryHost,
+  pluginId: string,
+): void {
+  let state = retainedSubscriptionsByClient.get(host.queryClient);
+  if (state === undefined) {
+    const created: RetainedPluginSubscriptions = {
+      hosts: new Map(),
+      retained: new Map(),
+    };
+    retainedSubscriptionsByClient.set(host.queryClient, created);
+    host.queryClient.getQueryCache().subscribe((event) => {
+      if (event.type === "removed") {
+        syncRetainedPluginQuery(created, event.query, true);
+      } else if (event.type === "added" || event.type === "updated") {
+        syncRetainedPluginQuery(created, event.query, false);
+      }
+    });
+    state = created;
+  }
+  if (!state.hosts.has(pluginId)) {
+    state.hosts.set(pluginId, host);
+    for (const query of host.queryClient
+      .getQueryCache()
+      .findAll({ queryKey: ["plugin-rpc", pluginId] })) {
+      syncRetainedPluginQuery(state, query, false);
+    }
+  }
+}
+
+function rpcFreshnessOptions<
+  Data extends {
+    tags: readonly string[];
+    keyTags: Record<string, readonly string[]>;
+  },
+>(host: RpcQueryHost) {
+  const isFreshByTags = (data: Data | undefined): boolean =>
+    hasResponseTags(data) && (host.isRealtimeConnected?.() ?? true);
+  return {
+    staleTime: (query: Query<Data, Error, Data, readonly unknown[]>) => {
+      if (isFreshByTags(query.state.data)) return Infinity;
+      const fallback = host.queryClient.getDefaultOptions().queries?.staleTime;
+      if (typeof fallback === "function") {
+        return fallback(
+          query as unknown as Query<
+            unknown,
+            Error,
+            unknown,
+            readonly unknown[]
+          >,
+        );
+      }
+      return fallback ?? 0;
+    },
+    refetchOnWindowFocus: (
+      query: Query<Data, Error, Data, readonly unknown[]>,
+    ): boolean | "always" => {
+      const fallback =
+        host.queryClient.getDefaultOptions().queries?.refetchOnWindowFocus;
+      const resolved =
+        typeof fallback === "function"
+          ? fallback(
+              query as unknown as Query<
+                unknown,
+                Error,
+                unknown,
+                readonly unknown[]
+              >,
+            )
+          : (fallback ?? true);
+      if (
+        resolved === true &&
+        isFreshByTags(query.state.data) &&
+        !query.state.isInvalidated
+      ) {
+        return false;
+      }
+      return resolved;
+    },
+    refetchOnReconnect: (
+      query: Query<Data, Error, Data, readonly unknown[]>,
+    ): boolean | "always" => {
+      const fallback =
+        host.queryClient.getDefaultOptions().queries?.refetchOnReconnect;
+      const resolved =
+        typeof fallback === "function"
+          ? fallback(
+              query as unknown as Query<
+                unknown,
+                Error,
+                unknown,
+                readonly unknown[]
+              >,
+            )
+          : (fallback ?? true);
+      if (resolved === false) return false;
+      if (hasResponseTags(query.state.data)) return "always";
+      return resolved;
+    },
+  };
+}
 function useParsedRpcInput(input: unknown): JsonValue {
   const identity = JSON.stringify(input ?? null);
   const [parsed, setParsed] = useState(() => ({
@@ -236,6 +418,10 @@ export function createRpcQueryHooks(useHost: () => RpcQueryHost) {
       [input, options.method, pluginId],
     );
     useSubscription(host, pluginId, options.enabled ?? true);
+    useEffect(() => {
+      if (options.enabled === false) return;
+      registerRetainedPluginHost(host, pluginId);
+    }, [host, pluginId, options.enabled]);
     const watchIdentity = canonicalPluginReadInput(input);
     useEffect(() => {
       if (options.enabled === false) return;
@@ -243,10 +429,15 @@ export function createRpcQueryHooks(useHost: () => RpcQueryHost) {
         input: jsonValueSchema.parse(JSON.parse(watchIdentity)),
       });
     }, [host, pluginId, options.method, watchIdentity, options.enabled]);
+    const freshness = useMemo(
+      () => rpcFreshnessOptions<RpcResponse>(host),
+      [host],
+    );
     const query = useTaggedQuery(
       {
         queryKey,
         enabled: options.enabled,
+        ...freshness,
         ...taggedQueryOptions(host.queryClient, queryKey, {
           scope: pluginTagScope(pluginId),
           tagsOf,
@@ -317,11 +508,13 @@ export function createRpcQueryHooks(useHost: () => RpcQueryHost) {
     const id = JSON.stringify([pluginId, options.method]);
     let owner = cache.get(id);
     if (!owner) {
+      registerRetainedPluginHost(host, pluginId);
       owner = createTaggedKeyedQueryOwner({
         client: host.queryClient,
         queryKey: keyedQueryKey(pluginId, options.method),
         scope: pluginTagScope(pluginId),
         collection: keyedCollection(pluginId, options.method),
+        ...rpcFreshnessOptions(host),
         read: async (keys) => {
           const response = await readRpc(
             host,

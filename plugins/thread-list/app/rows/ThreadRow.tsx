@@ -453,7 +453,7 @@ function ThreadRowComponent({
       ? COARSE_POINTER_COMPACT_ROW_HEIGHT_CLASS
       : COARSE_POINTER_ROW_HEIGHT_CLASS,
     showRowMetadata &&
-      "has-[[data-thread-row-metadata][data-has-items]]:h-auto has-[[data-thread-row-metadata][data-has-items]]:min-h-[var(--bb-sidebar-row-height)] max-md:pointer-coarse:has-[[data-thread-row-metadata][data-has-items]]:min-h-[var(--bb-sidebar-row-height-coarse)]",
+      "has-[[data-thread-row-metadata]>[data-bb-plugin-root]:not(:empty)]:h-auto has-[[data-thread-row-metadata]>[data-bb-plugin-root]:not(:empty)]:min-h-[var(--bb-sidebar-row-height)] max-md:pointer-coarse:has-[[data-thread-row-metadata]>[data-bb-plugin-root]:not(:empty)]:min-h-[var(--bb-sidebar-row-height-coarse)]",
     showActive
       ? SIDEBAR_ROW_SELECTED_STATE_CLASS
       : SIDEBAR_ROW_INTERACTIVE_STATE_CLASS,
@@ -530,7 +530,7 @@ function ThreadRowComponent({
         className={cn(
           "relative flex min-w-0 flex-1 items-center gap-1.5 self-stretch",
           showRowMetadata &&
-            "has-[[data-thread-row-metadata][data-has-items]]:flex-wrap has-[[data-thread-row-metadata][data-has-items]]:content-center has-[[data-thread-row-metadata][data-has-items]]:gap-y-0 has-[[data-thread-row-metadata][data-has-items]]:py-1.25 has-[[data-thread-row-metadata][data-has-items]]:[&_.bb-thread-title]:leading-4",
+            "has-[[data-thread-row-metadata]>[data-bb-plugin-root]:not(:empty)]:flex-wrap has-[[data-thread-row-metadata]>[data-bb-plugin-root]:not(:empty)]:content-center has-[[data-thread-row-metadata]>[data-bb-plugin-root]:not(:empty)]:gap-y-0 has-[[data-thread-row-metadata]>[data-bb-plugin-root]:not(:empty)]:py-1.25 has-[[data-thread-row-metadata]>[data-bb-plugin-root]:not(:empty)]:[&_.bb-thread-title]:leading-4",
           !isActionsOpen &&
             "group-data-[sidebar-touch-armed=true]/thread-row:hidden",
           !shortcut &&
@@ -678,7 +678,7 @@ function ThreadRowComponent({
         {!showRowMetadata || isEditing || isCustomizingActions ? null : (
           <span
             className={cn(
-              "mt-px hidden min-w-0 basis-full has-[[data-thread-row-metadata][data-has-items]]:flex",
+              "mt-px hidden min-w-0 basis-full has-[[data-thread-row-metadata]>[data-bb-plugin-root]:not(:empty)]:flex",
               provider !== undefined && "pl-6",
             )}
           >
