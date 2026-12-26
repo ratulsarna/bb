@@ -3218,11 +3218,431 @@ export function listActiveBackgroundTaskCountsByThreadIds(
   );
 }
 
-export function listThreadDispatchOccupancy(
+const DISPATCH_OCCUPANCY_STATUS_SQL = DISPATCH_OCCUPYING_THREAD_STATUSES.map(
+  (status) => `'${status}'`,
+).join(", ");
+
+const DISPATCH_GOAL_DIRTY_EVENT_TYPES_SQL = (
+  [
+    "thread/goal/updated",
+    "thread/goal/cleared",
+    "thread/extensionState/updated",
+    "client/turn/requested",
+    "turn/started",
+    "system/operation",
+    "system/error",
+    "system/thread/interrupted",
+  ] as const satisfies readonly ThreadEventType[]
+)
+  .map((type) => `'${type}'`)
+  .join(", ");
+
+const DISPATCH_BG_TASK_DIRTY_EVENT_TYPES_SQL = (
+  [
+    "item/started",
+    "item/backgroundTask/progress",
+    "item/backgroundTask/completed",
+  ] as const satisfies readonly ThreadEventType[]
+)
+  .map((type) => `'${type}'`)
+  .join(", ");
+
+const DISPATCH_OCCUPANCY_TEMP_DDL = `
+  CREATE TEMP TABLE IF NOT EXISTS bb_dispatch_occupancy_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    data_version INTEGER NOT NULL
+  ) WITHOUT ROWID;
+  CREATE TEMP TABLE IF NOT EXISTS bb_dispatch_goal_kinds (
+    goal_kind TEXT PRIMARY KEY
+  ) WITHOUT ROWID;
+  CREATE TEMP TABLE IF NOT EXISTS bb_dispatch_status_occupancy (
+    thread_id TEXT PRIMARY KEY
+  ) WITHOUT ROWID;
+  CREATE TEMP TABLE IF NOT EXISTS bb_dispatch_bg_task_occupancy (
+    thread_id TEXT PRIMARY KEY
+  ) WITHOUT ROWID;
+  CREATE TEMP TABLE IF NOT EXISTS bb_dispatch_goal_occupancy (
+    goal_kind TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    PRIMARY KEY (goal_kind, thread_id)
+  ) WITHOUT ROWID;
+  CREATE TEMP TABLE IF NOT EXISTS bb_dispatch_dirty_goals (
+    thread_id TEXT PRIMARY KEY
+  ) WITHOUT ROWID;
+  CREATE TEMP TABLE IF NOT EXISTS bb_dispatch_dirty_bg_tasks (
+    thread_id TEXT PRIMARY KEY
+  ) WITHOUT ROWID;
+
+  CREATE TEMP TRIGGER IF NOT EXISTS bb_dispatch_occ_threads_ai_add
+  AFTER INSERT ON threads
+  WHEN NEW.status IN (${DISPATCH_OCCUPANCY_STATUS_SQL})
+  BEGIN
+    INSERT OR IGNORE INTO bb_dispatch_status_occupancy (thread_id) VALUES (NEW.id);
+  END;
+
+  CREATE TEMP TRIGGER IF NOT EXISTS bb_dispatch_occ_threads_ai_del
+  AFTER INSERT ON threads
+  WHEN NEW.status NOT IN (${DISPATCH_OCCUPANCY_STATUS_SQL})
+  BEGIN
+    DELETE FROM bb_dispatch_status_occupancy WHERE thread_id = NEW.id;
+  END;
+
+  CREATE TEMP TRIGGER IF NOT EXISTS bb_dispatch_occ_threads_au
+  AFTER UPDATE OF id, status ON threads
+  WHEN OLD.id <> NEW.id OR OLD.status <> NEW.status
+  BEGIN
+    DELETE FROM bb_dispatch_status_occupancy
+      WHERE thread_id = OLD.id
+        AND (OLD.id <> NEW.id OR NEW.status NOT IN (${DISPATCH_OCCUPANCY_STATUS_SQL}));
+    INSERT OR IGNORE INTO bb_dispatch_status_occupancy (thread_id)
+      SELECT NEW.id WHERE NEW.status IN (${DISPATCH_OCCUPANCY_STATUS_SQL});
+    DELETE FROM bb_dispatch_bg_task_occupancy WHERE OLD.id <> NEW.id AND thread_id = OLD.id;
+    DELETE FROM bb_dispatch_goal_occupancy WHERE OLD.id <> NEW.id AND thread_id = OLD.id;
+    INSERT OR IGNORE INTO bb_dispatch_dirty_goals (thread_id) SELECT NEW.id WHERE OLD.id <> NEW.id;
+    INSERT OR IGNORE INTO bb_dispatch_dirty_bg_tasks (thread_id) SELECT NEW.id WHERE OLD.id <> NEW.id;
+  END;
+
+  CREATE TEMP TRIGGER IF NOT EXISTS bb_dispatch_occ_threads_ad
+  AFTER DELETE ON threads
+  BEGIN
+    DELETE FROM bb_dispatch_status_occupancy WHERE thread_id = OLD.id;
+    DELETE FROM bb_dispatch_bg_task_occupancy WHERE thread_id = OLD.id;
+    DELETE FROM bb_dispatch_goal_occupancy WHERE thread_id = OLD.id;
+    DELETE FROM bb_dispatch_dirty_goals WHERE thread_id = OLD.id;
+    DELETE FROM bb_dispatch_dirty_bg_tasks WHERE thread_id = OLD.id;
+  END;
+
+  CREATE TEMP TRIGGER IF NOT EXISTS bb_dispatch_occ_projects_bd
+  BEFORE DELETE ON projects
+  BEGIN
+    DELETE FROM bb_dispatch_status_occupancy
+      WHERE thread_id IN (SELECT id FROM threads WHERE project_id = OLD.id);
+    DELETE FROM bb_dispatch_bg_task_occupancy
+      WHERE thread_id IN (SELECT id FROM threads WHERE project_id = OLD.id);
+    DELETE FROM bb_dispatch_goal_occupancy
+      WHERE thread_id IN (SELECT id FROM threads WHERE project_id = OLD.id);
+    DELETE FROM bb_dispatch_dirty_goals
+      WHERE thread_id IN (SELECT id FROM threads WHERE project_id = OLD.id);
+    DELETE FROM bb_dispatch_dirty_bg_tasks
+      WHERE thread_id IN (SELECT id FROM threads WHERE project_id = OLD.id);
+  END;
+
+  CREATE TEMP TRIGGER IF NOT EXISTS bb_dispatch_occ_events_goal_ai
+  AFTER INSERT ON events
+  WHEN NEW.type IN (${DISPATCH_GOAL_DIRTY_EVENT_TYPES_SQL})
+  BEGIN
+    INSERT OR IGNORE INTO bb_dispatch_dirty_goals (thread_id) VALUES (NEW.thread_id);
+  END;
+
+  CREATE TEMP TRIGGER IF NOT EXISTS bb_dispatch_occ_events_goal_ad
+  AFTER DELETE ON events
+  WHEN OLD.type IN (${DISPATCH_GOAL_DIRTY_EVENT_TYPES_SQL})
+  BEGIN
+    INSERT OR IGNORE INTO bb_dispatch_dirty_goals (thread_id) VALUES (OLD.thread_id);
+  END;
+
+  CREATE TEMP TRIGGER IF NOT EXISTS bb_dispatch_occ_events_goal_au
+  AFTER UPDATE ON events
+  WHEN OLD.type IN (${DISPATCH_GOAL_DIRTY_EVENT_TYPES_SQL})
+    OR NEW.type IN (${DISPATCH_GOAL_DIRTY_EVENT_TYPES_SQL})
+  BEGIN
+    INSERT OR IGNORE INTO bb_dispatch_dirty_goals (thread_id) VALUES (OLD.thread_id);
+    INSERT OR IGNORE INTO bb_dispatch_dirty_goals (thread_id) VALUES (NEW.thread_id);
+  END;
+
+  CREATE TEMP TRIGGER IF NOT EXISTS bb_dispatch_occ_events_bg_ai
+  AFTER INSERT ON events
+  WHEN NEW.item_kind = 'backgroundTask'
+    AND NEW.item_id IS NOT NULL
+    AND NEW.type IN (${DISPATCH_BG_TASK_DIRTY_EVENT_TYPES_SQL})
+  BEGIN
+    INSERT OR IGNORE INTO bb_dispatch_dirty_bg_tasks (thread_id) VALUES (NEW.thread_id);
+  END;
+
+  CREATE TEMP TRIGGER IF NOT EXISTS bb_dispatch_occ_events_bg_ad
+  AFTER DELETE ON events
+  WHEN OLD.item_kind = 'backgroundTask'
+    AND OLD.item_id IS NOT NULL
+    AND OLD.type IN (${DISPATCH_BG_TASK_DIRTY_EVENT_TYPES_SQL})
+  BEGIN
+    INSERT OR IGNORE INTO bb_dispatch_dirty_bg_tasks (thread_id) VALUES (OLD.thread_id);
+  END;
+
+  CREATE TEMP TRIGGER IF NOT EXISTS bb_dispatch_occ_events_bg_au
+  AFTER UPDATE ON events
+  WHEN (
+    OLD.item_kind = 'backgroundTask'
+    AND OLD.item_id IS NOT NULL
+    AND OLD.type IN (${DISPATCH_BG_TASK_DIRTY_EVENT_TYPES_SQL})
+  ) OR (
+    NEW.item_kind = 'backgroundTask'
+    AND NEW.item_id IS NOT NULL
+    AND NEW.type IN (${DISPATCH_BG_TASK_DIRTY_EVENT_TYPES_SQL})
+  )
+  BEGIN
+    INSERT OR IGNORE INTO bb_dispatch_dirty_bg_tasks (thread_id) VALUES (OLD.thread_id);
+    INSERT OR IGNORE INTO bb_dispatch_dirty_bg_tasks (thread_id) VALUES (NEW.thread_id);
+  END;
+`;
+
+interface DispatchOccupancyProbeRow {
+  dataVersion: number | null;
+  hasGoalKind: number;
+  hasDirtyGoals: number;
+  hasDirtyBgTasks: number;
+}
+
+interface DispatchOccupancyHotStatements {
+  probe: Database.Statement<[string], DispatchOccupancyProbeRow>;
+  readUnscoped: Database.Statement<[string], RunningThreadRow>;
+  readScoped: Database.Statement<[string, string], RunningThreadRow>;
+}
+
+const dispatchOccupancyHotStatements = new WeakMap<
+  DbConnection,
+  DispatchOccupancyHotStatements
+>();
+
+function getDispatchOccupancyHotStatements(
+  root: DbConnection,
+): DispatchOccupancyHotStatements {
+  let statements = dispatchOccupancyHotStatements.get(root);
+  if (statements === undefined) {
+    statements = {
+      probe: root.$client.prepare<[string], DispatchOccupancyProbeRow>(`
+        SELECT
+          (SELECT data_version FROM temp.bb_dispatch_occupancy_state WHERE id = 1) AS dataVersion,
+          EXISTS (
+            SELECT 1 FROM temp.bb_dispatch_goal_kinds WHERE goal_kind = ?
+          ) AS hasGoalKind,
+          EXISTS (SELECT 1 FROM temp.bb_dispatch_dirty_goals) AS hasDirtyGoals,
+          EXISTS (SELECT 1 FROM temp.bb_dispatch_dirty_bg_tasks) AS hasDirtyBgTasks
+      `),
+      readUnscoped: root.$client.prepare<[string], RunningThreadRow>(`
+        SELECT threads.id AS id, environments.host_id AS hostId
+        FROM threads
+        LEFT JOIN environments ON environments.id = threads.environment_id
+        WHERE threads.id IN (
+          SELECT thread_id FROM temp.bb_dispatch_status_occupancy
+          UNION
+          SELECT thread_id FROM temp.bb_dispatch_bg_task_occupancy
+          UNION
+          SELECT thread_id FROM temp.bb_dispatch_goal_occupancy
+          WHERE goal_kind = ?
+        )
+        ORDER BY threads.id
+      `),
+      readScoped: root.$client.prepare<[string, string], RunningThreadRow>(`
+        WITH requested AS (
+          SELECT CAST(value AS text) AS thread_id
+          FROM json_each(?)
+        )
+        SELECT threads.id AS id, environments.host_id AS hostId
+        FROM threads
+        LEFT JOIN environments ON environments.id = threads.environment_id
+        WHERE threads.id IN (
+          SELECT thread_id FROM temp.bb_dispatch_status_occupancy
+          WHERE thread_id IN (SELECT thread_id FROM requested)
+          UNION
+          SELECT thread_id FROM temp.bb_dispatch_bg_task_occupancy
+          WHERE thread_id IN (SELECT thread_id FROM requested)
+          UNION
+          SELECT thread_id FROM temp.bb_dispatch_goal_occupancy
+          WHERE goal_kind = ?
+            AND thread_id IN (SELECT thread_id FROM requested)
+        )
+        ORDER BY threads.id
+      `),
+    };
+    dispatchOccupancyHotStatements.set(root, statements);
+  }
+  return statements;
+}
+
+function runInDispatchOccupancySavepoint(
+  sqlite: Database.Database,
+  work: () => void,
+): void {
+  sqlite.exec("SAVEPOINT bb_dispatch_occupancy_sync");
+  try {
+    work();
+    sqlite.exec("RELEASE SAVEPOINT bb_dispatch_occupancy_sync");
+  } catch (error) {
+    try {
+      sqlite.exec("ROLLBACK TO SAVEPOINT bb_dispatch_occupancy_sync");
+      sqlite.exec("RELEASE SAVEPOINT bb_dispatch_occupancy_sync");
+    } catch {}
+    throw error;
+  }
+}
+
+function backfillDispatchGoalOccupancyForKind(
+  db: DbQueryConnection,
+  goalStateKind: string,
+): void {
+  const candidateThreads = sql`
+    SELECT DISTINCT candidate.thread_id AS column1
+    FROM ${events} AS candidate INDEXED BY events_thread_state_thread_sequence_idx
+    WHERE candidate.type ${THREAD_STATE_TYPES_PREDICATE}
+  `;
+  const goals = latestThreadStateEventRowsQuery(
+    db,
+    {
+      kind: goalStateKind,
+      status: "active",
+      excludeStopped: true,
+    },
+    candidateThreads,
+  );
+  db.run(sql`
+    INSERT OR IGNORE INTO temp.bb_dispatch_goal_occupancy (goal_kind, thread_id)
+    SELECT ${goalStateKind}, active_goals.threadId
+    FROM (${goals}) AS active_goals
+  `);
+  db.run(sql`
+    INSERT OR IGNORE INTO temp.bb_dispatch_goal_kinds (goal_kind)
+    VALUES (${goalStateKind})
+  `);
+}
+
+function rebuildDispatchOccupancyProjection(
+  db: DbQueryConnection,
+  sqlite: Database.Database,
+  goalStateKind: string,
+  dataVersion: number,
+): void {
+  runInDispatchOccupancySavepoint(sqlite, () => {
+    sqlite.exec(DISPATCH_OCCUPANCY_TEMP_DDL);
+    sqlite.exec(`
+      DELETE FROM temp.bb_dispatch_status_occupancy;
+      DELETE FROM temp.bb_dispatch_bg_task_occupancy;
+      DELETE FROM temp.bb_dispatch_goal_occupancy;
+      DELETE FROM temp.bb_dispatch_goal_kinds;
+      DELETE FROM temp.bb_dispatch_dirty_goals;
+      DELETE FROM temp.bb_dispatch_dirty_bg_tasks;
+    `);
+    db.run(sql`
+      INSERT OR IGNORE INTO temp.bb_dispatch_status_occupancy (thread_id)
+      SELECT ${threads.id}
+      FROM ${threads}
+      WHERE ${inArray(threads.status, [...DISPATCH_OCCUPYING_THREAD_STATUSES])}
+    `);
+    const backgroundTasks = activeBackgroundTaskCountsQuery(sql`1 = 1`, true);
+    db.run(sql`
+      INSERT OR IGNORE INTO temp.bb_dispatch_bg_task_occupancy (thread_id)
+      SELECT active_background_tasks.threadId
+      FROM (${backgroundTasks}) AS active_background_tasks
+    `);
+    backfillDispatchGoalOccupancyForKind(db, goalStateKind);
+    db.run(sql`
+      INSERT OR REPLACE INTO temp.bb_dispatch_occupancy_state (id, data_version)
+      VALUES (1, ${dataVersion})
+    `);
+  });
+}
+
+function flushDirtyDispatchOccupancy(
+  db: DbQueryConnection,
+  sqlite: Database.Database,
+  args: {
+    missingGoalStateKind: string | null;
+    dirtyGoals: boolean;
+    dirtyBgTasks: boolean;
+  },
+): void {
+  runInDispatchOccupancySavepoint(sqlite, () => {
+    if (args.missingGoalStateKind !== null) {
+      backfillDispatchGoalOccupancyForKind(db, args.missingGoalStateKind);
+    }
+    if (args.dirtyGoals) {
+      const goalKinds = db.all<{ goalKind: string }>(sql`
+        SELECT goal_kind AS goalKind FROM temp.bb_dispatch_goal_kinds
+      `);
+      for (const { goalKind } of goalKinds) {
+        db.run(sql`
+          DELETE FROM temp.bb_dispatch_goal_occupancy
+          WHERE goal_kind = ${goalKind}
+            AND thread_id IN (SELECT thread_id FROM temp.bb_dispatch_dirty_goals)
+        `);
+        const goals = latestThreadStateEventRowsQuery(
+          db,
+          {
+            kind: goalKind,
+            status: "active",
+            excludeStopped: true,
+          },
+          sql`SELECT thread_id AS column1 FROM temp.bb_dispatch_dirty_goals`,
+        );
+        db.run(sql`
+          INSERT OR IGNORE INTO temp.bb_dispatch_goal_occupancy (goal_kind, thread_id)
+          SELECT ${goalKind}, active_goals.threadId
+          FROM (${goals}) AS active_goals
+        `);
+      }
+      db.run(sql`DELETE FROM temp.bb_dispatch_dirty_goals`);
+    }
+    if (args.dirtyBgTasks) {
+      db.run(sql`
+        DELETE FROM temp.bb_dispatch_bg_task_occupancy
+        WHERE thread_id IN (SELECT thread_id FROM temp.bb_dispatch_dirty_bg_tasks)
+      `);
+      const backgroundTasks = activeBackgroundTaskCountsQuery(
+        sql`${events.threadId} IN (SELECT thread_id FROM temp.bb_dispatch_dirty_bg_tasks)`,
+        true,
+      );
+      db.run(sql`
+        INSERT OR IGNORE INTO temp.bb_dispatch_bg_task_occupancy (thread_id)
+        SELECT active_background_tasks.threadId
+        FROM (${backgroundTasks}) AS active_background_tasks
+      `);
+      db.run(sql`DELETE FROM temp.bb_dispatch_dirty_bg_tasks`);
+    }
+  });
+}
+
+function syncDispatchOccupancyProjection(
+  db: DbQueryConnection,
+  goalStateKind: string,
+): DbConnection | null {
+  const root = rootConnectionOf(db);
+  if (root === undefined) return null;
+  const currentDataVersion = getDatabaseDataVersion(root);
+  let probe: DispatchOccupancyProbeRow | undefined;
+  try {
+    probe = getDispatchOccupancyHotStatements(root).probe.get(goalStateKind);
+  } catch {
+    dispatchOccupancyHotStatements.delete(root);
+    probe = undefined;
+  }
+
+  if (probe === undefined || probe.dataVersion !== currentDataVersion) {
+    dispatchOccupancyHotStatements.delete(root);
+    rebuildDispatchOccupancyProjection(
+      db,
+      root.$client,
+      goalStateKind,
+      currentDataVersion,
+    );
+    return root;
+  }
+
+  const missingGoalStateKind = probe.hasGoalKind === 1 ? null : goalStateKind;
+  const dirtyGoals = probe.hasDirtyGoals === 1;
+  const dirtyBgTasks = probe.hasDirtyBgTasks === 1;
+  if (missingGoalStateKind !== null || dirtyGoals || dirtyBgTasks) {
+    flushDirtyDispatchOccupancy(db, root.$client, {
+      missingGoalStateKind,
+      dirtyGoals,
+      dirtyBgTasks,
+    });
+  }
+  return root;
+}
+
+function listThreadDispatchOccupancyDirect(
   db: DbQueryConnection,
   args: { threadIds?: readonly string[]; goalStateKind: string },
 ): RunningThreadRow[] {
-  if (args.threadIds?.length === 0) return [];
   const scoped = args.threadIds !== undefined;
   const goals = latestThreadStateEventRowsQuery(
     db,
@@ -3260,6 +3680,25 @@ export function listThreadDispatchOccupancy(
     )
     ORDER BY ${threads.id}
   `);
+}
+
+export function listThreadDispatchOccupancy(
+  db: DbQueryConnection,
+  args: { threadIds?: readonly string[]; goalStateKind: string },
+): RunningThreadRow[] {
+  if (args.threadIds?.length === 0) return [];
+  const root = syncDispatchOccupancyProjection(db, args.goalStateKind);
+  if (root === null) {
+    return listThreadDispatchOccupancyDirect(db, args);
+  }
+  const statements = getDispatchOccupancyHotStatements(root);
+  if (args.threadIds === undefined) {
+    return statements.readUnscoped.all(args.goalStateKind);
+  }
+  return statements.readScoped.all(
+    JSON.stringify(args.threadIds),
+    args.goalStateKind,
+  );
 }
 
 type StoredTurnKeyEventType = Extract<

@@ -36,10 +36,6 @@ export const QUERY_PLAN_ALLOWLIST: readonly QueryPlanAllowlistEntry[] = [
     "the partial thread/identity index holds one row per provider session",
   ),
   boundedCorrelatedEvents(
-    `${EVENTS}#listThreadDispatchOccupancy`,
-    "Latest goals are materialized once through the partial thread/state index; restart probes read one entry per event type, and terminal checks seek only the suffix after that restart through the thread/type/sequence index. Global and scoped reads are measured by check:query-costs.",
-  ),
-  boundedCorrelatedEvents(
     `${EVENTS}#queryBatch`,
     "Latest-state and restart probes use ORDER BY sequence DESC LIMIT 1 per requested thread; terminal checks seek only the suffix after the latest restart. check:query-costs measures filtered goal reads.",
   ),

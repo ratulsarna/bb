@@ -116,7 +116,11 @@ export const DISPATCH_ADMISSION_COST_GROUP = registerCostGroup({
     {
       name: `${EVENTS}#listThreadDispatchOccupancy`,
       variant: "all threads with repeated goal stops and tracked tasks",
-      growsWith: { history: BACKGROUND_TASK_HISTORY_GROWTH },
+      prepare: (db) => {
+        listThreadDispatchOccupancy(db, {
+          goalStateKind: LEGACY_CODEX_GOAL_EXTENSION_KIND,
+        });
+      },
       run: (db) =>
         listThreadDispatchOccupancy(db, {
           goalStateKind: LEGACY_CODEX_GOAL_EXTENSION_KIND,
@@ -125,7 +129,11 @@ export const DISPATCH_ADMISSION_COST_GROUP = registerCostGroup({
     {
       name: `${EVENTS}#listThreadDispatchOccupancy`,
       variant: "release check for one thread",
-      growsWith: { history: BACKGROUND_TASK_HISTORY_GROWTH },
+      prepare: (db) => {
+        listThreadDispatchOccupancy(db, {
+          goalStateKind: LEGACY_CODEX_GOAL_EXTENSION_KIND,
+        });
+      },
       run: (db, _fixture, seed) =>
         listThreadDispatchOccupancy(db, {
           goalStateKind: LEGACY_CODEX_GOAL_EXTENSION_KIND,
