@@ -240,6 +240,75 @@ describe("usePromptDraftStorage", () => {
     expect([...result.current]).toEqual([]);
   });
 
+  it("scans only existing draft keys at 3,000-thread scale and reacts to cross-tab storage events", () => {
+    const projectId = "proj-scale-test";
+    const threads = Array.from({ length: 3_000 }, (_, index) => ({
+      id: `thr-scale-${index}`,
+      projectId,
+    }));
+    const seededKeys = [
+      `bb.promptbox.contents-${projectId}-thr-scale-7-3`,
+      `bb.promptbox.contents-${projectId}-thr-scale-1500-3`,
+      `bb.promptbox.contents-${projectId}-thr-scale-2999-3`,
+    ];
+    for (const key of seededKeys) {
+      window.localStorage.setItem(key, storedDraft("existing draft"));
+    }
+    window.localStorage.setItem("bb.unrelated.setting", "1");
+
+    const getItem = vi.spyOn(Storage.prototype, "getItem");
+    const { result, rerender } = renderHook(
+      ({ list }) => usePromptDraftInputThreadIds(list),
+      { initialProps: { list: threads } },
+    );
+
+    expect([...result.current]).toEqual([
+      "thr-scale-7",
+      "thr-scale-1500",
+      "thr-scale-2999",
+    ]);
+    expect(getItem.mock.calls.length).toBeLessThanOrEqual(seededKeys.length);
+
+    getItem.mockClear();
+    rerender({
+      list: [{ id: "thr-scale-new", projectId }, ...threads],
+    });
+    expect(getItem.mock.calls.length).toBe(0);
+
+    const remoteKey = `bb.promptbox.contents-${projectId}-thr-scale-42-3`;
+    const remoteVal = storedDraft("from another tab");
+    window.localStorage.setItem(remoteKey, remoteVal);
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: remoteKey,
+          newValue: remoteVal,
+          oldValue: null,
+        }),
+      );
+    });
+    expect(result.current.has("thr-scale-42")).toBe(true);
+
+    window.localStorage.removeItem(remoteKey);
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: remoteKey,
+          newValue: null,
+          oldValue: remoteVal,
+        }),
+      );
+    });
+    expect(result.current.has("thr-scale-42")).toBe(false);
+
+    window.localStorage.clear();
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: null }));
+    });
+    expect(result.current.size).toBe(0);
+    getItem.mockRestore();
+  });
+
   it("uses project-agnostic storage for new-thread prompt contents", () => {
     window.localStorage.setItem(
       LEGACY_PROJECT_DRAFT_KEY,

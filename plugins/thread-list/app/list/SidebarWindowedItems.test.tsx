@@ -411,4 +411,94 @@ describe("SidebarWindowedItems", () => {
       document.querySelectorAll("[data-sidebar-windowed-item]"),
     ).toHaveLength(3);
   });
+
+  it("bounds getBoundingClientRect calls via binary search on large lists and caches nav entries across scroll batches", () => {
+    const ITEM_COUNT = 1_000;
+    const ROW_HEIGHT = 30;
+    const itemKeys = Array.from({ length: ITEM_COUNT }, (_, i) => `k_${i}`);
+    let rectCalls = 0;
+    const wrapperIndexMap = new Map<Element, number>();
+    let scrollOffset = 0;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        rectCalls += 1;
+        if (this === scrollElement) {
+          return VIEWPORT_RECT;
+        }
+        if (this.hasAttribute("data-sidebar-windowed-item")) {
+          let idx = wrapperIndexMap.get(this);
+          if (idx === undefined) {
+            const all = document.querySelectorAll(
+              "[data-sidebar-windowed-item]",
+            );
+            for (let i = 0; i < all.length; i += 1) {
+              wrapperIndexMap.set(all[i]!, i);
+            }
+            idx = wrapperIndexMap.get(this) ?? 0;
+          }
+          return new DOMRect(
+            0,
+            idx * ROW_HEIGHT - scrollOffset,
+            300,
+            ROW_HEIGHT,
+          );
+        }
+        return new DOMRect();
+      },
+    );
+
+    const getNav = vi.fn((index: number) => [
+      { projectId: "proj_test", threadId: `thr_${index}` },
+    ]);
+    const estimateRows = () => 1;
+    const renderItem = (index: number) => (
+      <span data-testid={`real-item-${index}`}>Item {index}</span>
+    );
+
+    const { rerender } = render(
+      withScrollElement(
+        scrollElement,
+        <SidebarWindowedItems
+          itemKeys={itemKeys}
+          estimateRows={estimateRows}
+          getNavigationEntries={getNav}
+          renderItem={renderItem}
+        />,
+      ),
+    );
+
+    expect(rectCalls).toBeLessThan(60);
+    expect(screen.getByTestId("real-item-0")).toBeDefined();
+    expect(screen.queryByTestId("real-item-999")).toBeNull();
+    expect(wrapperAt(999).getAttribute("data-sidebar-windowed-nav")).toBe(
+      "thr_999:proj_test",
+    );
+
+    getNav.mockClear();
+    act(() => {
+      emitIntersections([
+        { target: wrapperAt(30), isIntersecting: true },
+        { target: wrapperAt(0), isIntersecting: false },
+      ]);
+    });
+    expect(getNav).toHaveBeenCalledTimes(0);
+
+    rectCalls = 0;
+    scrollOffset = 15_000;
+    wrapperIndexMap.clear();
+    const extendedKeys = [...itemKeys, "k_extra"];
+    rerender(
+      withScrollElement(
+        scrollElement,
+        <SidebarWindowedItems
+          itemKeys={extendedKeys}
+          estimateRows={estimateRows}
+          getNavigationEntries={getNav}
+          renderItem={renderItem}
+        />,
+      ),
+    );
+    expect(rectCalls).toBeLessThan(80);
+    expect(screen.getByTestId("real-item-500")).toBeDefined();
+  });
 });
