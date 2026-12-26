@@ -47,7 +47,8 @@ type StopWatching = () => void | Promise<void>;
 
 const STOP_WATCHING: StopWatching = () => undefined;
 const PROVIDER_MAINTENANCE_WORKSPACE_DIR = "provider-maintenance-workspace";
-const PROVIDER_MAINTENANCE_IDLE_TIMEOUT_MS = 60_000;
+export const PROVIDER_MAINTENANCE_IDLE_TIMEOUT_MS = 5 * 60_000;
+export const PROVIDER_MAINTENANCE_MAX_IDLE_WORKERS = 6;
 const PROVIDER_PROCESS_EXIT_DETAIL_MAX_LENGTH = 4000;
 
 interface RuntimeSkillConfig {
@@ -175,6 +176,7 @@ export interface RuntimeManagerOptions {
     options: ProvisionWorkspaceArgs,
   ) => Promise<HostWorkspace>;
   providerMaintenanceIdleTimeoutMs?: number;
+  providerMaintenanceMaxIdleWorkers?: number;
   shellEnv?: AgentRuntimeOptions["shellEnv"];
   applyMachineEnvironment?: (
     shell: NonNullable<AgentRuntimeOptions["shellEnv"]>,
@@ -1265,6 +1267,9 @@ export class RuntimeManager {
       shellEnv,
       threadStorageRootPath: this.options.threadStorageRootPath ?? undefined,
       bridgeBundleDir: this.options.bridgeBundleDir,
+      maxIdleProviderProcesses:
+        this.options.providerMaintenanceMaxIdleWorkers ??
+        PROVIDER_MAINTENANCE_MAX_IDLE_WORKERS,
       onEvent: (event) => {
         this.options.onStderr?.(
           `Dropping provider maintenance event ${event.type}; no environment owns provider-only maintenance commands.`,

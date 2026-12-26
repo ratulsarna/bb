@@ -39,6 +39,7 @@ export interface RuntimeProviderProcess extends ManagedProcess {
   exitFinalized: Promise<void>;
   identity: RuntimeProviderIdentityState;
   interactiveRequestScope: string;
+  lastUsedAt: number;
   pending: Map<string | number, PendingJsonRpcRequest>;
   processKey: string;
   providerId: string;
@@ -75,6 +76,7 @@ interface RuntimeProviderProcessManagerArgs {
   getNextRequestId: () => number;
   handleDeferredEvents: (args: RuntimeProviderDeferredEventsArgs) => void;
   handleStdoutLine: (args: RuntimeProviderProcessLineArgs) => void;
+  maxIdleProcesses?: number;
   onProcessExit: AgentRuntimeOptions["onProcessExit"];
   onProviderThreadDetached: (threadId: string) => void;
   onStderr: AgentRuntimeOptions["onStderr"];
@@ -166,6 +168,7 @@ export class RuntimeProviderProcessManager {
   private readonly currentProcessKeyByProviderId = new Map<string, string>();
   private skillRoots: readonly AgentRuntimeSkillRoot[];
   private shuttingDown = false;
+  private useSequence = 0;
 
   constructor(args: RuntimeProviderProcessManagerArgs) {
     this.args = args;
@@ -274,7 +277,10 @@ export class RuntimeProviderProcessManager {
 
     const existingProcess = this.processes.get(args.processKey);
     if (existingProcess !== undefined) {
-      if (!hasChildProcessExited(existingProcess.child)) return;
+      if (!hasChildProcessExited(existingProcess.child)) {
+        existingProcess.lastUsedAt = ++this.useSequence;
+        return;
+      }
       await existingProcess.exitFinalized;
       if (this.shuttingDown) return;
 
@@ -283,7 +289,11 @@ export class RuntimeProviderProcessManager {
         await concurrentStart;
         return;
       }
-      if (this.processes.has(args.processKey)) return;
+      const restarted = this.processes.get(args.processKey);
+      if (restarted !== undefined) {
+        restarted.lastUsedAt = ++this.useSequence;
+        return;
+      }
     }
 
     const startPromise = (async () => {
@@ -366,6 +376,36 @@ export class RuntimeProviderProcessManager {
       }
     }
     await this.retireStaleBridgeProcesses(args);
+    await this.evictExcessIdleProcesses(args.processKey);
+  }
+
+  private async evictExcessIdleProcesses(
+    excludeProcessKey: string,
+  ): Promise<void> {
+    const limit = this.args.maxIdleProcesses;
+    if (limit === undefined || limit <= 0 || this.processes.size <= limit) {
+      return;
+    }
+    const excess = this.processes.size - limit;
+    const idleCandidates = [...this.processes.entries()]
+      .filter(
+        ([processKey, providerProcess]) =>
+          processKey !== excludeProcessKey &&
+          !hasChildProcessExited(providerProcess.child) &&
+          providerProcess.identity.threadIds.size === 0 &&
+          providerProcess.pending.size === 0 &&
+          !this.providerStarting.has(processKey) &&
+          !this.providerRetiring.has(processKey),
+      )
+      .sort(([, left], [, right]) => left.lastUsedAt - right.lastUsedAt)
+      .slice(0, excess);
+
+    for (const [processKey, providerProcess] of idleCandidates) {
+      await this.shutdownProvider({
+        processKey,
+        providerId: providerProcess.providerId,
+      });
+    }
   }
 
   private async retireStaleBridgeProcesses(
@@ -400,6 +440,7 @@ export class RuntimeProviderProcessManager {
         `Provider "${args.providerId}" has exited (${formatChildProcessExitStatus(providerProcess.child)})`,
       );
     }
+    providerProcess.lastUsedAt = ++this.useSequence;
     return providerProcess;
   }
 
@@ -519,6 +560,7 @@ export class RuntimeProviderProcessManager {
       exitFinalized,
       interactiveRequestScope: randomUUID(),
       identity: this.args.createProviderIdentityState(args.providerId),
+      lastUsedAt: ++this.useSequence,
       pending: new Map(),
       processKey: args.processKey,
       providerId: args.providerId,

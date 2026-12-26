@@ -821,6 +821,15 @@ export function createProviderModelCatalogStore(options: {
             void joinOrStartRefresh(deps, entry, launch);
           }
           if (decision.result.kind === "catalog" && args.access.selectedModel) {
+            if (args.access.kind === "picker") {
+              void refineSelectedModel(
+                deps,
+                entry,
+                launch,
+                args.access.selectedModel,
+              );
+              return decision.result;
+            }
             await refineSelectedModel(
               deps,
               entry,

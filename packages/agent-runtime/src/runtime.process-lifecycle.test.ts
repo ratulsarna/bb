@@ -1814,6 +1814,51 @@ describe("createAgentRuntime process lifecycle", () => {
     expect(runtime.listRunningProviders()).toEqual(["fake"]);
     await runtime.shutdown();
   });
+
+  it("evicts the least-recently-used idle provider process when maxIdleProviderProcesses is exceeded", async () => {
+    const runtime = createScriptedEchoRuntime({
+      runtime: {
+        workspacePath: tmpDir,
+        maxIdleProviderProcesses: 2,
+        onEvent: () => {},
+      },
+    });
+    const launchFor = (id: string) =>
+      createScriptedEchoLaunch({
+        pluginId: `provider-${id}`,
+      });
+
+    try {
+      await runtime.ensureProvider({
+        providerId: "prov-a",
+        bridgeLaunch: launchFor("a"),
+      });
+      await runtime.ensureProvider({
+        providerId: "prov-b",
+        bridgeLaunch: launchFor("b"),
+      });
+      expect(runtime.listRunningProviders().sort()).toEqual([
+        "prov-a",
+        "prov-b",
+      ]);
+
+      await runtime.ensureProvider({
+        providerId: "prov-a",
+        bridgeLaunch: launchFor("a"),
+      });
+      await runtime.ensureProvider({
+        providerId: "prov-c",
+        bridgeLaunch: launchFor("c"),
+      });
+
+      expect(runtime.listRunningProviders().sort()).toEqual([
+        "prov-a",
+        "prov-c",
+      ]);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
 });
 
 function readLogLines(logPath: string): string[] {

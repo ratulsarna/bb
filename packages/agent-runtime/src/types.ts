@@ -80,6 +80,7 @@ export interface AgentRuntimeOptions {
   threadStorageRootPath?: string;
 
   bridgeBundleDir?: string;
+  maxIdleProviderProcesses?: number;
   turnStartWatchdog?: { thresholdMs?: number; intervalMs?: number };
   rateLimitRetry?: { delaysMs?: readonly number[] };
   threadCreation?: { requestTimeoutMs?: number };

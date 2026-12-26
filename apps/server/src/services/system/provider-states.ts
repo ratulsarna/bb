@@ -129,7 +129,12 @@ async function toProviderState(
 
 async function getProviderState(
   deps: LoggedWorkSessionDeps,
-  args: { cwd?: string; hostId: string; provider: ProviderInfo },
+  args: {
+    cwd?: string;
+    forceRefresh?: boolean;
+    hostId: string;
+    provider: ProviderInfo;
+  },
 ): Promise<SystemProviderState> {
   if (!args.provider.maintenance.health) {
     return unknownProviderState(
@@ -167,6 +172,7 @@ async function getInstalledOnlyProviderState(
   deps: LoggedWorkSessionDeps,
   args: {
     cwd?: string;
+    forceRefresh?: boolean;
     hostId: string;
     provider: ProviderInfo;
     bridgeLaunch: HostDaemonBridgeLaunch;
@@ -176,10 +182,17 @@ async function getInstalledOnlyProviderState(
   const key = { hostId: args.hostId, providerId: provider.id };
   const healthArgs = { ...args, providerId: provider.id };
   const cached = deps.providerRegistry.lookupInstalled(key);
-  let request = findProviderHealthRequest(deps, healthArgs);
+  let request =
+    args.forceRefresh === true
+      ? undefined
+      : findProviderHealthRequest(deps, healthArgs);
   if (request === undefined) {
     try {
-      if (cached !== undefined && !(await cached)) {
+      if (
+        args.forceRefresh !== true &&
+        cached !== undefined &&
+        !(await cached)
+      ) {
         void deps.providerRegistry.revalidateInstalled(key, () =>
           probeInstalledProvider(deps, {
             ...healthArgs,
@@ -196,7 +209,7 @@ async function getInstalledOnlyProviderState(
       ...healthArgs,
       timeoutMs: COMMAND_TIMEOUT_MS,
     });
-    if (cached === undefined) {
+    if (cached === undefined || args.forceRefresh === true) {
       const installed = request.then(isInstalledProviderHealth);
       installed.catch(() => undefined);
       deps.providerRegistry.rememberInstalled(key, installed);
@@ -227,7 +240,7 @@ async function getInstalledOnlyProviderState(
 
 async function getConnectedProviderStates(
   deps: LoggedWorkSessionDeps,
-  args: { cwd?: string; hostId: string },
+  args: { cwd?: string; forceRefresh?: boolean; hostId: string },
 ): Promise<SystemProviderState[]> {
   await deps.providerRegistry.whenRegistrationsSettled();
   return await checkProviderStates(deps, args, listCheckedProviders(deps));
@@ -267,7 +280,7 @@ function listCheckedProviders(deps: LoggedWorkSessionDeps): CheckedProvider[] {
 
 async function checkProviderStates(
   deps: LoggedWorkSessionDeps,
-  args: { cwd?: string; hostId: string },
+  args: { cwd?: string; forceRefresh?: boolean; hostId: string },
   providers: readonly CheckedProvider[],
   onChecked?: (providerId: string, state: SystemProviderState | null) => void,
 ): Promise<SystemProviderState[]> {
@@ -428,10 +441,17 @@ function findSetupGuideChecks(
 
 async function getOneProviderState(
   deps: LoggedWorkSessionDeps,
-  args: { cwd?: string; hostId: string; providerId: string },
+  args: {
+    cwd?: string;
+    forceRefresh?: boolean;
+    hostId: string;
+    providerId: string;
+  },
 ): Promise<SystemProviderState[]> {
   const entry =
-    args.cwd === undefined ? findSetupGuideChecks(deps, args.hostId) : null;
+    args.cwd === undefined && args.forceRefresh !== true
+      ? findSetupGuideChecks(deps, args.hostId)
+      : null;
   const held = (await entry?.checks)?.byProviderId.get(args.providerId);
   if (held !== undefined) {
     const state = await held;
@@ -451,8 +471,10 @@ async function getOneProviderState(
 export async function getProviderStates(
   deps: LoggedWorkSessionDeps,
   query: SystemProviderStatesQuery,
+  options?: { forceRefresh?: boolean },
 ): Promise<SystemProviderStatesResponse> {
   const hostId = resolveSystemLookupHostId(deps, query);
+  const forceRefresh = options?.forceRefresh === true;
   const cwd =
     query.environmentId === undefined
       ? undefined
@@ -476,7 +498,11 @@ export async function getProviderStates(
         .map((provider) => unknownProviderState(deps, provider, statusMessage)),
     };
   }
-  const args = { hostId, ...(cwd === undefined ? {} : { cwd }) };
+  const args = {
+    hostId,
+    ...(cwd === undefined ? {} : { cwd }),
+    ...(forceRefresh ? { forceRefresh: true } : {}),
+  };
   if (query.providerId !== undefined) {
     return {
       providers: await getOneProviderState(deps, {
@@ -486,9 +512,18 @@ export async function getProviderStates(
     };
   }
   const entry = cwd === undefined ? findSetupGuideChecks(deps, hostId) : null;
-  if (entry !== null && !entry.taken) {
+  if (entry !== null && !entry.taken && !forceRefresh) {
     entry.taken = true;
     return { providers: await (await entry.checks).states };
+  }
+  if (entry !== null && entry.taken) {
+    setupGuideChecks(deps).delete(hostId);
+    return {
+      providers: await getConnectedProviderStates(deps, {
+        ...args,
+        forceRefresh: true,
+      }),
+    };
   }
   return { providers: await getConnectedProviderStates(deps, args) };
 }

@@ -27,6 +27,7 @@ import {
 } from "../test/command/dispatch-helpers.js";
 import {
   createHostDaemonApp,
+  RUNTIME_SHELL_ENV_REFRESH_TTL_MS,
   startIdleProviderSessionReaper,
   type HostDaemonApp,
 } from "./app.js";
@@ -868,7 +869,7 @@ describe("createHostDaemonApp", () => {
         ? {}
         : { runtimeShellEnvResolvedAtMs: args.resolvedAtMs }),
       resolveRuntimeShellEnv,
-      nowMs: () => 60_000,
+      nowMs: () => 1_000 + RUNTIME_SHELL_ENV_REFRESH_TTL_MS,
       createRuntime: (options) => {
         runtimeOptions.current = options;
         return recordingRuntime;
@@ -963,6 +964,71 @@ describe("createHostDaemonApp", () => {
       });
     } finally {
       freshShellEnv.resolve({ PATH: "/fresh/bin:/usr/bin" });
+      await app.daemon.shutdown("test", 0);
+    }
+  });
+
+  it("reuses startup shell env across 15s+ windows until the 5 minute TTL expires", async () => {
+    const dataDir = await makeTempDir("bb-host-daemon-app-ttl-window-");
+    let now = 1_000;
+    const resolveRuntimeShellEnv = vi.fn(async () => ({
+      PATH: "/refreshed/bin:/usr/bin",
+    }));
+    const app = await createHostDaemonApp({
+      dataDir,
+      routes: testRoutes(),
+      hostKey: "host-key-app-test",
+      hostId: "host-app-test",
+      hostName: "App Test Host",
+      instanceId: "instance-app-test",
+      logger: createLogger(),
+      releaseLock: async () => undefined,
+      localApiConfig: null,
+      runtimeShellEnv: { PATH: "/startup/bin:/usr/bin" },
+      runtimeShellEnvResolvedAtMs: 1_000,
+      resolveRuntimeShellEnv,
+      nowMs: () => now,
+      createRuntime: () => createFakeRuntime(),
+      fetchFn: createFetchRecorder().fetchFn,
+      createWebSocket: createOpeningWebSocket(),
+    });
+    try {
+      for (const offsetMs of [
+        15_000,
+        60_000,
+        RUNTIME_SHELL_ENV_REFRESH_TTL_MS - 1,
+      ]) {
+        now = 1_000 + offsetMs;
+        await expect(
+          app.router.handleOnlineRpcRequest({
+            type: "host-rpc.request",
+            requestId: `ttl-${offsetMs}`,
+            command: {
+              type: "provider.health",
+              providerId: "codex",
+              bridgeLaunch: DISPATCH_TEST_BRIDGE_LAUNCH,
+              contributedEnv: [],
+            },
+          }),
+        ).resolves.toMatchObject({ ok: true });
+      }
+      expect(resolveRuntimeShellEnv).not.toHaveBeenCalled();
+
+      now = 1_000 + RUNTIME_SHELL_ENV_REFRESH_TTL_MS;
+      await expect(
+        app.router.handleOnlineRpcRequest({
+          type: "host-rpc.request",
+          requestId: "ttl-expired",
+          command: {
+            type: "provider.health",
+            providerId: "codex",
+            bridgeLaunch: DISPATCH_TEST_BRIDGE_LAUNCH,
+            contributedEnv: [],
+          },
+        }),
+      ).resolves.toMatchObject({ ok: true });
+      expect(resolveRuntimeShellEnv).toHaveBeenCalledTimes(1);
+    } finally {
       await app.daemon.shutdown("test", 0);
     }
   });

@@ -15,6 +15,8 @@ import {
 import { createDeferredPromise, initRepo, makeTempDir } from "@bb/test-helpers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  PROVIDER_MAINTENANCE_IDLE_TIMEOUT_MS,
+  PROVIDER_MAINTENANCE_MAX_IDLE_WORKERS,
   RuntimeManager,
   SkillCatalogConflictError,
 } from "./runtime-manager.js";
@@ -1246,6 +1248,42 @@ describe("RuntimeManager", () => {
       releaseShutdown.resolve(undefined);
       await stopped;
       expect(runtime.shutdown).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reuses warm provider maintenance workers across >60s idle windows and bounds idle workers", async () => {
+    vi.useFakeTimers();
+    try {
+      const dataDir = await makeTempDir("bb-provider-maintenance-default-ttl-");
+      const runtime = createFakeRuntime();
+      const createRuntime = vi.fn(() => runtime);
+      const manager = new RuntimeManager({
+        createRuntime,
+      });
+
+      await manager.withProviderMaintenanceRuntime({ dataDir }, async () => {});
+      expect(createRuntime).toHaveBeenCalledWith(
+        expect.objectContaining({
+          maxIdleProviderProcesses: PROVIDER_MAINTENANCE_MAX_IDLE_WORKERS,
+        }),
+      );
+
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(runtime.shutdown).not.toHaveBeenCalled();
+
+      await manager.withProviderMaintenanceRuntime({ dataDir }, async () => {});
+      expect(createRuntime).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(
+        PROVIDER_MAINTENANCE_IDLE_TIMEOUT_MS - 1,
+      );
+      expect(runtime.shutdown).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runtime.shutdown).toHaveBeenCalledOnce();
+      await manager.shutdownAll();
     } finally {
       vi.useRealTimers();
     }

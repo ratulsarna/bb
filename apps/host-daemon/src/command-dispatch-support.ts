@@ -105,7 +105,11 @@ export interface CommandDispatchOptions {
     plan: ProviderInstallationCommand;
     env?: NodeJS.ProcessEnv;
   }) => ReadableStream<Uint8Array>;
-  refreshShellEnv: (args: { allowStale: boolean }) => Promise<void>;
+  refreshShellEnv: (args: {
+    allowStale: boolean;
+    force?: boolean;
+  }) => Promise<void>;
+  invalidateShellEnv?: () => void;
   resolveInteractiveRequest?: (
     request: InteractiveResolveCommandInput,
   ) => Promise<void>;

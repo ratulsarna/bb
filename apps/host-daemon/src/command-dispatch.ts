@@ -355,6 +355,7 @@ async function runProviderInstallationOnHost(
       }),
     );
     if (events.some((event) => event.type === "completed" && event.success)) {
+      options.invalidateShellEnv?.();
       try {
         const status =
           await options.providerInstallationStatus(maintenanceArgs);

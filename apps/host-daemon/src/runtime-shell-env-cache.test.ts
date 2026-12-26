@@ -167,4 +167,29 @@ describe("createRuntimeShellEnvCache", () => {
       PATH: "/new/bin",
     });
   });
+
+  it("forces a fresh resolve immediately after invalidate or force refresh", async () => {
+    const fixture = createFixture({ resolvedAtMs: 0, startupPath: "/old/bin" });
+    fixture.resolveShellEnv
+      .mockResolvedValueOnce({ PATH: "/installed/bin" })
+      .mockResolvedValueOnce({ PATH: "/forced/bin" });
+    fixture.setTime(15);
+
+    await expect(fixture.cache.refresh({ allowStale: false })).resolves.toEqual(
+      { PATH: "/old/bin" },
+    );
+    expect(fixture.resolveShellEnv).not.toHaveBeenCalled();
+
+    fixture.cache.invalidate();
+    await expect(fixture.cache.refresh({ allowStale: false })).resolves.toEqual(
+      { PATH: "/installed/bin" },
+    );
+    expect(fixture.resolveShellEnv).toHaveBeenCalledTimes(1);
+
+    fixture.setTime(25);
+    await expect(
+      fixture.cache.refresh({ allowStale: false, force: true }),
+    ).resolves.toEqual({ PATH: "/forced/bin" });
+    expect(fixture.resolveShellEnv).toHaveBeenCalledTimes(2);
+  });
 });
