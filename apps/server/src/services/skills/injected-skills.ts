@@ -45,6 +45,8 @@ const skillFrontmatterSchema = z
 export interface ResolveInjectedSkillSourcesArgs {
   additionalSkillsRootPaths?: readonly string[];
   dataDir: string;
+  discoveredPluginSkillRoots?: readonly DiscoveredPluginSkillRoot[];
+  pluginCacheRevision?: number;
   pluginSkillRoots?: readonly PluginSkillRoot[];
   pluginSkillSelections?: ReadonlyMap<string, ReadonlySet<string>>;
   projectSkillSources?: readonly ProjectInjectedSkillSource[];
@@ -57,35 +59,88 @@ interface PluginSkillRoot {
   rootPath: string;
 }
 
-export async function discoverPluginSkillIds(
+export interface DiscoveredPluginSkillRoot {
+  pluginId: string;
+  rootPath: string;
+  sources: readonly HostDaemonInjectedSkillSource[];
+}
+
+export interface DiscoveredPluginSkills {
+  roots: readonly DiscoveredPluginSkillRoot[];
+  skillIdsByPlugin: ReadonlyMap<string, readonly string[]>;
+}
+
+export async function discoverPluginSkills(
   logger: ServerLogger,
   args: {
+    cacheRevision?: number;
     pluginSkillRoots: readonly PluginSkillRoot[];
     skillTreeRegistry: SkillTreeRegistry;
   },
-): Promise<ReadonlyMap<string, readonly string[]>> {
-  const sourcesByRoot = await mapFilesConcurrently(
-    args.pluginSkillRoots,
-    ({ rootPath }) =>
-      readSkillsRoot({
+): Promise<DiscoveredPluginSkills> {
+  const revision = args.cacheRevision ?? 0;
+  const sourcesByRoot: Array<HostDaemonInjectedSkillSource[] | undefined> =
+    args.pluginSkillRoots.map(({ rootPath }) =>
+      args.skillTreeRegistry.peekFreshCachedSkillsRoot({
+        cachePolicy: "plugin",
         logger,
+        revision,
         skillTreeRegistry: args.skillTreeRegistry,
         skillsRootPath: rootPath,
         sourceType: "data-dir",
       }),
-  );
-  const idsByPlugin = new Map<string, Set<string>>();
-  args.pluginSkillRoots.forEach(({ pluginId }, index) => {
-    const ids = idsByPlugin.get(pluginId) ?? new Set<string>();
-    for (const source of sourcesByRoot[index]!) ids.add(source.name);
-    idsByPlugin.set(pluginId, ids);
+    );
+  const missedIndices: number[] = [];
+  sourcesByRoot.forEach((sources, index) => {
+    if (sources === undefined) {
+      missedIndices.push(index);
+    }
   });
-  return new Map(
-    [...idsByPlugin].map(([pluginId, ids]) => [
-      pluginId,
-      [...ids].sort(compareStringsByCodePoint),
-    ]),
+  if (missedIndices.length > 0) {
+    const fetched = await mapFilesConcurrently(missedIndices, (index) =>
+      readSkillsRoot({
+        cachePolicy: "plugin",
+        logger,
+        revision,
+        skillTreeRegistry: args.skillTreeRegistry,
+        skillsRootPath: args.pluginSkillRoots[index]!.rootPath,
+        sourceType: "data-dir",
+      }),
+    );
+    missedIndices.forEach((rootIndex, fetchIndex) => {
+      sourcesByRoot[rootIndex] = fetched[fetchIndex]!;
+    });
+  }
+  const idsByPlugin = new Map<string, Set<string>>();
+  const roots: DiscoveredPluginSkillRoot[] = args.pluginSkillRoots.map(
+    ({ pluginId, rootPath }, index) => {
+      const sources = sourcesByRoot[index]!;
+      const ids = idsByPlugin.get(pluginId) ?? new Set<string>();
+      for (const source of sources) ids.add(source.name);
+      idsByPlugin.set(pluginId, ids);
+      return { pluginId, rootPath, sources };
+    },
   );
+  return {
+    roots,
+    skillIdsByPlugin: new Map(
+      [...idsByPlugin].map(([pluginId, ids]) => [
+        pluginId,
+        [...ids].sort(compareStringsByCodePoint),
+      ]),
+    ),
+  };
+}
+
+export async function discoverPluginSkillIds(
+  logger: ServerLogger,
+  args: {
+    cacheRevision?: number;
+    pluginSkillRoots: readonly PluginSkillRoot[];
+    skillTreeRegistry: SkillTreeRegistry;
+  },
+): Promise<ReadonlyMap<string, readonly string[]>> {
+  return (await discoverPluginSkills(logger, args)).skillIdsByPlugin;
 }
 
 type SkillCatalogProvenance =
@@ -136,6 +191,7 @@ interface HashedFile {
 interface CollectSkillTreeFilesArgs {
   currentPath: string;
   depth: number;
+  directories: string[];
   files: FoundSkillTreeFile[];
   rootPath: string;
 }
@@ -146,15 +202,51 @@ interface FoundSkillTreeFile {
   path: string;
 }
 
+type SkillRootCachePolicy = "builtin" | "mutable" | "plugin";
+
+interface WatchedPathStat {
+  followSymlink: boolean;
+  path: string;
+  statKey: string | null;
+}
+
+interface CachedSkillRootEntry {
+  allSettled: boolean;
+  cachedAt: number;
+  expiresAt: number;
+  revision: number;
+  sources: readonly HostDaemonInjectedSkillSource[];
+  watchedStats: readonly WatchedPathStat[];
+}
+
+interface ReadTreeWithDirectoriesResult {
+  directories: readonly string[];
+  manifest: SkillTreeManifest;
+}
+
 const MAX_REGISTERED_SKILL_TREES = 4_096;
+const MAX_CACHED_SKILL_ROOTS = 512;
+const PLUGIN_SKILL_ROOT_CACHE_TTL_MS = 10_000;
 const MAX_FILE_HASH_ATTEMPTS = 3;
 const HASH_REUSE_SETTLE_NS = 2_000_000_000n;
 
 export class SkillTreeRegistry {
   readonly #manifestsByHash = new Map<string, SkillTreeManifest>();
   readonly #hashByRoot = new Map<string, string>();
+  readonly #rootCache = new Map<string, CachedSkillRootEntry>();
+  readonly #inFlightRootReads = new Map<
+    string,
+    Promise<HostDaemonInjectedSkillSource[]>
+  >();
+  #rootCacheGeneration = 0;
 
   async readTree(rootPath: string): Promise<SkillTreeManifest> {
+    return (await this.readTreeWithDirectories(rootPath)).manifest;
+  }
+
+  async readTreeWithDirectories(
+    rootPath: string,
+  ): Promise<ReadTreeWithDirectoriesResult> {
     const previousHash = this.#hashByRoot.get(rootPath);
     const previousFiles = new Map(
       (previousHash === undefined
@@ -163,9 +255,11 @@ export class SkillTreeRegistry {
       ).map((file) => [file.sourcePath, file]),
     );
     const found: FoundSkillTreeFile[] = [];
+    const directories: string[] = [];
     await this.#collectFiles({
       currentPath: rootPath,
       depth: 0,
+      directories,
       files: found,
       rootPath,
     });
@@ -178,7 +272,7 @@ export class SkillTreeRegistry {
       treeHash: hashSkillTreeFiles(files),
     };
     this.#register(manifest);
-    return manifest;
+    return { directories, manifest };
   }
 
   manifest(treeHash: string): SkillTreeManifest | undefined {
@@ -187,6 +281,142 @@ export class SkillTreeRegistry {
 
   resolve(treeHash: string): string | undefined {
     return this.#manifestsByHash.get(treeHash)?.rootPath;
+  }
+
+  invalidateSkillRoot(rootPath: string): void {
+    this.#rootCacheGeneration += 1;
+    const suffix = `\0${rootPath}`;
+    for (const key of this.#rootCache.keys()) {
+      if (key.endsWith(suffix)) {
+        this.#rootCache.delete(key);
+      }
+    }
+    for (const key of this.#inFlightRootReads.keys()) {
+      if (key.includes(`${suffix}\0`)) {
+        this.#inFlightRootReads.delete(key);
+      }
+    }
+  }
+
+  invalidateAllSkillRoots(): void {
+    this.#rootCacheGeneration += 1;
+    this.#rootCache.clear();
+    this.#inFlightRootReads.clear();
+  }
+
+  peekFreshCachedSkillsRoot(
+    args: SkillRootScanArgs,
+  ): HostDaemonInjectedSkillSource[] | undefined {
+    const cachePolicy = args.cachePolicy ?? "mutable";
+    if (cachePolicy !== "plugin" && cachePolicy !== "builtin") {
+      return undefined;
+    }
+    const revision = args.revision ?? 0;
+    const key = `${args.sourceType}\0${cachePolicy}\0${args.skillsRootPath}`;
+    const cached = this.#rootCache.get(key);
+    if (
+      cached === undefined ||
+      cached.revision !== revision ||
+      !this.#hasAllTreeManifests(cached.sources)
+    ) {
+      return undefined;
+    }
+    const now = Date.now();
+    if (now < cached.cachedAt || now >= cached.expiresAt) {
+      return undefined;
+    }
+    this.#touchCachedRoot(key, cached);
+    return [...cached.sources];
+  }
+
+  async readCachedSkillsRoot(
+    args: SkillRootScanArgs,
+  ): Promise<HostDaemonInjectedSkillSource[]> {
+    const cachePolicy = args.cachePolicy ?? "mutable";
+    const revision = args.revision ?? 0;
+    const key = `${args.sourceType}\0${cachePolicy}\0${args.skillsRootPath}`;
+    const cached = this.#rootCache.get(key);
+    if (
+      cached !== undefined &&
+      cached.revision === revision &&
+      this.#hasAllTreeManifests(cached.sources)
+    ) {
+      if (cachePolicy === "plugin" || cachePolicy === "builtin") {
+        const now = Date.now();
+        if (now >= cached.cachedAt && now < cached.expiresAt) {
+          this.#touchCachedRoot(key, cached);
+          return [...cached.sources];
+        }
+        if (
+          cached.allSettled &&
+          (await watchedStatsMatch(cached.watchedStats))
+        ) {
+          cached.cachedAt = now;
+          cached.expiresAt = now + PLUGIN_SKILL_ROOT_CACHE_TTL_MS;
+          this.#touchCachedRoot(key, cached);
+          return [...cached.sources];
+        }
+      } else if (
+        cached.allSettled &&
+        (await watchedStatsMatch(cached.watchedStats))
+      ) {
+        this.#touchCachedRoot(key, cached);
+        return [...cached.sources];
+      }
+    }
+
+    const inFlightKey = `${key}\0${revision}`;
+    const inFlight = this.#inFlightRootReads.get(inFlightKey);
+    if (inFlight !== undefined) {
+      return inFlight.then((sources) => [...sources]);
+    }
+
+    const generation = this.#rootCacheGeneration;
+    const promise = scanSkillsRootWithStats(this, args).then((result) => {
+      if (generation === this.#rootCacheGeneration) {
+        const now = Date.now();
+        this.#setCachedRoot(key, {
+          allSettled: result.allSettled,
+          cachedAt: now,
+          expiresAt: now + PLUGIN_SKILL_ROOT_CACHE_TTL_MS,
+          revision,
+          sources: result.sources,
+          watchedStats: result.watchedStats,
+        });
+      }
+      return result.sources;
+    });
+    this.#inFlightRootReads.set(inFlightKey, promise);
+    try {
+      return [...(await promise)];
+    } finally {
+      if (this.#inFlightRootReads.get(inFlightKey) === promise) {
+        this.#inFlightRootReads.delete(inFlightKey);
+      }
+    }
+  }
+
+  #hasAllTreeManifests(
+    sources: readonly HostDaemonInjectedSkillSource[],
+  ): boolean {
+    return sources.every(
+      (source) =>
+        source.kind !== "tree" || this.#manifestsByHash.has(source.treeHash),
+    );
+  }
+
+  #touchCachedRoot(key: string, entry: CachedSkillRootEntry): void {
+    this.#rootCache.delete(key);
+    this.#rootCache.set(key, entry);
+  }
+
+  #setCachedRoot(key: string, entry: CachedSkillRootEntry): void {
+    this.#rootCache.delete(key);
+    this.#rootCache.set(key, entry);
+    for (const oldestKey of this.#rootCache.keys()) {
+      if (this.#rootCache.size <= MAX_CACHED_SKILL_ROOTS) break;
+      this.#rootCache.delete(oldestKey);
+    }
   }
 
   #register(manifest: SkillTreeManifest): void {
@@ -212,10 +442,11 @@ export class SkillTreeRegistry {
   }
 
   async #collectFiles(args: CollectSkillTreeFilesArgs): Promise<void> {
-    const { currentPath, files, rootPath } = args;
+    const { currentPath, directories, files, rootPath } = args;
     if (args.depth > MAX_SKILL_TREE_DEPTH) {
       throw new Error(`Skill tree exceeds max depth ${MAX_SKILL_TREE_DEPTH}`);
     }
+    directories.push(currentPath);
     for (const entry of (
       await fsPromises.readdir(currentPath, { withFileTypes: true })
     ).sort(sortDirentsByName)) {
@@ -351,9 +582,69 @@ interface SkillTreeCandidateSource {
 }
 
 interface SkillRootScanArgs extends SkillTreeCandidateSource {
+  cachePolicy?: SkillRootCachePolicy;
   logger: ServerLogger;
+  revision?: number;
   skillTreeRegistry: SkillTreeRegistry;
   skillsRootPath: string;
+}
+
+async function lstatBigIntOrNull(
+  targetPath: string,
+): Promise<BigIntStats | null> {
+  return fsPromises.lstat(targetPath, { bigint: true }).catch(() => null);
+}
+
+async function statBigIntOrNull(
+  targetPath: string,
+): Promise<BigIntStats | null> {
+  return fsPromises.stat(targetPath, { bigint: true }).catch(() => null);
+}
+
+async function captureWatchedPathStats(args: {
+  scanStartedNs: bigint;
+  targetPath: string;
+  watched: Map<string, WatchedPathStat>;
+}): Promise<{ exists: boolean; settled: boolean }> {
+  const lstat = await lstatBigIntOrNull(args.targetPath);
+  const lstatKey = `l\0${args.targetPath}`;
+  args.watched.set(lstatKey, {
+    followSymlink: false,
+    path: args.targetPath,
+    statKey: lstat === null ? null : fileStatKey(lstat),
+  });
+  if (lstat === null) {
+    return { exists: false, settled: true };
+  }
+  let settled = lstat.ctimeNs + HASH_REUSE_SETTLE_NS < args.scanStartedNs;
+  if (lstat.isSymbolicLink()) {
+    const stat = await statBigIntOrNull(args.targetPath);
+    const statKey = `s\0${args.targetPath}`;
+    args.watched.set(statKey, {
+      followSymlink: true,
+      path: args.targetPath,
+      statKey: stat === null ? null : fileStatKey(stat),
+    });
+    if (stat === null) {
+      return { exists: false, settled };
+    }
+    settled =
+      settled && stat.ctimeNs + HASH_REUSE_SETTLE_NS < args.scanStartedNs;
+  }
+  return { exists: true, settled };
+}
+
+async function watchedStatsMatch(
+  watchedStats: readonly WatchedPathStat[],
+): Promise<boolean> {
+  const checks = await mapFilesConcurrently(watchedStats, async (entry) => {
+    const stat = entry.followSymlink
+      ? await statBigIntOrNull(entry.path)
+      : await lstatBigIntOrNull(entry.path);
+    const currentKey = stat === null ? null : fileStatKey(stat);
+    return currentKey === entry.statKey;
+  });
+  return checks.every(Boolean);
 }
 
 interface InvalidSkillLogArgs extends SkillCandidateSource {
@@ -477,14 +768,66 @@ export function resolveProjectSkillSourceFromContent(
   };
 }
 
-async function readSkillsRoot(
+async function scanSkillsRootWithStats(
+  skillTreeRegistry: SkillTreeRegistry,
   args: SkillRootScanArgs,
-): Promise<HostDaemonInjectedSkillSource[]> {
+): Promise<{
+  allSettled: boolean;
+  sources: HostDaemonInjectedSkillSource[];
+  watchedStats: WatchedPathStat[];
+}> {
+  const scanStartedNs = BigInt(Date.now()) * 1_000_000n;
+  const watched = new Map<string, WatchedPathStat>();
+  const rootStatus = await captureWatchedPathStats({
+    scanStartedNs,
+    targetPath: args.skillsRootPath,
+    watched,
+  });
+  if (!rootStatus.exists) {
+    return {
+      allSettled: true,
+      sources: [],
+      watchedStats: [...watched.values()],
+    };
+  }
+  let allSettled = rootStatus.settled;
+  const rootEntries = await fsPromises
+    .readdir(args.skillsRootPath, { withFileTypes: true })
+    .catch(() => null);
+  if (rootEntries !== null) {
+    const childStatuses = await mapFilesConcurrently(
+      rootEntries.filter(
+        (entry) =>
+          entry.name !== ".git" &&
+          entry.name !== "node_modules" &&
+          !entry.isFile(),
+      ),
+      (entry) =>
+        captureWatchedPathStats({
+          scanStartedNs,
+          targetPath: path.join(args.skillsRootPath, entry.name),
+          watched,
+        }),
+    );
+    for (const status of childStatuses) {
+      allSettled = allSettled && status.settled;
+    }
+  }
   const files = await scanSkillFiles({
     path: args.skillsRootPath,
     shape: "skill",
     boundaryPath: null,
   });
+  const fileStatuses = await mapFilesConcurrently(files, (file) =>
+    captureWatchedPathStats({
+      scanStartedNs,
+      targetPath: file.filePath,
+      watched,
+    }),
+  );
+  for (const status of fileStatuses) {
+    allSettled = allSettled && status.settled;
+  }
   const skills = files.flatMap((file) => {
     const candidatePath = path.dirname(file.filePath);
     const validated = validateSkillContent(args.logger, {
@@ -496,14 +839,17 @@ async function readSkillsRoot(
     return validated === null ? [] : [{ candidatePath, ...validated }];
   });
   const trees = await mapFilesConcurrently(skills, ({ candidatePath }) =>
-    args.skillTreeRegistry.readTree(candidatePath).then(
-      (manifest) => ({ manifest }),
+    skillTreeRegistry.readTreeWithDirectories(candidatePath).then(
+      (result) => ({ result }),
       (error: unknown) => ({ error }),
     ),
   );
-  return skills.flatMap(({ candidatePath, name, description }, index) => {
+  const sources: HostDaemonInjectedSkillSource[] = [];
+  const treeDirectories: string[] = [];
+  skills.forEach(({ candidatePath, name, description }, index) => {
     const tree = trees[index]!;
     if ("error" in tree) {
+      allSettled = false;
       logInvalidSkill({
         ...args,
         candidatePath,
@@ -512,45 +858,86 @@ async function readSkillsRoot(
             ? tree.error.message
             : "Unable to read skill tree",
       });
-      return [];
+      return;
     }
-    return [
-      {
-        kind: "tree" as const,
-        sourceType: args.sourceType,
-        name,
-        description,
-        treeHash: tree.manifest.treeHash,
-        entryPath: SKILL_FILE_NAME,
-      },
-    ];
+    const { directories, manifest } = tree.result;
+    for (const directory of directories) {
+      treeDirectories.push(directory);
+    }
+    for (const file of manifest.files) {
+      allSettled = allSettled && file.hashReusable;
+      const key = `l\0${file.sourcePath}`;
+      if (!watched.has(key)) {
+        watched.set(key, {
+          followSymlink: false,
+          path: file.sourcePath,
+          statKey: file.statKey,
+        });
+      }
+    }
+    sources.push({
+      kind: "tree" as const,
+      sourceType: args.sourceType,
+      name,
+      description,
+      treeHash: manifest.treeHash,
+      entryPath: SKILL_FILE_NAME,
+    });
   });
+  const unrecordedDirectories = treeDirectories.filter(
+    (directory) => !watched.has(`l\0${directory}`),
+  );
+  const dirStatuses = await mapFilesConcurrently(
+    unrecordedDirectories,
+    (directory) =>
+      captureWatchedPathStats({
+        scanStartedNs,
+        targetPath: directory,
+        watched,
+      }),
+  );
+  for (const status of dirStatuses) {
+    allSettled = allSettled && status.settled;
+  }
+  return {
+    allSettled,
+    sources,
+    watchedStats: [...watched.values()],
+  };
+}
+
+async function readSkillsRoot(
+  args: SkillRootScanArgs,
+): Promise<HostDaemonInjectedSkillSource[]> {
+  return args.skillTreeRegistry.readCachedSkillsRoot(args);
 }
 
 export async function resolveServerOwnedSkillCatalogEntries(
   args: ResolveServerOwnedSkillCatalogEntriesArgs,
 ): Promise<ResolvedSkillCatalogEntry[]> {
-  const builtin = (
+  const [builtinSources, userSources] = await Promise.all([
     args.builtinSkillsRootPath === null
-      ? []
-      : await readSkillsRoot({
+      ? Promise.resolve<HostDaemonInjectedSkillSource[]>([])
+      : readSkillsRoot({
+          cachePolicy: "builtin",
           logger: args.logger,
           skillTreeRegistry: args.skillTreeRegistry,
           skillsRootPath: args.builtinSkillsRootPath,
           sourceType: "builtin",
-        })
-  ).map((runtimeSource) => ({
-    provenance: { kind: "builtin" } as const,
-    runtimeSource,
-  }));
-  const user = (
-    await readSkillsRoot({
+        }),
+    readSkillsRoot({
+      cachePolicy: "mutable",
       logger: args.logger,
       skillTreeRegistry: args.skillTreeRegistry,
       skillsRootPath: resolveDataDirSkillsRootPath(args.dataDir),
       sourceType: "data-dir",
-    })
-  ).map((runtimeSource) => ({
+    }),
+  ]);
+  const builtin = builtinSources.map((runtimeSource) => ({
+    provenance: { kind: "builtin" } as const,
+    runtimeSource,
+  }));
+  const user = userSources.map((runtimeSource) => ({
     provenance: { kind: "user" } as const,
     runtimeSource,
   }));
@@ -629,22 +1016,38 @@ export async function resolveSkillCatalogEntries(
     (source) => source.sourceType === "shared-user",
   );
 
-  const dataDirSources = await readSkillsRoot({
-    logger,
-    skillTreeRegistry,
-    skillsRootPath: resolveDataDirSkillsRootPath(args.dataDir),
-    sourceType: "data-dir",
-  });
-  const inheritedSourceGroups = await Promise.all(
-    (args.additionalSkillsRootPaths ?? []).map((skillsRootPath) =>
+  const pluginRevision = args.pluginCacheRevision ?? 0;
+  const [dataDirSources, inheritedSourceGroups, rawPluginSourceGroups] =
+    await Promise.all([
       readSkillsRoot({
+        cachePolicy: "mutable",
         logger,
         skillTreeRegistry,
-        skillsRootPath,
+        skillsRootPath: resolveDataDirSkillsRootPath(args.dataDir),
         sourceType: "data-dir",
       }),
-    ),
-  );
+      Promise.all(
+        (args.additionalSkillsRootPaths ?? []).map((skillsRootPath) =>
+          readSkillsRoot({
+            cachePolicy: "mutable",
+            logger,
+            skillTreeRegistry,
+            skillsRootPath,
+            sourceType: "data-dir",
+          }),
+        ),
+      ),
+      args.discoveredPluginSkillRoots !== undefined
+        ? Promise.resolve(args.discoveredPluginSkillRoots)
+        : (async () => {
+            const discovered = await discoverPluginSkills(logger, {
+              cacheRevision: pluginRevision,
+              pluginSkillRoots: args.pluginSkillRoots ?? [],
+              skillTreeRegistry,
+            });
+            return discovered.roots;
+          })(),
+    ]);
 
   const configuredUserSources = [
     ...dataDirSources,
@@ -665,22 +1068,15 @@ export async function resolveSkillCatalogEntries(
     ],
     configuredUserSources,
   );
-  const pluginSourceGroups = await Promise.all(
-    (args.pluginSkillRoots ?? []).map(async ({ pluginId, rootPath }) => ({
+  const pluginSourceGroups = rawPluginSourceGroups.map(
+    ({ pluginId, sources }) => ({
       pluginId,
-      sources: (
-        await readSkillsRoot({
-          logger,
-          skillTreeRegistry,
-          skillsRootPath: rootPath,
-          sourceType: "data-dir",
-        })
-      ).filter(
+      sources: sources.filter(
         (source) =>
           !args.pluginSkillSelections?.has(pluginId) ||
           args.pluginSkillSelections.get(pluginId)?.has(source.name) === true,
       ),
-    })),
+    }),
   );
   const pluginSources = pluginSourceGroups.reduce<
     HostDaemonInjectedSkillSource[]

@@ -1,8 +1,10 @@
 import fs from "node:fs";
+import fsPromises from "node:fs/promises";
 import path from "node:path";
 import { makeTempDir } from "@bb/test-helpers";
 import { describe, expect, it, vi } from "vitest";
 import {
+  discoverPluginSkills,
   resolveSkillCatalogEntries,
   SkillTreeRegistry,
 } from "../../src/services/skills/injected-skills.js";
@@ -109,5 +111,114 @@ describe("skill catalog freshness", () => {
     expect(updated?.runtimeSource).toMatchObject({
       treeHash: await freshTreeHash(catalog.rootPath),
     });
+  });
+
+  it("scans plugin skill roots once per turn and reuses the warm cache until invalidated or expired", async () => {
+    const tempDir = await makeTempDir();
+    const dataDir = path.join(tempDir, "data");
+    const pluginRoot = path.join(tempDir, "plugins", "demo", "skills");
+    const skillDir = path.join(pluginRoot, "demo-skill");
+    const skillFile = path.join(skillDir, "SKILL.md");
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(
+      skillFile,
+      "---\nname: demo-skill\ndescription: Version one\n---\n# Demo\n",
+    );
+    const skillTreeRegistry = new SkillTreeRegistry();
+    const pluginSkillRoots = [{ pluginId: "demo", rootPath: pluginRoot }];
+
+    const readTreeSpy = vi.spyOn(skillTreeRegistry, "readTreeWithDirectories");
+    const readFileSpy = vi.spyOn(fsPromises, "readFile");
+    try {
+      const firstDiscovered = await withSettledFiles(() =>
+        discoverPluginSkills(logger, {
+          pluginSkillRoots,
+          skillTreeRegistry,
+        }),
+      );
+      const firstCatalog = await withSettledFiles(() =>
+        resolveSkillCatalogEntries(logger, {
+          dataDir,
+          discoveredPluginSkillRoots: firstDiscovered.roots,
+          skillTreeRegistry,
+        }),
+      );
+      expect(readTreeSpy).toHaveBeenCalledTimes(1);
+      expect(firstCatalog).toHaveLength(1);
+      expect(firstCatalog[0]?.runtimeSource.description).toBe("Version one");
+
+      readTreeSpy.mockClear();
+      readFileSpy.mockClear();
+
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 10_500);
+      try {
+        const secondDiscovered = await discoverPluginSkills(logger, {
+          pluginSkillRoots,
+          skillTreeRegistry,
+        });
+        const secondCatalog = await resolveSkillCatalogEntries(logger, {
+          dataDir,
+          discoveredPluginSkillRoots: secondDiscovered.roots,
+          skillTreeRegistry,
+        });
+        expect(secondCatalog).toEqual(firstCatalog);
+        expect(readTreeSpy).not.toHaveBeenCalled();
+        expect(readFileSpy).not.toHaveBeenCalled();
+
+        vi.setSystemTime(Date.now() + 15_000);
+        const refreshed = await discoverPluginSkills(logger, {
+          pluginSkillRoots,
+          skillTreeRegistry,
+        });
+        expect(refreshed.roots[0]?.sources[0]?.description).toBe("Version one");
+        expect(readTreeSpy).not.toHaveBeenCalled();
+        expect(readFileSpy).not.toHaveBeenCalled();
+
+        fs.writeFileSync(
+          skillFile,
+          "---\nname: demo-skill\ndescription: Version two\n---\n# Demo\n",
+        );
+        vi.setSystemTime(Date.now() + 15_000);
+        const afterEditAndTtl = await discoverPluginSkills(logger, {
+          pluginSkillRoots,
+          skillTreeRegistry,
+        });
+        expect(afterEditAndTtl.roots[0]?.sources[0]?.description).toBe(
+          "Version two",
+        );
+        expect(readTreeSpy).toHaveBeenCalledTimes(1);
+
+        readTreeSpy.mockClear();
+        const bumpedTime = new Date(Date.now() + 60_000);
+        fs.utimesSync(skillFile, bumpedTime, bumpedTime);
+        vi.setSystemTime(Date.now() + 15_000);
+        await discoverPluginSkills(logger, {
+          pluginSkillRoots,
+          skillTreeRegistry,
+        });
+        expect(readTreeSpy).toHaveBeenCalledTimes(1);
+
+        readTreeSpy.mockClear();
+        fs.writeFileSync(
+          skillFile,
+          "---\nname: demo-skill\ndescription: Version three\n---\n# Demo\n",
+        );
+        skillTreeRegistry.invalidateAllSkillRoots();
+        const afterReload = await discoverPluginSkills(logger, {
+          pluginSkillRoots,
+          skillTreeRegistry,
+        });
+        expect(afterReload.roots[0]?.sources[0]?.description).toBe(
+          "Version three",
+        );
+        expect(readTreeSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      readTreeSpy.mockRestore();
+      readFileSpy.mockRestore();
+    }
   });
 });
