@@ -101,7 +101,7 @@ describe("preferences sync", () => {
     ).toBe("machine");
   });
 
-  it("paints from the mirror before the server answers and ignores junk in it", () => {
+  it("paints from the mirror before the server answers, marks ready, and rejects corrupt caches", () => {
     mirror.setItem(
       MIRROR_KEY,
       JSON.stringify({
@@ -110,15 +110,84 @@ describe("preferences sync", () => {
       }),
     );
     const store = getDefaultStore();
+    expect(store.get(preferencesReadyAtom())).toBe(false);
     expect(hydratePreferencesFromMirror()).toBe(true);
+    expect(store.get(preferencesReadyAtom())).toBe(true);
     expect(store.get(createSyncedPreferenceAtom("organizationMode"))).toBe(
       "project",
     );
     expect(store.get(createSyncedPreferenceAtom("chronologicalSort"))).toBe(
       "updated",
     );
-    mirror.setItem(MIRROR_KEY, "{not json");
-    expect(hydratePreferencesFromMirror()).toBe(false);
+
+    resetPreferencesSyncForTest();
+    attachPreferencesStore(store, "thread-list");
+    for (const invalid of [
+      "{not json",
+      "[]",
+      "null",
+      "{}",
+      JSON.stringify({ organizationMode: "bogus" }),
+    ]) {
+      mirror.setItem(MIRROR_KEY, invalid);
+      expect(hydratePreferencesFromMirror()).toBe(false);
+      expect(store.get(preferencesReadyAtom())).toBe(false);
+    }
+  });
+
+  it("overrides mirrored seed cleanly when background server revalidation returns newer values", async () => {
+    const store = getDefaultStore();
+    const modeAtom = createSyncedPreferenceAtom("organizationMode");
+    mirror.setItem(MIRROR_KEY, JSON.stringify({ organizationMode: "project" }));
+    expect(hydratePreferencesFromMirror()).toBe(true);
+    expect(store.get(preferencesReadyAtom())).toBe(true);
+    expect(store.get(modeAtom)).toBe("project");
+
+    await hydratePreferences(fakeRpc({ organizationMode: "machine" }));
+    expect(store.get(modeAtom)).toBe("machine");
+    expect(
+      JSON.parse(mirror.getItem(MIRROR_KEY) ?? "{}").organizationMode,
+    ).toBe("machine");
+  });
+
+  it("consumes a matching boot prefetch once and falls back to RPC when absent or failed", async () => {
+    const prefetchSymbol = Symbol.for("bb.thread-list.preferencesPrefetch");
+    const host = globalThis as Record<PropertyKey, unknown>;
+    const store = getDefaultStore();
+    const modeAtom = createSyncedPreferenceAtom("organizationMode");
+
+    host[prefetchSymbol] = {
+      pluginId: "thread-list",
+      promise: Promise.resolve({
+        preferences: { ...defaultPreferences(), organizationMode: "machine" },
+      }),
+    };
+    const rpc = fakeRpc({ organizationMode: "project" });
+    await hydratePreferences(rpc);
+    expect(rpc.calls).toEqual([]);
+    expect(store.get(modeAtom)).toBe("machine");
+    expect(host[prefetchSymbol]).toBeUndefined();
+
+    host[prefetchSymbol] = {
+      pluginId: "thread-list",
+      promise: Promise.resolve(null),
+    };
+    await hydratePreferences(rpc);
+    expect(rpc.calls.map((call) => call.method)).toEqual(["listPreferences"]);
+    expect(store.get(modeAtom)).toBe("project");
+
+    host[prefetchSymbol] = {
+      pluginId: "other-plugin",
+      promise: Promise.resolve({
+        preferences: { ...defaultPreferences(), organizationMode: "machine" },
+      }),
+    };
+    await hydratePreferences(rpc);
+    expect(rpc.calls.map((call) => call.method)).toEqual([
+      "listPreferences",
+      "listPreferences",
+    ]);
+    delete host[prefetchSymbol];
   });
 
   it("keys the mirror by plugin id, so a renamed copy keeps its own layout", async () => {

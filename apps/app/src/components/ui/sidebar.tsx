@@ -802,11 +802,13 @@ const SidebarContent = React.forwardRef<
     if (!element || typeof ResizeObserver === "undefined") {
       return;
     }
+    let lastLane: number | null = null;
     const readScrollbarLane = () => element.offsetWidth - element.clientWidth;
     const publishScrollbarLane = (lane: number) => {
+      if (lastLane === lane) return;
+      lastLane = lane;
       element.style.setProperty("--bb-sidebar-scrollbar-lane", `${lane}px`);
     };
-    publishScrollbarLane(readScrollbarLane());
     return observeSharedResize(element, {
       read: readScrollbarLane,
       write: publishScrollbarLane,

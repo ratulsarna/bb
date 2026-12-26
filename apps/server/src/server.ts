@@ -190,6 +190,11 @@ import {
   createManualServerImportCompletion,
   type PendingServerMove,
 } from "./services/server-move/pending-boot.js";
+import {
+  bindAppShellExtraHead,
+  renderAppShellExtraHead,
+  renderPriorityPluginPreloadLinks,
+} from "./app-shell-plugin-preloads.js";
 
 type CloseWebSockets = () => Promise<void>;
 type NodeWebSocketServer = ReturnType<typeof createNodeWebSocket>["wss"];
@@ -345,7 +350,8 @@ export function registerStaticAppRoutes(
     const template = await readFile(shellPath, "utf8");
     const html = template.replace(
       "</head>",
-      () => `${renderShellHead(context)}</head>`,
+      () =>
+        `${renderShellHead(context)}${renderAppShellExtraHead(app, context)}</head>`,
     );
     const etag = `W/"${createHash("sha256").update(html).digest("hex").slice(0, 32)}"`;
     const headers = new Headers();
@@ -954,6 +960,14 @@ export function createApp(
   });
   // Bridge runtime-config assembly to plugin skills + context (§4.4).
   setPluginAgentContributions(pluginService);
+  bindAppShellExtraHead(app, (context) =>
+    isAuthenticatedAccess(getRequestAccess(context))
+      ? renderPriorityPluginPreloadLinks(
+          pluginService.shellSummary(),
+          context.req.path,
+        )
+      : "",
+  );
   const serverMove = createServerMoveCoordinator(
     createDefaultServerMoveEnvironment({
       appSurface: serverMoveOptions.appSurface,

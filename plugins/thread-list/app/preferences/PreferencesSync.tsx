@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useLayoutEffect } from "react";
 import { useAtomValue, useStore } from "jotai";
 import {
   experimental_usePluginId,
@@ -25,7 +25,7 @@ export function usePreferencesSync(): void {
   const rpc = useRpc<typeof threadListRpcContract>();
   const store = useStore();
   const pluginId = experimental_usePluginId();
-  useEffect(() => {
+  useLayoutEffect(() => {
     attachPreferencesStore(store, pluginId);
     syncOwnerCount += 1;
     if (syncOwnerCount === 1) {

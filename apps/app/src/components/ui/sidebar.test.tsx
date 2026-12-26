@@ -364,7 +364,7 @@ describe("desktop collapsed rail", () => {
 });
 
 describe("SidebarContent", () => {
-  it("publishes its scrollbar lane and keeps it current when the scrollbar style changes", () => {
+  it("defers scrollbar lane reads to ResizeObserver and keeps it current when the scrollbar style changes", () => {
     const observers: {
       callback: ResizeObserverCallback;
       instance: ResizeObserver;
@@ -390,25 +390,35 @@ describe("SidebarContent", () => {
       }
     }
     vi.stubGlobal("ResizeObserver", StubResizeObserver);
-    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(256);
+    const offsetWidth = vi
+      .spyOn(HTMLElement.prototype, "offsetWidth", "get")
+      .mockReturnValue(256);
     const clientWidth = vi
       .spyOn(Element.prototype, "clientWidth", "get")
       .mockReturnValue(246);
 
     render(<SidebarContent data-testid="content">Rows</SidebarContent>);
     const content = screen.getByTestId("content");
+    expect(offsetWidth).not.toHaveBeenCalled();
+    expect(clientWidth).not.toHaveBeenCalled();
+
+    const notify = () => {
+      act(() => {
+        for (const { callback, instance, targets } of observers) {
+          if (targets.has(content)) {
+            callback([], instance);
+          }
+        }
+      });
+    };
+
+    notify();
     expect(content.style.getPropertyValue("--bb-sidebar-scrollbar-lane")).toBe(
       "10px",
     );
 
     clientWidth.mockReturnValue(256);
-    act(() => {
-      for (const { callback, instance, targets } of observers) {
-        if (targets.has(content)) {
-          callback([], instance);
-        }
-      }
-    });
+    notify();
     expect(content.style.getPropertyValue("--bb-sidebar-scrollbar-lane")).toBe(
       "0px",
     );
