@@ -18,6 +18,10 @@ export interface GitViewed {
     target: WorkspaceDiffTarget,
     paths: string[] | undefined,
   ): Promise<{ files: GitViewedFile[] }>;
+  listForTarget(
+    environmentId: string,
+    target: WorkspaceDiffTarget,
+  ): Promise<GitViewedFile[]>;
   mark(
     environmentId: string,
     target: WorkspaceDiffTarget,
@@ -77,6 +81,11 @@ export function createGitViewed(
      VALUES (?, ?, ?, ?, ?)
      ON CONFLICT (environment_id, target_key, path)
      DO UPDATE SET revision = excluded.revision, updated_at = excluded.updated_at`,
+  );
+  const selectByTarget = db.prepare(
+    `SELECT path, revision FROM viewed_files
+     WHERE environment_id = ? AND target_key = ?
+     ORDER BY path`,
   );
 
   async function importCoreMarks(): Promise<void> {
@@ -172,6 +181,11 @@ export function createGitViewed(
           ...(paths === undefined ? [] : [JSON.stringify(paths)]),
         );
       return { files: z.array(gitViewedFileSchema).parse(rows) };
+    },
+    async listForTarget(environmentId, target) {
+      await ready;
+      const rows = selectByTarget.all(environmentId, targetKey(target));
+      return z.array(gitViewedFileSchema).parse(rows);
     },
     async mark(environmentId, target, path, revision) {
       const key = await scopeKey(environmentId, target);

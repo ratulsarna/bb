@@ -107,6 +107,7 @@ function renderPanel(
     repos?: GitDiffRepo[];
     filters?: DiffFileFilters;
     initialPatches?: DiffPatchEntry[];
+    viewedRevisions?: readonly GitViewedFile[];
     isLive?: boolean;
     isPlaceholder?: boolean;
     scrollToPath?: string;
@@ -128,6 +129,7 @@ function renderPanel(
         filters={next.filters ?? DEFAULT_DIFF_FILE_FILTERS}
         fileFilter=""
         initialPatches={next.initialPatches ?? []}
+        viewedRevisions={next.viewedRevisions}
         presentation={{
           view: "unified",
           overflow: "scroll",
@@ -566,4 +568,46 @@ it("reads no patches or Viewed marks while the panel is closed", async () => {
   await new Promise((resolve) => setTimeout(resolve, 200));
   expect(inspection.rpcCalls).toEqual([]);
   expect(patchOf("a.ts").getAttribute("data-status")).toBe("loading");
+});
+
+it("renders viewed cards collapsed on first render without firing a viewed RPC when viewedRevisions are prefetched", async () => {
+  const files = [
+    makeDiffFileEntry({ path: "viewed.ts", revision: "rev-viewed" }),
+    makeDiffFileEntry({ path: "open.ts", revision: "rev-open" }),
+  ];
+  const viewedRpc = vi.fn(() => ({ files: [] }));
+  const { inspection } = renderPanel(
+    {
+      files,
+      viewedRevisions: [{ path: "viewed.ts", revision: "rev-viewed" }],
+    },
+    {
+      viewed: viewedRpc,
+      patches: ({ keys }) => availablePatches(keys),
+    },
+  );
+
+  const viewedToggle = screen.getByRole("button", { name: "Toggle viewed.ts" });
+  const openToggle = screen.getByRole("button", { name: "Toggle open.ts" });
+  const viewedCheckbox = screen.getByRole("checkbox", {
+    name: "viewed.ts",
+  }) as HTMLInputElement;
+  const openCheckbox = screen.getByRole("checkbox", {
+    name: "open.ts",
+  }) as HTMLInputElement;
+
+  expect(viewedToggle.getAttribute("aria-expanded")).toBe("false");
+  expect(openToggle.getAttribute("aria-expanded")).toBe("true");
+  expect(viewedCheckbox.checked).toBe(true);
+  expect(viewedCheckbox.disabled).toBe(false);
+  expect(openCheckbox.checked).toBe(false);
+  expect(openCheckbox.disabled).toBe(false);
+
+  await waitFor(() =>
+    expect(patchOf("open.ts").textContent).toBe("patch:open.ts"),
+  );
+  expect(viewedRpc).not.toHaveBeenCalled();
+  expect(
+    inspection.rpcCalls.filter((call) => call.method === "viewed"),
+  ).toEqual([]);
 });

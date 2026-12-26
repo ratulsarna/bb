@@ -2,17 +2,25 @@
 
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { useSyncExternalStore } from "react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   renderSlot,
   type PluginRpcTestHandlers,
 } from "@get-bb/plugin-sdk/testing/app";
 import { gitRpcContract } from "../../rpc-contract.js";
-import type { GitFilesResult, WorkspaceDiffTarget } from "../../contract.js";
-import { useDiffFiles } from "./diff-data.js";
+import {
+  gitPatchKey,
+  type DiffFileEntry,
+  type GitFilesResult,
+  type WorkspaceDiffTarget,
+} from "../../contract.js";
+import { useDiffFiles, useDiffPatchStates } from "./diff-data.js";
 import { makeDiffFileEntry } from "./diff-file-fixtures.js";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 let target: WorkspaceDiffTarget = { type: "uncommitted" };
 const listeners = new Set<() => void>();
@@ -92,4 +100,107 @@ it("keeps the previous file list and its target while another target loads", asy
     for (const resolve of pending) resolve(filesFor("all.ts"));
   });
   await waitFor(() => expect(output().textContent).toBe("all:all.ts"));
+});
+
+it("fires the first non-empty patch batch immediately and debounces rapid scroll transitions", async () => {
+  vi.useFakeTimers();
+  const files: DiffFileEntry[] = [
+    makeDiffFileEntry({ path: "a.ts", revision: "r1" }),
+    makeDiffFileEntry({ path: "b.ts", revision: "r1" }),
+    makeDiffFileEntry({ path: "c.ts", revision: "r1" }),
+  ];
+  let requestedPaths: string[] = [];
+  const pathListeners = new Set<() => void>();
+  const setPaths = (next: string[]) => {
+    requestedPaths = next;
+    for (const listener of pathListeners) listener();
+  };
+  const keyOf = (path: string) =>
+    gitPatchKey({
+      environmentId: "env_1",
+      target: { type: "uncommitted" },
+      ignoreWhitespace: false,
+      path,
+      revision: "r1",
+    });
+
+  function PatchProbe() {
+    const paths = useSyncExternalStore(
+      (listener) => {
+        pathListeners.add(listener);
+        return () => pathListeners.delete(listener);
+      },
+      () => requestedPaths,
+    );
+    const { getPatchState } = useDiffPatchStates({
+      environmentId: "env_1",
+      target: { type: "uncommitted" },
+      ignoreWhitespace: false,
+      files,
+      initialPatches: [],
+      requestedPaths: paths,
+      enabled: true,
+    });
+    return (
+      <output aria-label="patch-states">
+        {files
+          .map((file) => `${file.path}:${getPatchState(file.path).status}`)
+          .join(",")}
+      </output>
+    );
+  }
+
+  const patchRequests: string[][] = [];
+  const rpc: Partial<PluginRpcTestHandlers<typeof gitRpcContract>> = {
+    patches: ({ keys }) => {
+      patchRequests.push([...keys]);
+      return Object.fromEntries(
+        keys.map((key) => {
+          const path = JSON.parse(key)[3] as string;
+          return [
+            key,
+            {
+              outcome: "available" as const,
+              patch: { path, patch: `patch:${path}`, truncated: false },
+            },
+          ];
+        }),
+      );
+    },
+  };
+
+  renderSlot(
+    { component: PatchProbe },
+    {},
+    {
+      rpc: rpc as PluginRpcTestHandlers<typeof gitRpcContract>,
+      experimental_rpcContract: gitRpcContract,
+      pluginId: "bb--git",
+    },
+  );
+  expect(patchRequests).toEqual([]);
+
+  await act(async () => {
+    setPaths(["a.ts"]);
+    await Promise.resolve();
+  });
+  expect(patchRequests).toEqual([[keyOf("a.ts")]]);
+
+  await act(async () => {
+    setPaths(["b.ts"]);
+    await vi.advanceTimersByTimeAsync(40);
+  });
+  expect(patchRequests).toEqual([[keyOf("a.ts")]]);
+
+  await act(async () => {
+    setPaths(["c.ts"]);
+    await vi.advanceTimersByTimeAsync(40);
+  });
+  expect(patchRequests).toEqual([[keyOf("a.ts")]]);
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(40);
+    await Promise.resolve();
+  });
+  expect(patchRequests).toEqual([[keyOf("a.ts")], [keyOf("c.ts")]]);
 });

@@ -1,9 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { GitDiffStats } from "@bb/shared-ui/git-diff/parsing";
 import type { DiffFileEntry } from "../../contract.js";
-import {
-  GIT_DIFF_AUTO_COLLAPSE_FILE_THRESHOLD,
-} from "./gitDiffPanelHelpers.js";
+import { GIT_DIFF_AUTO_COLLAPSE_FILE_THRESHOLD } from "./gitDiffPanelHelpers.js";
 
 export function summarizeDiffFileEntries(
   files: readonly DiffFileEntry[],
@@ -25,16 +23,22 @@ export interface DiffFileCardUiState {
 interface DiffFileCardInitialStateArgs {
   entry: DiffFileEntry;
   fileCount: number;
+  isViewed?: boolean;
 }
 
 export function resolveDiffFileCardInitialState({
   entry,
   fileCount,
+  isViewed = false,
 }: DiffFileCardInitialStateArgs): DiffFileCardUiState {
   const collapsed =
+    isViewed ||
     fileCount > GIT_DIFF_AUTO_COLLAPSE_FILE_THRESHOLD ||
     entry.changeKind === "deleted";
-  return { collapsed, viewedRevision: null };
+  return {
+    collapsed,
+    viewedRevision: isViewed ? entry.revision : null,
+  };
 }
 
 const cardStatesByIdentity = new Map<
@@ -88,10 +92,11 @@ export function resolveCardCollapsed(
   storedState: DiffFileCardUiState | null,
   entry: DiffFileEntry,
   fileCount: number,
+  isViewed = false,
 ): boolean {
   return (
     storedState?.collapsed ??
-    resolveDiffFileCardInitialState({ entry, fileCount }).collapsed
+    resolveDiffFileCardInitialState({ entry, fileCount, isViewed }).collapsed
   );
 }
 
