@@ -1,4 +1,4 @@
-import { highlight } from "sugar-high";
+import { highlight, type LanguageName } from "sugar-high";
 import { describe, expect, it, vi } from "vitest";
 import { highlightMarkdownCode } from "./markdown-code-highlight.js";
 
@@ -239,5 +239,224 @@ describe("highlightMarkdownCode", () => {
       });
     }
     expect(sqlHtml).toBe(actualHighlight(sqlLines.join("\n"), { lang: "sql" }));
+  });
+
+  it("maintains exact full-block HTML parity when streaming chunk-by-chunk across TS, JS, Python, Rust, Bash, JSON, CSS, HTML, Go, and SQL", () => {
+    const actualHighlight = vi.mocked(highlight).getMockImplementation()!;
+    const cases: Array<{
+      language: string;
+      resolved: LanguageName;
+      code: string;
+    }> = [
+      {
+        language: "ts",
+        resolved: "typescript",
+        code: [
+          "/* header",
+          "   multi-line comment */",
+          "// single line comment before code",
+          "export interface Item<T> {",
+          "  id: string;",
+          "  value: T;",
+          "}",
+          'const pattern = /foo"bar\\/baz\\n[a-z]/gi;',
+          "const nested = `outer ${`inner ${String(1)}`}",
+          "  second line`;",
+          'const escaped = "line1\\\\";',
+          "export function render(name: string) {",
+          "  return (",
+          '    <section className="card">',
+          "      <span>{name}</span>",
+          "    </section>",
+          "  );",
+          "}",
+        ].join("\n"),
+      },
+      {
+        language: "js",
+        resolved: "javascript",
+        code: [
+          "// JS module with regex, template literals, and chained calls",
+          "const matcher = /^https?:\\/\\/[^\"']+$/i;",
+          "export function formatList(items) {",
+          "  const header = `Total: ${items.length}",
+          "---`;",
+          "  return items",
+          "    .filter((x) => matcher.test(x))",
+          "    .map((x) => `${header}\\n${x}`);",
+          "}",
+        ].join("\n"),
+      },
+      {
+        language: "py",
+        resolved: "python",
+        code: [
+          '"""',
+          "Module docstring spanning",
+          'multiple lines with "quotes"',
+          '"""',
+          "# helper function",
+          "def normalize(items):",
+          '    escaped = "a\\\\" + \\',
+          '        "b"',
+          "    return [item.strip() for item in items]",
+        ].join("\n"),
+      },
+      {
+        language: "rust",
+        resolved: "rust",
+        code: [
+          "/* Rust module comment",
+          "   continued */",
+          "// lifetime + char literal + raw string",
+          "pub fn first_token<'a>(input: &'a str) -> &'a str {",
+          "    let sep: char = '\\n';",
+          '    let raw = r#"hello',
+          '    "quoted" raw line',
+          '    "#;',
+          "    let _ = (sep, raw);",
+          "    input.trim()",
+          "}",
+        ].join("\n"),
+      },
+      {
+        language: "bash",
+        resolved: "shell",
+        code: [
+          "# deploy script",
+          "set -euo pipefail",
+          'MSG="hello \\',
+          'world"',
+          "cat <<EOF",
+          "line inside heredoc",
+          "EOF",
+          'echo "$MSG"',
+        ].join("\n"),
+      },
+      {
+        language: "json",
+        resolved: "json",
+        code: [
+          "{",
+          '  "name": "bb-stream",',
+          '  "enabled": true,',
+          '  "count": 42,',
+          '  "nested": {',
+          '    "escaped": "a\\\\b\\"c"',
+          "  }",
+          "}",
+        ].join("\n"),
+      },
+      {
+        language: "css",
+        resolved: "css",
+        code: [
+          "/* theme block",
+          "   comment */",
+          ".card {",
+          "  color: #112233;",
+          "  padding: 8px 12px;",
+          "}",
+          "@media (min-width: 768px) {",
+          "  .card:hover {",
+          "    opacity: 0.9;",
+          "  }",
+          "}",
+        ].join("\n"),
+      },
+      {
+        language: "html",
+        resolved: "html",
+        code: [
+          "<!-- multi-line",
+          "     HTML comment -->",
+          '<div class="panel"',
+          '     data-role="preview">',
+          "  <style>",
+          "    .panel { color: #ff00aa; }",
+          "  </style>",
+          "  <script>",
+          "    const ready = true;",
+          "  </script>",
+          "</div>",
+        ].join("\n"),
+      },
+      {
+        language: "go",
+        resolved: "go",
+        code: [
+          "/* Go package",
+          "   comment */",
+          "package main",
+          "// raw backtick string and normal function",
+          'import "fmt"',
+          "func main() {",
+          '  query := `SELECT "id"',
+          "  FROM events`",
+          "  fmt.Println(query)",
+          "}",
+        ].join("\n"),
+      },
+      {
+        language: "sql",
+        resolved: "sql",
+        code: [
+          "/* multi-line",
+          "   SQL header */",
+          "-- filter active rows",
+          "SELECT id, title",
+          "FROM threads",
+          "WHERE title <> 'it''s fine'",
+          "ORDER BY id DESC;",
+        ].join("\n"),
+      },
+    ];
+
+    for (const testCase of cases) {
+      const chunkSize = 11;
+      let streamedHtml = "";
+      for (let end = chunkSize; end < testCase.code.length; end += chunkSize) {
+        streamedHtml = highlightMarkdownCode({
+          code: testCase.code.slice(0, end),
+          language: testCase.language,
+          streaming: true,
+        });
+      }
+      streamedHtml = highlightMarkdownCode({
+        code: testCase.code,
+        language: testCase.language,
+        streaming: true,
+      });
+      const expected = actualHighlight(testCase.code, {
+        lang: testCase.resolved,
+      });
+      expect(streamedHtml, `streaming parity for ${testCase.language}`).toBe(
+        expected,
+      );
+      expect(
+        highlightMarkdownCode({
+          code: testCase.code,
+          language: testCase.language,
+          streaming: false,
+        }),
+        `settled parity for ${testCase.language}`,
+      ).toBe(expected);
+    }
+  });
+
+  it("highlights completed non-streaming blocks directly in full without prefix splitting", () => {
+    const prefix = "const settledPrefixA = 1;\nconst settledPrefixB = 2;\n";
+    const full = `${prefix}const settledTail = 3;`;
+    highlightMarkdownCode({ code: prefix, language: "ts", streaming: true });
+    vi.mocked(highlight).mockClear();
+
+    const html = highlightMarkdownCode({
+      code: full,
+      language: "ts",
+      streaming: false,
+    });
+    expect(highlight).toHaveBeenCalledTimes(1);
+    expect(highlight).toHaveBeenCalledWith(full, { lang: "typescript" });
+    expect(html).toContain("settledTail");
   });
 });
