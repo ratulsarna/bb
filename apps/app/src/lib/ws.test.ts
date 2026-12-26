@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clientMessageSchema, type ClientMessage } from "@bb/domain";
+import {
+  clientMessageSchema,
+  realtimeSubscriptionTargetSchema,
+  type ClientMessage,
+} from "@bb/domain";
 import type { RealtimeSubscriptionTarget } from "@bb/server-contract";
 
 const fakeSocketState = vi.hoisted(() => {
@@ -60,6 +64,7 @@ vi.mock("./dev-websocket-url", () => ({
 }));
 
 import {
+  isValidRealtimeSubscriptionTarget,
   REALTIME_PING_INTERVAL_MS,
   REALTIME_PONG_TIMEOUT_MS,
   REALTIME_RESUME_HIDDEN_THRESHOLD_MS,
@@ -996,5 +1001,226 @@ describe("WebSocketManager liveness", () => {
       { type: "subscribe", targets: [THREAD_TARGET] },
     ]);
     expect(manager.getConnectionState()).toBe("connected");
+  });
+});
+
+describe("isValidRealtimeSubscriptionTarget", () => {
+  it("matches realtimeSubscriptionTargetSchema across every variant and invalid shape", () => {
+    const cases: unknown[] = [
+      { kind: "system" },
+      { kind: "thread-list" },
+      { kind: "project-list" },
+      { kind: "environment-list" },
+      { kind: "host-list" },
+      { kind: "plugin", pluginId: "bb--git" },
+      { kind: "thread-detail", threadId: "thr_1" },
+      { kind: "project-detail", projectId: "proj_1" },
+      { kind: "environment-detail", environmentId: "env_1" },
+      { kind: "host-detail", hostId: "host_1" },
+      {
+        kind: "thread-timeline",
+        threadId: "thr_1",
+        segmentLimit: null,
+        deferContent: false,
+      },
+      {
+        kind: "thread-timeline",
+        threadId: "thr_1",
+        segmentLimit: 25,
+        deferContent: true,
+      },
+      {
+        kind: "thread-timeline",
+        threadId: "thr_1",
+        segmentLimit: Number.MAX_SAFE_INTEGER,
+        deferContent: false,
+      },
+      {
+        kind: "plugin-read",
+        pluginId: "usage",
+        method: "getUsage",
+        read: { key: "" },
+      },
+      {
+        kind: "plugin-read",
+        pluginId: "usage",
+        method: "getUsage",
+        read: { key: "env_1" },
+      },
+      {
+        kind: "plugin-read",
+        pluginId: "usage",
+        method: "getUsage",
+        read: {
+          input: {
+            nested: [1, true, null, "text", { b: 2, a: 3 }],
+          },
+        },
+      },
+      {
+        kind: "plugin-read",
+        pluginId: "usage",
+        method: "getUsage",
+        read: { input: "a".repeat(16_372) },
+      },
+      {
+        kind: "plugin-read",
+        pluginId: "usage",
+        method: "getUsage",
+        read: { input: "a".repeat(16_373) },
+      },
+      {
+        kind: "plugin-read",
+        pluginId: "usage",
+        method: "getUsage",
+        read: { input: "\u20ac".repeat(5_500) },
+      },
+      {
+        kind: "plugin-read",
+        pluginId: "usage",
+        method: "getUsage",
+        read: { key: "x".repeat(16_380) },
+      },
+      { kind: "system", extra: true },
+      { kind: "system", extra: undefined },
+      { kind: "plugin", pluginId: "" },
+      { kind: "plugin", pluginId: "bb--git", extra: 1 },
+      { kind: "thread-detail", threadId: "" },
+      { kind: "project-detail", projectId: "" },
+      { kind: "environment-detail", environmentId: "" },
+      { kind: "host-detail", hostId: "" },
+      {
+        kind: "thread-timeline",
+        threadId: "",
+        segmentLimit: null,
+        deferContent: false,
+      },
+      {
+        kind: "thread-timeline",
+        threadId: "thr_1",
+        segmentLimit: 0,
+        deferContent: false,
+      },
+      {
+        kind: "thread-timeline",
+        threadId: "thr_1",
+        segmentLimit: -1,
+        deferContent: false,
+      },
+      {
+        kind: "thread-timeline",
+        threadId: "thr_1",
+        segmentLimit: 1.5,
+        deferContent: false,
+      },
+      {
+        kind: "thread-timeline",
+        threadId: "thr_1",
+        segmentLimit: Number.MAX_SAFE_INTEGER + 2,
+        deferContent: false,
+      },
+      {
+        kind: "thread-timeline",
+        threadId: "thr_1",
+        segmentLimit: Number.NaN,
+        deferContent: false,
+      },
+      {
+        kind: "thread-timeline",
+        threadId: "thr_1",
+        segmentLimit: Number.POSITIVE_INFINITY,
+        deferContent: false,
+      },
+      {
+        kind: "thread-timeline",
+        threadId: "thr_1",
+        segmentLimit: null,
+        deferContent: "false",
+      },
+      {
+        kind: "thread-timeline",
+        threadId: "thr_1",
+        segmentLimit: null,
+        deferContent: false,
+        extra: 1,
+      },
+      {
+        kind: "plugin-read",
+        pluginId: "",
+        method: "m",
+        read: { key: "k" },
+      },
+      {
+        kind: "plugin-read",
+        pluginId: "p",
+        method: "",
+        read: { key: "k" },
+      },
+      {
+        kind: "plugin-read",
+        pluginId: "p",
+        method: "m",
+        read: {},
+      },
+      {
+        kind: "plugin-read",
+        pluginId: "p",
+        method: "m",
+        read: { key: "k", input: null },
+      },
+      {
+        kind: "plugin-read",
+        pluginId: "p",
+        method: "m",
+        read: { input: undefined },
+      },
+      {
+        kind: "plugin-read",
+        pluginId: "p",
+        method: "m",
+        read: { input: Number.NaN },
+      },
+      {
+        kind: "plugin-read",
+        pluginId: "p",
+        method: "m",
+        read: { input: Number.POSITIVE_INFINITY },
+      },
+      {
+        kind: "plugin-read",
+        pluginId: "p",
+        method: "m",
+        read: { input: new Date() },
+      },
+      {
+        kind: "plugin-read",
+        pluginId: "p",
+        method: "m",
+        read: { input: { nested: undefined } },
+      },
+      { kind: "unknown" },
+      null,
+      undefined,
+      "system",
+      [],
+    ];
+
+    for (const candidate of cases) {
+      expect(
+        isValidRealtimeSubscriptionTarget(candidate),
+        JSON.stringify(candidate),
+      ).toBe(realtimeSubscriptionTargetSchema.safeParse(candidate).success);
+    }
+
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    expect(
+      isValidRealtimeSubscriptionTarget({
+        kind: "plugin-read",
+        pluginId: "p",
+        method: "m",
+        read: { input: cyclic },
+      }),
+    ).toBe(false);
   });
 });

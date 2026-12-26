@@ -1,8 +1,5 @@
 import ReconnectingWebSocket from "partysocket/ws";
-import {
-  realtimeSubscriptionTargetSchema,
-  type ThreadTimelineSubscriptionTarget,
-} from "@bb/domain";
+import type { JsonValue, ThreadTimelineSubscriptionTarget } from "@bb/domain";
 import {
   changedMessageLenientSchema,
   pluginSignalLenientSchema,
@@ -51,6 +48,147 @@ export type WebSocketConnectionState =
   | "connecting"
   | "connected"
   | "reconnecting";
+
+const PLUGIN_READ_INPUT_MAX_BYTES = 16_384;
+const utf8Encoder = new TextEncoder();
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function isValidJsonValue(
+  value: unknown,
+  seen: Set<object> = new Set(),
+): value is JsonValue {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean"
+  ) {
+    return true;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value);
+  }
+  if (typeof value !== "object" || seen.has(value)) {
+    return false;
+  }
+  if (Array.isArray(value)) {
+    seen.add(value);
+    const valid = value.every((item) => isValidJsonValue(item, seen));
+    seen.delete(value);
+    return valid;
+  }
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  seen.add(value);
+  for (const key of Object.keys(value)) {
+    if (!isValidJsonValue(value[key], seen)) {
+      seen.delete(value);
+      return false;
+    }
+  }
+  seen.delete(value);
+  return true;
+}
+
+function canonicalPluginReadInput(value: JsonValue): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalPluginReadInput).join(",")}]`;
+  }
+  return `{${Object.keys(value)
+    .sort()
+    .map(
+      (key) =>
+        `${JSON.stringify(key)}:${canonicalPluginReadInput(value[key]!)}`,
+    )
+    .join(",")}}`;
+}
+
+function isValidPluginReadPayload(
+  value: unknown,
+): value is { input: JsonValue } | { key: string } {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  if (keys.length !== 1) {
+    return false;
+  }
+  let canonical: string;
+  if (keys[0] === "input") {
+    if (!isValidJsonValue(value.input)) {
+      return false;
+    }
+    canonical = canonicalPluginReadInput({ input: value.input });
+  } else if (keys[0] === "key") {
+    if (typeof value.key !== "string") {
+      return false;
+    }
+    canonical = canonicalPluginReadInput({ key: value.key });
+  } else {
+    return false;
+  }
+  return (
+    utf8Encoder.encode(canonical).byteLength <= PLUGIN_READ_INPUT_MAX_BYTES
+  );
+}
+
+export function isValidRealtimeSubscriptionTarget(target: unknown): boolean {
+  if (!isPlainObject(target)) {
+    return false;
+  }
+  const keyCount = Object.keys(target).length;
+  switch (target.kind) {
+    case "plugin-read":
+      return (
+        keyCount === 4 &&
+        isNonEmptyString(target.pluginId) &&
+        isNonEmptyString(target.method) &&
+        isValidPluginReadPayload(target.read)
+      );
+    case "plugin":
+      return keyCount === 2 && isNonEmptyString(target.pluginId);
+    case "thread-detail":
+      return keyCount === 2 && isNonEmptyString(target.threadId);
+    case "thread-timeline":
+      return (
+        keyCount === 4 &&
+        isNonEmptyString(target.threadId) &&
+        (target.segmentLimit === null ||
+          (typeof target.segmentLimit === "number" &&
+            Number.isSafeInteger(target.segmentLimit) &&
+            target.segmentLimit > 0)) &&
+        typeof target.deferContent === "boolean"
+      );
+    case "project-detail":
+      return keyCount === 2 && isNonEmptyString(target.projectId);
+    case "environment-detail":
+      return keyCount === 2 && isNonEmptyString(target.environmentId);
+    case "host-detail":
+      return keyCount === 2 && isNonEmptyString(target.hostId);
+    case "thread-list":
+    case "project-list":
+    case "environment-list":
+    case "host-list":
+    case "system":
+      return keyCount === 1;
+    default:
+      return false;
+  }
+}
 
 export const REALTIME_PING_INTERVAL_MS = 25_000;
 export const REALTIME_PONG_TIMEOUT_MS = 5_000;
@@ -548,7 +686,7 @@ export class WebSocketManager {
       existing.count += 1;
       return;
     }
-    if (!realtimeSubscriptionTargetSchema.safeParse(target).success) {
+    if (!isValidRealtimeSubscriptionTarget(target)) {
       console.error(
         "Skipped invalid realtime subscription target",
         target.kind,
