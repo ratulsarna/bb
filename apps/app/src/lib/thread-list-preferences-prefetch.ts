@@ -40,6 +40,15 @@ function decodeRouteSegment(raw: string): string | null {
   }
 }
 
+export function isPluginOrSettingsRoutePath(pathname: string): boolean {
+  return (
+    pathname === "/plugins" ||
+    pathname.startsWith("/plugins/") ||
+    pathname === "/settings" ||
+    pathname.startsWith("/settings/")
+  );
+}
+
 export function getBootPreloadRoutePluginId(pathname: string): string | null {
   const panelMatch = PLUGIN_PANEL_PATH_PATTERN.exec(pathname);
   if (panelMatch?.[1] !== undefined) {
@@ -94,11 +103,7 @@ function readActivePluginBundles(
   return bundles;
 }
 
-function appendScriptPreload(
-  doc: Document,
-  url: string,
-  lowPriority: boolean,
-): void {
+function appendScriptPreload(doc: Document, url: string): void {
   if (doc.head === null) return;
   for (const existing of doc.head.querySelectorAll("link[href]")) {
     if (existing.getAttribute("href") === url) return;
@@ -107,9 +112,6 @@ function appendScriptPreload(
   link.rel = "preload";
   link.setAttribute("as", "script");
   link.crossOrigin = "anonymous";
-  if (lowPriority) {
-    link.setAttribute("fetchpriority", "low");
-  }
   link.href = url;
   doc.head.appendChild(link);
 }
@@ -124,20 +126,20 @@ export function prefetchPriorityBootPluginsFromAppShell(
   const bundles = readActivePluginBundles(doc);
   if (bundles.size === 0) return [];
   const routePluginId = getBootPreloadRoutePluginId(pathname);
-  const targetIds =
-    routePluginId === null
-      ? [THREAD_LIST_PLUGIN_ID]
-      : [...new Set([routePluginId, THREAD_LIST_PLUGIN_ID])];
+  const targetIds = isPluginOrSettingsRoutePath(pathname)
+    ? routePluginId === null
+      ? []
+      : [routePluginId]
+    : [THREAD_LIST_PLUGIN_ID];
   const preloaded: string[] = [];
   const seen = new Set<string>();
   for (const pluginId of targetIds) {
     const bundle = bundles.get(pluginId);
     if (bundle === undefined) continue;
-    const lowPriority = routePluginId !== null && pluginId !== routePluginId;
     for (const url of [bundle.jsUrl, ...bundle.staticChunkUrls]) {
       if (seen.has(url)) continue;
       seen.add(url);
-      appendScriptPreload(doc, url, lowPriority);
+      appendScriptPreload(doc, url);
       preloaded.push(url);
     }
   }

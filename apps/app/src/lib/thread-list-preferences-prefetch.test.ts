@@ -84,7 +84,7 @@ describe("prefetchPriorityBootPluginsFromAppShell", () => {
     expect(links[0]?.getAttribute("fetchpriority")).toBeNull();
   });
 
-  it("prioritizes active route plugin ahead of low-priority thread-list on plugin routes", () => {
+  it("preloads only the active route plugin on plugin and settings routes without thread-list", () => {
     setShellPlugins([
       {
         id: "thread-list",
@@ -114,24 +114,35 @@ describe("prefetchPriorityBootPluginsFromAppShell", () => {
       },
     ]);
 
-    const urls = prefetchPriorityBootPluginsFromAppShell(
-      "/plugins/pipeline/board",
-      document,
-    );
-    expect(urls).toEqual([
-      "/api/v1/plugin-app-assets/pl/app.js",
-      "/api/v1/plugin-app-assets/tl/app.js",
-    ]);
+    expect(
+      prefetchPriorityBootPluginsFromAppShell(
+        "/plugins/pipeline/board",
+        document,
+      ),
+    ).toEqual(["/api/v1/plugin-app-assets/pl/app.js"]);
 
     const links = Array.from(document.head.querySelectorAll("link"));
+    expect(links).toHaveLength(1);
     expect(links[0]?.getAttribute("href")).toBe(
       "/api/v1/plugin-app-assets/pl/app.js",
     );
-    expect(links[0]?.getAttribute("fetchpriority")).toBeNull();
-    expect(links[1]?.getAttribute("href")).toBe(
-      "/api/v1/plugin-app-assets/tl/app.js",
-    );
-    expect(links[1]?.getAttribute("fetchpriority")).toBe("low");
+    expect(links[0]?.getAttribute("rel")).toBe("preload");
+    expect(links[0]?.getAttribute("as")).toBe("script");
+    expect(links[0]?.getAttribute("crossorigin")).toBe("anonymous");
+
+    for (const link of links) link.remove();
+    expect(
+      prefetchPriorityBootPluginsFromAppShell("/settings", document),
+    ).toEqual([]);
+    expect(
+      prefetchPriorityBootPluginsFromAppShell("/plugins/pipeline", document),
+    ).toEqual([]);
+    expect(
+      prefetchPriorityBootPluginsFromAppShell(
+        "/settings/plugins/pipeline",
+        document,
+      ),
+    ).toEqual(["/api/v1/plugin-app-assets/pl/app.js"]);
   });
 
   it("skips disabled, inactive, incompatible, and unsafe URLs", () => {
