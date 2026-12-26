@@ -691,6 +691,12 @@
       "SettingsPluginDetailPage"
     ],
     "src/views/PluginDetailPaneView.tsx": ["boot", "SettingsPage", "ToolsPage"],
+    "src/components/plugin/management/AddPluginDialog.tsx": [
+      "boot",
+      "SettingsPage",
+      "SettingsPluginDetailPage",
+      "ToolsPage"
+    ],
     "src/components/settings/UpdatesSettingsSection.tsx": [
       "boot",
       "SettingsPage",
@@ -830,8 +836,8 @@
       ]
     },
     "SettingsPage": {
-      "maxBytes": 448575,
-      "maxBrotliBytes": 131264,
+      "maxBytes": 522240,
+      "maxBrotliBytes": 148480,
       "forbiddenPackages": [
         "@dnd-kit/accessibility",
         "@dnd-kit/core",

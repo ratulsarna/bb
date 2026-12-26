@@ -1,132 +1,220 @@
-import { lazy, Suspense, type ReactNode } from "react";
+import { lazy, Suspense, type ComponentType, type ReactNode } from "react";
 import { matchPath, Navigate, useLocation } from "react-router-dom";
 import "@bb/shared-ui/icon-extended";
 import { defaultAppSettings } from "@bb/domain";
+import { PluginSettingsPage } from "@/components/plugin/PluginSettings";
+import { GeneralSettingsTab } from "@/components/settings/GeneralSettingsTab";
 import { PageShell } from "@/components/ui/page-shell.js";
-import { useSettingsNavState } from "@/components/settings/settings-nav";
+import {
+  resolveSettingsRoute,
+  useSettingsNavState,
+} from "@/components/settings/settings-nav";
+import type { SettingsSectionId } from "@/components/settings/settings-sections";
 import {
   SettingsPage,
   settingsPageOwnsHeader,
 } from "@/components/settings/SettingsPage";
 import { useRevealSettingsSearchTarget } from "@/components/settings/useRevealSettingsSearchTarget";
 import { useUpdateGeneralSettings } from "@/hooks/mutations/settings-mutations";
+import { pluginListQueryOptions } from "@/hooks/queries/plugin-settings-queries";
 import { useSystemConfig } from "@/hooks/queries/system-queries";
+import { appQueryClient } from "@/lib/app-query-client";
 import {
   SETTINGS_PLUGIN_ROUTE_PATH,
   SETTINGS_ROUTE_PATH,
 } from "@/lib/route-paths";
+import { trackCriticalLoad } from "@/lib/split-prefetch";
 import { LazyPluginDetailPaneView } from "@/views/ToolsViewSplits";
 
-const LazyGeneralSettingsTab = lazy(() =>
-  import("@/components/settings/GeneralSettingsTab").then((module) => ({
-    default: module.GeneralSettingsTab,
-  })),
+function createSettingsLoader<P extends object = Record<string, never>>(
+  load: () => Promise<ComponentType<P>>,
+) {
+  let pending: Promise<{ default: ComponentType<P> }> | null = null;
+  const loadOnce = () => {
+    pending ??= trackCriticalLoad(
+      load().then((component) => ({ default: component })),
+    ).catch((error: unknown) => {
+      pending = null;
+      throw error;
+    });
+    return pending;
+  };
+  return {
+    preload: () => {
+      void loadOnce().catch(() => undefined);
+    },
+    Component: lazy(loadOnce),
+  };
+}
+
+const appearanceSettingsLoader = createSettingsLoader(() =>
+  import("@/components/settings/AppearanceSettingsTab").then(
+    (module) => module.AppearanceSettingsTab,
+  ),
 );
-const LazyAppearanceSettingsTab = lazy(() =>
-  import("@/components/settings/AppearanceSettingsTab").then((module) => ({
-    default: module.AppearanceSettingsTab,
-  })),
+const filesSettingsLoader = createSettingsLoader(() =>
+  import("@/components/settings/FilesSettingsTab").then(
+    (module) => module.FilesSettingsTab,
+  ),
 );
-const LazyFilesSettingsTab = lazy(() =>
-  import("@/components/settings/FilesSettingsTab").then((module) => ({
-    default: module.FilesSettingsTab,
-  })),
+const experimentsSettingsLoader = createSettingsLoader(() =>
+  import("@/components/settings/ExperimentsSettingsTab").then(
+    (module) => module.ExperimentsSettingsTab,
+  ),
 );
-const LazyExperimentsSettingsTab = lazy(() =>
-  import("@/components/settings/ExperimentsSettingsTab").then((module) => ({
-    default: module.ExperimentsSettingsTab,
-  })),
+const providersSettingsLoader = createSettingsLoader(() =>
+  import("@/components/settings/ProvidersSettingsSection").then(
+    (module) => module.ProvidersSettingsSection,
+  ),
 );
-const LazyProvidersSettingsSection = lazy(() =>
-  import("@/components/settings/ProvidersSettingsSection").then((module) => ({
-    default: module.ProvidersSettingsSection,
-  })),
+const aiServicesSettingsLoader = createSettingsLoader(() =>
+  import("@/components/settings/AiServicesSettingsSection").then(
+    (module) => module.AiServicesSettingsSection,
+  ),
 );
-const LazyAiServicesSettingsSection = lazy(() =>
-  import("@/components/settings/AiServicesSettingsSection").then((module) => ({
-    default: module.AiServicesSettingsSection,
-  })),
+const keyboardSettingsLoader = createSettingsLoader(() =>
+  import("@/components/settings/KeyboardSettingsSection").then(
+    (module) => module.KeyboardSettingsSection,
+  ),
 );
-const LazyKeyboardSettingsSection = lazy(() =>
-  import("@/components/settings/KeyboardSettingsSection").then((module) => ({
-    default: module.KeyboardSettingsSection,
-  })),
+const browserSettingsLoader = createSettingsLoader(() =>
+  import("@/components/settings/BrowserSettingsSection").then(
+    (module) => module.BrowserSettingsSection,
+  ),
 );
-const LazyBrowserSettingsSection = lazy(() =>
-  import("@/components/settings/BrowserSettingsSection").then((module) => ({
-    default: module.BrowserSettingsSection,
-  })),
+const projectsSettingsLoader = createSettingsLoader(() =>
+  import("@/components/settings/ProjectsSettingsSection").then(
+    (module) => module.ProjectsSettingsSection,
+  ),
 );
-const LazyProjectsSettingsSection = lazy(() =>
-  import("@/components/settings/ProjectsSettingsSection").then((module) => ({
-    default: module.ProjectsSettingsSection,
-  })),
-);
-const LazyMachinesSettingsTab = lazy(async () => {
+const machinesSettingsLoader = createSettingsLoader(async () => {
   const [{ MachinesSettingsSection }, { MachineAccessSettings }] =
     await Promise.all([
       import("@/components/settings/MachinesSettingsSection"),
       import("@/components/settings/MachineAccessSettings"),
     ]);
-  return {
-    default: function MachinesSettingsTab() {
-      return (
-        <MachinesSettingsSection>
-          <MachineAccessSettings />
-        </MachinesSettingsSection>
-      );
-    },
+  return function MachinesSettingsTab() {
+    return (
+      <MachinesSettingsSection>
+        <MachineAccessSettings />
+      </MachinesSettingsSection>
+    );
   };
 });
-const LazyMachineEnvironmentSettings = lazy(() =>
-  import("@/components/settings/MachineEnvironmentSettings").then((module) => ({
-    default: module.MachineEnvironmentSettings,
-  })),
+const machineEnvironmentSettingsLoader = createSettingsLoader(() =>
+  import("@/components/settings/MachineEnvironmentSettings").then(
+    (module) => module.MachineEnvironmentSettings,
+  ),
 );
-const LazyUpdatesSettingsSection = lazy(() =>
-  import("@/components/settings/UpdatesSettingsSection").then((module) => ({
-    default: module.UpdatesSettingsSection,
-  })),
+const updatesSettingsLoader = createSettingsLoader(() =>
+  import("@/components/settings/UpdatesSettingsSection").then(
+    (module) => module.UpdatesSettingsSection,
+  ),
 );
-const LazyMobileAppSection = lazy(() =>
-  import("@/components/settings/MobileAppSection").then((module) => ({
-    default: module.MobileAppSection,
-  })),
+const mobileAppSettingsLoader = createSettingsLoader(() =>
+  import("@/components/settings/MobileAppSection").then(
+    (module) => module.MobileAppSection,
+  ),
 );
-const LazyDevicesSettingsSection = lazy(() =>
-  import("@/components/settings/DevicesSettingsSection").then((module) => ({
-    default: module.DevicesSettingsSection,
-  })),
+const devicesSettingsLoader = createSettingsLoader(() =>
+  import("@/components/settings/DevicesSettingsSection").then(
+    (module) => module.DevicesSettingsSection,
+  ),
 );
-const LazyMarketplacesSettingsSection = lazy(() =>
+const marketplacesSettingsLoader = createSettingsLoader(() =>
   import("@/components/settings/MarketplacesSettingsSection").then(
-    (module) => ({
-      default: module.MarketplacesSettingsSection,
-    }),
+    (module) => module.MarketplacesSettingsSection,
   ),
 );
-const LazyCommunitySettingsSection = lazy(() =>
-  import("@/components/settings/CommunitySettingsSection").then((module) => ({
-    default: module.CommunitySettingsSection,
-  })),
+const communitySettingsLoader = createSettingsLoader(() =>
+  import("@/components/settings/CommunitySettingsSection").then(
+    (module) => module.CommunitySettingsSection,
+  ),
 );
-const LazyArchivedThreadsSettingsSection = lazy(() =>
+const archivedThreadsSettingsLoader = createSettingsLoader(() =>
   import("@/components/settings/ArchivedThreadsSettingsSection").then(
-    (module) => ({
-      default: module.ArchivedThreadsSettingsSection,
-    }),
+    (module) => module.ArchivedThreadsSettingsSection,
   ),
 );
-const LazyPluginsOverview = lazy(() =>
-  import("@/components/plugin/PluginsOverview").then((module) => ({
-    default: module.PluginsOverview,
-  })),
+const pluginsOverviewLoader = createSettingsLoader<{
+  mode?: "installed" | "browse";
+}>(() =>
+  import("@/components/plugin/PluginsOverview").then(
+    (module) => module.PluginsOverview,
+  ),
 );
-const LazyPluginSettingsPage = lazy(() =>
-  import("@/components/plugin/PluginSettings").then((module) => ({
-    default: module.PluginSettingsPage,
-  })),
-);
+
+const LazyAppearanceSettingsTab = appearanceSettingsLoader.Component;
+const LazyFilesSettingsTab = filesSettingsLoader.Component;
+const LazyExperimentsSettingsTab = experimentsSettingsLoader.Component;
+const LazyProvidersSettingsSection = providersSettingsLoader.Component;
+const LazyAiServicesSettingsSection = aiServicesSettingsLoader.Component;
+const LazyKeyboardSettingsSection = keyboardSettingsLoader.Component;
+const LazyBrowserSettingsSection = browserSettingsLoader.Component;
+const LazyProjectsSettingsSection = projectsSettingsLoader.Component;
+const LazyMachinesSettingsTab = machinesSettingsLoader.Component;
+const LazyMachineEnvironmentSettings =
+  machineEnvironmentSettingsLoader.Component;
+const LazyUpdatesSettingsSection = updatesSettingsLoader.Component;
+const LazyMobileAppSection = mobileAppSettingsLoader.Component;
+const LazyDevicesSettingsSection = devicesSettingsLoader.Component;
+const LazyMarketplacesSettingsSection = marketplacesSettingsLoader.Component;
+const LazyCommunitySettingsSection = communitySettingsLoader.Component;
+const LazyArchivedThreadsSettingsSection =
+  archivedThreadsSettingsLoader.Component;
+const LazyPluginsOverview = pluginsOverviewLoader.Component;
+
+const SECTION_LOADERS: Partial<Record<SettingsSectionId, () => void>> = {
+  appearance: appearanceSettingsLoader.preload,
+  files: filesSettingsLoader.preload,
+  experiments: experimentsSettingsLoader.preload,
+  providers: providersSettingsLoader.preload,
+  "ai-services": aiServicesSettingsLoader.preload,
+  keyboard: keyboardSettingsLoader.preload,
+  browser: browserSettingsLoader.preload,
+  projects: projectsSettingsLoader.preload,
+  machines: machinesSettingsLoader.preload,
+  "environment-variables": machineEnvironmentSettingsLoader.preload,
+  updates: updatesSettingsLoader.preload,
+  mobile: mobileAppSettingsLoader.preload,
+  devices: devicesSettingsLoader.preload,
+  marketplaces: marketplacesSettingsLoader.preload,
+  community: communitySettingsLoader.preload,
+  archived: archivedThreadsSettingsLoader.preload,
+};
+
+function preloadInitialSettingsRoute(): void {
+  if (typeof window === "undefined") return;
+  const { pathname, search } = window.location;
+  if (!pathname.startsWith(SETTINGS_ROUTE_PATH)) return;
+  const { activePluginId, activeSection, hasUnknownSection } =
+    resolveSettingsRoute({ pathname, search });
+  if (hasUnknownSection) return;
+  if (activeSection === "plugins") {
+    void trackCriticalLoad(
+      appQueryClient.prefetchQuery(pluginListQueryOptions({ enabled: true })),
+    );
+    const pluginId = matchPath(SETTINGS_PLUGIN_ROUTE_PATH, pathname)?.params
+      .pluginId;
+    if (pluginId) {
+      void trackCriticalLoad(LazyPluginDetailPaneView.preload());
+    } else {
+      pluginsOverviewLoader.preload();
+    }
+    return;
+  }
+  if (activePluginId !== null) {
+    void trackCriticalLoad(
+      appQueryClient.prefetchQuery(pluginListQueryOptions({ enabled: true })),
+    );
+    return;
+  }
+  if (activeSection !== null) {
+    SECTION_LOADERS[activeSection]?.();
+  }
+}
+
+preloadInitialSettingsRoute();
 
 export function SettingsView() {
   const systemConfigQuery = useSystemConfig();
@@ -167,7 +255,7 @@ export function SettingsView() {
 
   let content: ReactNode = null;
   if (activePluginId !== null) {
-    content = <LazyPluginSettingsPage pluginId={activePluginId} />;
+    content = <PluginSettingsPage pluginId={activePluginId} />;
   } else if (activeSection === "providers") {
     content = (
       <LazyProvidersSettingsSection
@@ -219,18 +307,23 @@ export function SettingsView() {
   } else if (activeSection === "archived") {
     content = <LazyArchivedThreadsSettingsSection />;
   } else {
-    content = <LazyGeneralSettingsTab />;
+    content = <GeneralSettingsTab />;
   }
+
+  const body =
+    activePluginId !== null || activeSection === "general" ? (
+      content
+    ) : (
+      <Suspense fallback={null}>{content}</Suspense>
+    );
 
   return (
     <PageShell contentClassName="pt-4 md:pt-5">
       <div className="mx-auto w-full max-w-3xl pb-10">
         {activeSection === null || settingsPageOwnsHeader(activeSection) ? (
-          <Suspense fallback={null}>{content}</Suspense>
+          body
         ) : (
-          <SettingsPage section={activeSection}>
-            <Suspense fallback={null}>{content}</Suspense>
-          </SettingsPage>
+          <SettingsPage section={activeSection}>{body}</SettingsPage>
         )}
       </div>
     </PageShell>

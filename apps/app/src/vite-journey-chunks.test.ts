@@ -175,3 +175,86 @@ it("splits sharedWith modules into their own chunk so unrelated routes do not im
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("unions entries and merges duplicate chunk names when unionEntries is set", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "bb-journey-")));
+  try {
+    await Promise.all(
+      Object.entries({
+        "index.html": '<script type="module" src="/main.js"></script>',
+        "main.js":
+          'window.a = () => import("./a.js"); window.b = () => import("./b.js"); window.c = () => import("./c.js");',
+        "a.js":
+          'import { sharedA } from "./shared-a.js"; import { onlyA } from "./only-a.js"; export default sharedA + onlyA;',
+        "b.js":
+          'import { sharedB } from "./shared-b.js"; import { onlyB } from "./only-b.js"; export default sharedB + onlyB;',
+        "c.js":
+          'import { sharedA } from "./shared-a.js"; import { sharedB } from "./shared-b.js"; export default sharedA + sharedB;',
+        "shared-a.js": "export const sharedA = Math.random();",
+        "shared-b.js": "export const sharedB = Math.random();",
+        "only-a.js": "export const onlyA = Math.random();",
+        "only-b.js": "export const onlyB = Math.random();",
+      }).map(([name, source]) => writeFile(join(root, name), source)),
+    );
+    const groups = journeyChunkGroups(root, [
+      {
+        name: "shared-with-c",
+        entries: ["a.js", "b.js"],
+        unionEntries: true,
+        sharedWith: ["c.js"],
+      },
+      {
+        name: "shared-with-c",
+        entries: ["b.js"],
+        sharedWith: ["c.js"],
+      },
+      { name: "chunk-a", entries: ["a.js"] },
+      { name: "chunk-b", entries: ["b.js"] },
+    ]);
+    expect(groups).toHaveLength(3);
+
+    const output = await build({
+      root,
+      configFile: false,
+      logLevel: "silent",
+      build: {
+        minify: false,
+        write: false,
+        rolldownOptions: {
+          output: {
+            advancedChunks: {
+              groups,
+            },
+          },
+        },
+      },
+    });
+    const [result] = Array.isArray(output) ? output : [output];
+    if (result === undefined || !("output" in result)) {
+      throw new Error("expected a build result");
+    }
+    const chunks = result.output.filter(
+      (item): item is Rolldown.OutputChunk => item.type === "chunk",
+    );
+
+    const chunkA = chunkWith(chunks, "a.js");
+    const chunkB = chunkWith(chunks, "b.js");
+    const chunkC = chunkWith(chunks, "c.js");
+    const sharedAChunk = chunkWith(chunks, "shared-a.js");
+    const sharedBChunk = chunkWith(chunks, "shared-b.js");
+    expect(sharedAChunk).toBe(sharedBChunk);
+    expect(chunkWith(chunks, "only-a.js")).toBe(chunkA);
+    expect(chunkWith(chunks, "only-b.js")).toBe(chunkB);
+    expect(staticClosure(chunks, chunkC.fileName)).toContain(
+      sharedAChunk.fileName,
+    );
+    expect(staticClosure(chunks, chunkC.fileName)).not.toContain(
+      chunkA.fileName,
+    );
+    expect(staticClosure(chunks, chunkC.fileName)).not.toContain(
+      chunkB.fileName,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -74,8 +74,6 @@ export function PluginMarketplaceByline({
   );
 }
 
-export { PluginMarketplaceBadges } from "./PluginMarketplaceBadges";
-
 export function PluginDetailMetadata({ children }: { children: ReactNode }) {
   return <dl className="grid grid-cols-2 gap-x-6 gap-y-4">{children}</dl>;
 }

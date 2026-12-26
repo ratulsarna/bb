@@ -47,8 +47,7 @@ const SETTINGS_AND_DETAIL_ENTRIES = [
   ...MARKDOWN_SETTINGS_AND_DETAIL_ENTRIES,
 ] as const;
 
-const SETTINGS_AND_TOOLS_ENTRIES = [
-  ...SETTINGS_AND_DETAIL_ENTRIES,
+const TOOLS_ENTRIES = [
   "src/views/ToolsView.tsx",
   "src/components/plugin/PluginsOverview.tsx",
 ] as const;
@@ -94,49 +93,40 @@ export const sharedViteConfig = {
             },
             ...journeyChunkGroups(appDir, [
               {
-                name: "workspace-route-shared",
-                entries: ["src/views/SplitWorkspaceRoute.tsx"],
-                sharedWith: SETTINGS_AND_DETAIL_ENTRIES,
-              },
-              {
-                name: "workspace-panel-shared",
-                entries: ["src/views/SplitWorkspaceRoute.tsx"],
-                sharedWith: [
-                  "src/views/ToolsView.tsx",
-                  "src/components/plugin/PluginsOverview.tsx",
+                name: "shared-app-ui",
+                entries: [
+                  "src/views/SplitWorkspaceRoute.tsx",
+                  "src/lib/plugin-frontend.ts",
                 ],
+                unionEntries: true,
+                sharedWith: SETTINGS_AND_DETAIL_ENTRIES,
               },
               {
                 name: "workspace-route",
                 entries: ["src/views/SplitWorkspaceRoute.tsx"],
               },
               {
-                name: "plugin-frontend-shared",
+                name: "workspace-route",
                 entries: ["src/lib/plugin-frontend.ts"],
-                sharedWith: SETTINGS_AND_DETAIL_ENTRIES,
-              },
-              {
-                name: "plugin-frontend-tools-shared",
-                entries: ["src/lib/plugin-frontend.ts"],
-                sharedWith: [
-                  "src/views/ToolsView.tsx",
-                  "src/components/plugin/PluginsOverview.tsx",
-                ],
+                sharedWith: TOOLS_ENTRIES,
               },
               {
                 name: "plugin-frontend",
                 entries: ["src/lib/plugin-frontend.ts"],
               },
               {
-                name: "thread-and-compose-shared",
+                name: "shared-settings-and-thread",
                 entries: [
                   "src/views/thread-detail/ThreadDetailView.tsx",
                   "src/views/RootComposeView.tsx",
                 ],
-                sharedWith: [
-                  ...SETTINGS_AND_DETAIL_ENTRIES,
-                  "src/components/plugin/PluginsOverview.tsx",
-                ],
+                unionEntries: true,
+                sharedWith: NON_MARKDOWN_SETTINGS_ENTRIES,
+              },
+              {
+                name: "shared-settings-and-thread",
+                entries: ["src/views/RootComposeView.tsx"],
+                sharedWith: MARKDOWN_SETTINGS_AND_DETAIL_ENTRIES,
               },
               {
                 name: "panel-layout-shared",
@@ -144,7 +134,8 @@ export const sharedViteConfig = {
                   "src/views/thread-detail/ThreadDetailView.tsx",
                   "src/views/RootComposeView.tsx",
                 ],
-                sharedWith: ["src/views/ToolsView.tsx"],
+                unionEntries: true,
+                sharedWith: TOOLS_ENTRIES,
               },
               {
                 name: "thread-and-compose",
@@ -154,40 +145,58 @@ export const sharedViteConfig = {
                 ],
               },
               {
-                name: "image-lightbox-shared",
-                entries: ["src/components/plugin/plugin-sdk-thread-members.ts"],
-                sharedWith: ["src/views/PluginDetailPaneView.tsx"],
+                name: "markdown-shared",
+                entries: [
+                  "src/views/thread-detail/ThreadDetailView.tsx",
+                  "src/components/plugin/plugin-sdk-thread-members.ts",
+                ],
+                unionEntries: true,
+                sharedWith: MARKDOWN_SETTINGS_AND_DETAIL_ENTRIES,
               },
               {
                 name: "plugin-sdk-thread-members",
                 entries: ["src/components/plugin/plugin-sdk-thread-members.ts"],
               },
               {
-                name: "thread-detail-shared",
-                entries: ["src/views/thread-detail/ThreadDetailView.tsx"],
-                sharedWith: [
-                  ...NON_MARKDOWN_SETTINGS_ENTRIES,
-                  "src/views/ToolsView.tsx",
-                  "src/components/plugin/PluginsOverview.tsx",
-                ],
-              },
-              {
-                name: "markdown-shared",
-                entries: ["src/views/thread-detail/ThreadDetailView.tsx"],
-                sharedWith: MARKDOWN_SETTINGS_AND_DETAIL_ENTRIES,
-              },
-              {
                 name: "thread-detail",
                 entries: ["src/views/thread-detail/ThreadDetailView.tsx"],
               },
               {
-                name: "root-compose-shared",
-                entries: ["src/views/RootComposeView.tsx"],
-                sharedWith: SETTINGS_AND_TOOLS_ENTRIES,
-              },
-              {
                 name: "root-compose",
                 entries: ["src/views/RootComposeView.tsx"],
+              },
+              {
+                name: "resource-list",
+                entries: [
+                  "../../packages/shared-ui/src/components/ui/resource-list.tsx",
+                ],
+              },
+              {
+                name: "plugin-shared-ui",
+                entries: ["src/views/SettingsView.tsx"],
+                sharedWith: [
+                  "src/views/ToolsView.tsx",
+                  "src/views/PluginDetailPaneView.tsx",
+                ],
+              },
+              {
+                name: "settings-view",
+                entries: ["src/views/SettingsView.tsx"],
+              },
+              {
+                name: "tools-and-detail-shared",
+                entries: [
+                  "src/views/ToolsView.tsx",
+                  "src/views/PluginDetailPaneView.tsx",
+                ],
+              },
+              {
+                name: "plugin-detail-pane",
+                entries: ["src/views/PluginDetailPaneView.tsx"],
+              },
+              {
+                name: "tools-view",
+                entries: ["src/views/ToolsView.tsx"],
               },
             ]),
           ],

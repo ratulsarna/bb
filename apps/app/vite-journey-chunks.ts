@@ -15,6 +15,7 @@ export interface JourneyChunk {
   name: string;
   entries: readonly string[];
   sharedWith?: readonly string[];
+  unionEntries?: boolean;
 }
 
 export interface JourneyChunkGroup {
@@ -224,20 +225,26 @@ export function assignJourneyChunks(
   );
   const assignment = new Map<string, string>();
   for (const journey of journeys) {
-    const [first, ...rest] = journey.entries.map(closureOf);
-    if (first === undefined) continue;
+    const entryClosures = journey.entries.map(closureOf);
+    if (entryClosures.length === 0) continue;
+    const candidates = journey.unionEntries
+      ? new Set(entryClosures.flatMap((closure) => [...closure]))
+      : entryClosures[0]!;
     const sharedUnion =
       journey.sharedWith === undefined
         ? null
         : new Set(journey.sharedWith.flatMap((entry) => [...closureOf(entry)]));
-    for (const moduleId of first) {
+    for (const moduleId of candidates) {
       if (assignment.has(moduleId)) continue;
       if (sharedUnion !== null) {
         if (primaryJourneyEntries.has(moduleId) || !sharedUnion.has(moduleId)) {
           continue;
         }
       }
-      if (rest.every((closure) => closure.has(moduleId))) {
+      if (
+        journey.unionEntries ||
+        entryClosures.every((closure) => closure.has(moduleId))
+      ) {
         assignment.set(moduleId, journey.name);
       }
     }
@@ -257,13 +264,15 @@ export function journeyChunkGroups(
     ...(journey.sharedWith !== undefined
       ? { sharedWith: journey.sharedWith.map(resolveEntry) }
       : {}),
+    ...(journey.unionEntries ? { unionEntries: true } : {}),
   }));
   let assignment: Map<string, string> | undefined;
   const chunkOf = (moduleId: string, graph: ModuleGraph) => {
     assignment ??= assignJourneyChunks(graph, absolute);
     return assignment.get(moduleId);
   };
-  return journeys.map(({ name }) => ({
+  const uniqueNames = [...new Set(journeys.map((journey) => journey.name))];
+  return uniqueNames.map((name) => ({
     name: (moduleId, graph) =>
       chunkOf(moduleId, graph) === name ? name : null,
     includeDependenciesRecursively: false,
