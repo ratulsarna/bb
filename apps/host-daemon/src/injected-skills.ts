@@ -177,8 +177,8 @@ interface BuildSkillRootsArgs {
 interface CatalogSkillEntry {
   description: string;
   name: string;
-  sourceRootPath: string;
   sourceType: HostDaemonInjectedSkillSource["sourceType"];
+  treeHash: string;
 }
 
 interface CatalogFile {
@@ -548,9 +548,20 @@ export function scheduleSkillStoreGc(
   });
 }
 
+function hashCollectedSkillTree(tree: SkillTreeCollectionState): string {
+  return hashSkillTreeFiles(
+    tree.files.map((file) => ({
+      path: file.relativePath,
+      mode: file.mode,
+      sizeBytes: file.sizeBytes,
+      sha256: file.contentSha256,
+    })),
+  );
+}
+
 function hashCollectedTrees(trees: readonly CollectedSkillTree[]): string {
   const hash = createHash("sha256");
-  hash.update("bb-global-skills-v1");
+  hash.update("bb-global-skills-v2");
   for (const tree of trees) {
     hash.update("\0skill\0");
     hash.update(tree.source.name);
@@ -558,12 +569,10 @@ function hashCollectedTrees(trees: readonly CollectedSkillTree[]): string {
     hash.update(tree.source.description);
     hash.update("\0");
     hash.update(tree.source.sourceType);
-    hash.update("\0");
-    hash.update(
-      tree.source.kind === "tree"
-        ? tree.source.treeHash
-        : tree.source.sourceRootPath,
-    );
+    for (const directory of tree.directories) {
+      hash.update("\0dir\0");
+      hash.update(directory.relativePath);
+    }
     for (const file of tree.files) {
       hash.update("\0file\0");
       hash.update(file.relativePath);
@@ -624,11 +633,11 @@ function createCatalogFile(args: CreateCatalogFileArgs): CatalogFile {
     skills: args.trees.map((tree) => ({
       description: tree.source.description,
       name: tree.source.name,
-      sourceRootPath:
-        tree.source.kind === "tree"
-          ? `skill-tree:${tree.source.treeHash}`
-          : tree.source.sourceRootPath,
       sourceType: tree.source.sourceType,
+      treeHash:
+        tree.source.kind === "tree"
+          ? tree.source.treeHash
+          : hashCollectedSkillTree(tree),
     })),
   };
 }
@@ -797,11 +806,27 @@ async function writeStageRootOnce(args: WriteStageRootArgs): Promise<string> {
   const key = stageRootWriteKey(args);
   const pending = pendingStageRootWrites.get(key);
   if (pending) {
-    return pending;
+    try {
+      return await pending;
+    } catch {
+      const stageRootPath = resolveStageRootPath(
+        args.dataDir,
+        args.catalogHash,
+      );
+      if (await isStageRootComplete(stageRootPath)) {
+        return stageRootPath;
+      }
+    }
+  }
+  const existing = pendingStageRootWrites.get(key);
+  if (existing) {
+    return existing;
   }
 
   const write = writeStageRoot(args).finally(() => {
-    pendingStageRootWrites.delete(key);
+    if (pendingStageRootWrites.get(key) === write) {
+      pendingStageRootWrites.delete(key);
+    }
   });
   pendingStageRootWrites.set(key, write);
   return write;
@@ -874,14 +899,7 @@ export async function hashInstalledSkillDirectory(args: {
       sourceRootPath: args.skillDirectoryPath,
       skillFilePath: path.join(args.skillDirectoryPath, SKILL_FILE_NAME),
     });
-    return hashSkillTreeFiles(
-      tree.files.map((file) => ({
-        path: file.relativePath,
-        mode: file.mode,
-        sizeBytes: file.sizeBytes,
-        sha256: file.contentSha256,
-      })),
-    );
+    return hashCollectedSkillTree(tree);
   } catch {
     return null;
   }
