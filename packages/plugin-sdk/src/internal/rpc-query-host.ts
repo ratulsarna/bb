@@ -156,6 +156,7 @@ async function callRpc(
 // arrive during a tagged read wait for it to settle, so a read whose response
 // never arrives would otherwise keep its query stale until the page reloads.
 export const RPC_READ_TIMEOUT_MS = 75_000;
+export const TAGGED_RPC_STALE_TIME_MS = 5 * 60_000;
 
 async function readRpc(
   host: RpcQueryHost,
@@ -319,7 +320,7 @@ function rpcFreshnessOptions<
     hasResponseTags(data) && (host.isRealtimeConnected?.() ?? true);
   return {
     staleTime: (query: Query<Data, Error, Data, readonly unknown[]>) => {
-      if (isFreshByTags(query.state.data)) return Infinity;
+      if (isFreshByTags(query.state.data)) return TAGGED_RPC_STALE_TIME_MS;
       const fallback = host.queryClient.getDefaultOptions().queries?.staleTime;
       if (typeof fallback === "function") {
         return fallback(

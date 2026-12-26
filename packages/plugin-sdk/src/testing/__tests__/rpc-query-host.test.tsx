@@ -16,6 +16,7 @@ import { invalidateTags, pluginTagScope } from "@bb/query-tags";
 import {
   createRpcQueryHooks,
   RPC_READ_TIMEOUT_MS,
+  TAGGED_RPC_STALE_TIME_MS,
 } from "../../internal/rpc-query-host.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -851,8 +852,31 @@ it("avoids redundant focus and panel-switch refetches for tag-backed RPC queries
       });
       expect(secondMount.result.current.tagged.data).toEqual({ version: 5 });
       expect(secondMount.result.current.keyed.data).toEqual({ a: 5 });
+
+      connected = true;
+      version = 6;
+      await act(() =>
+        vi.advanceTimersByTimeAsync(TAGGED_RPC_STALE_TIME_MS + 1),
+      );
+      await act(async () => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(secondMount.result.current.tagged.data).toEqual({ version: 5 });
+      expect(secondMount.result.current.keyed.data).toEqual({ a: 5 });
     } finally {
       secondMount.unmount();
+    }
+
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const thirdMount = renderPanel();
+    try {
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(thirdMount.result.current.tagged.data).toEqual({ version: 6 });
+      expect(thirdMount.result.current.keyed.data).toEqual({ a: 6 });
+    } finally {
+      thirdMount.unmount();
     }
   } finally {
     if (!firstUnmounted) firstMount.unmount();
