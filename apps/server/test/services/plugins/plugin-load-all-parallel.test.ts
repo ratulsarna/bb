@@ -1,9 +1,17 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   type DbConnection,
+  deleteInstalledPlugin,
   getInstalledPlugin,
   setInstalledPluginEnabled,
   upsertInstalledPlugin,
@@ -22,6 +30,7 @@ async function writePlugin(args: {
   id: string;
   serverSource: string;
   appSource?: string;
+  hostSource?: string;
 }): Promise<void> {
   await mkdir(args.rootDir, { recursive: true });
   await writeFile(
@@ -36,12 +45,16 @@ async function writePlugin(args: {
         branding: { icon: "Zap" },
         server: "./server.js",
         ...(args.appSource === undefined ? {} : { app: "./app.tsx" }),
+        ...(args.hostSource === undefined ? {} : { host: "./host.ts" }),
       },
     }),
   );
   await writeFile(join(args.rootDir, "server.js"), args.serverSource);
   if (args.appSource !== undefined) {
     await writeFile(join(args.rootDir, "app.tsx"), args.appSource);
+  }
+  if (args.hostSource !== undefined) {
+    await writeFile(join(args.rootDir, "host.ts"), args.hostSource);
   }
 }
 
@@ -318,4 +331,145 @@ describe("parallel loadAll preparation phase", () => {
     const activations = (await readFile(countFile, "utf8")).trim().split("\n");
     expect(activations).toEqual(["activated"]);
   }, 20_000);
+
+  it.skipIf(process.platform === "win32")(
+    "serializes mutable app and host rebuilds plus reads across two plugins sharing one canonical root",
+    async () => {
+      const sharedRoot = join(workDir, "shared-root");
+      const symlinkRoot = join(workDir, "shared-root-link");
+
+      await writePlugin({
+        rootDir: sharedRoot,
+        id: "shared-root",
+        serverSource: "export default function plugin() {}\n",
+        appSource: "export default function SharedApp() { return null; }\n",
+        hostSource:
+          'export default { experimental_apiVersion: 1, marker: "shared" };\n',
+      });
+      await symlink(sharedRoot, symlinkRoot);
+
+      registerPathPlugin(db, { id: "shared-a", rootDir: sharedRoot });
+      registerPathPlugin(db, { id: "shared-b", rootDir: symlinkRoot });
+
+      await runtime.loadAll();
+
+      expect(runtime.statuses.get("shared-a")?.status).toBe("running");
+      expect(runtime.statuses.get("shared-b")?.status).toBe("running");
+      expect(runtime.appBundles.get("shared-a")?.state.bundle).not.toBeNull();
+      expect(runtime.appBundles.get("shared-b")?.state.bundle).not.toBeNull();
+      expect(runtime.hostArtifacts.get("shared-a")?.digest).toBeTruthy();
+      expect(runtime.hostArtifacts.get("shared-b")?.digest).toBe(
+        runtime.hostArtifacts.get("shared-a")?.digest,
+      );
+    },
+    30_000,
+  );
+
+  it("does not clobber a mid-loadAll reload failure or resurrect an unloaded/uninstalled plugin", async () => {
+    const slowRoot = join(workDir, "aa-slow");
+    const reloadedRoot = join(workDir, "bb-reloaded");
+    const unloadedRoot = join(workDir, "cc-unloaded");
+    const removedRoot = join(workDir, "dd-removed");
+
+    await writePlugin({
+      rootDir: slowRoot,
+      id: "aa-slow",
+      serverSource: "export default function plugin() {}\n",
+      appSource: "export default function SlowApp() { return null; }\n",
+      hostSource: 'export default { experimental_apiVersion: 1, v: "slow" };\n',
+    });
+    await writePlugin({
+      rootDir: reloadedRoot,
+      id: "bb-reloaded",
+      serverSource: "export default function plugin() {}\n",
+    });
+    await writePlugin({
+      rootDir: unloadedRoot,
+      id: "cc-unloaded",
+      serverSource: "export default function plugin() {}\n",
+    });
+    await writePlugin({
+      rootDir: removedRoot,
+      id: "dd-removed",
+      serverSource: "export default function plugin() {}\n",
+    });
+
+    registerPathPlugin(db, { id: "aa-slow", rootDir: slowRoot });
+    registerPathPlugin(db, { id: "bb-reloaded", rootDir: reloadedRoot });
+    registerPathPlugin(db, { id: "cc-unloaded", rootDir: unloadedRoot });
+    registerPathPlugin(db, { id: "dd-removed", rootDir: removedRoot });
+
+    let releaseReloadGate!: () => void;
+    const reloadGateEntered = new Promise<void>((resolve) => {
+      void runtime.withLifecycleLock("aa-slow", async () => {
+        resolve();
+        await new Promise<void>((unlock) => {
+          releaseReloadGate = unlock;
+        });
+      });
+    });
+    await reloadGateEntered;
+
+    const loadAllPromise = runtime.loadAll();
+
+    await runtime.withLifecycleLock("bb-reloaded", async () => {
+      await writeFile(
+        join(reloadedRoot, "server.js"),
+        'export default function plugin() { throw new Error("reloaded failure"); }\n',
+      );
+      const current = getInstalledPlugin(db, "bb-reloaded");
+      if (current !== undefined) {
+        await runtime.loadOne(current);
+      }
+    });
+
+    await runtime.withLifecycleLock("cc-unloaded", async () => {
+      await runtime.disposeOne("cc-unloaded");
+    });
+
+    await runtime.withLifecycleLock("dd-removed", async () => {
+      deleteInstalledPlugin(db, "dd-removed");
+      await runtime.disposeOne("dd-removed");
+    });
+
+    releaseReloadGate();
+    await loadAllPromise;
+
+    expect(runtime.statuses.get("aa-slow")?.status).toBe("running");
+    expect(runtime.statuses.get("bb-reloaded")).toEqual({
+      status: "error",
+      detail: "reloaded failure",
+    });
+    expect(runtime.loaded.has("bb-reloaded")).toBe(false);
+    expect(runtime.loaded.has("cc-unloaded")).toBe(false);
+    expect(runtime.loaded.has("dd-removed")).toBe(false);
+  }, 30_000);
+
+  it("handles 12 concurrent stale server, app, and host rebuilds sharing one esbuild cache dir cleanly", async () => {
+    const count = 12;
+    const expectedIds: string[] = [];
+
+    for (let i = 0; i < count; i += 1) {
+      const id = `stress-${String(i).padStart(2, "0")}`;
+      expectedIds.push(id);
+      const rootDir = join(workDir, id);
+      await writePlugin({
+        rootDir,
+        id,
+        serverSource: `export default function plugin() { return ${i}; }\n`,
+        appSource: `export default function StressApp${i}() { return null; }\n`,
+        hostSource: `export default { experimental_apiVersion: 1, index: ${i} };\n`,
+      });
+      registerPathPlugin(db, { id, rootDir });
+    }
+
+    await runtime.loadAll();
+
+    expect([...runtime.loaded.keys()]).toEqual(expectedIds);
+    for (const id of expectedIds) {
+      expect(runtime.statuses.get(id)?.status).toBe("running");
+      expect(runtime.appBundles.get(id)?.state.bundle).not.toBeNull();
+      expect(runtime.hostArtifacts.get(id)?.digest).toBeTruthy();
+    }
+  }, 60_000);
 });

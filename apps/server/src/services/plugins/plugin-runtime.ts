@@ -462,6 +462,14 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
   const withPluginOperationLock = createKeyedLock<string>();
   const loadAttempts = new Map<string, AbortController>();
   const abandonedLoadWork = new Map<string, Set<Promise<unknown>>>();
+  const lifecycleGenerations = new Map<string, number>();
+
+  function bumpLifecycleGeneration(pluginId: string): void {
+    lifecycleGenerations.set(
+      pluginId,
+      (lifecycleGenerations.get(pluginId) ?? 0) + 1,
+    );
+  }
   const REGISTRATION_MUTATION_KEY = "plugin-registration-mutations";
   const builtinSourceWatchers: FSWatcher[] = [];
 
@@ -1486,49 +1494,53 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
         artifact: "app",
       })
     ) {
-      const buildProblem = await withArtifactLock(
-        `app:${row.rootDir}`,
-        async (): Promise<string | null> => {
+      return await withArtifactLock(
+        `app:${mutableRootDir(row.rootDir)}`,
+        async () => {
           const meta = await readPluginAppBundleMeta(row.rootDir);
           const sdkChanged = meta?.sdkVersion !== PLUGIN_SDK_VERSION;
           const sourceChanged =
             !sdkChanged && (await isMutableArtifactStale(row.rootDir, "app"));
-          if (!sdkChanged && !sourceChanged) return null;
-          const reason = sdkChanged
-            ? `built with SDK ${meta?.sdkVersion ?? "unknown"}, running SDK is ${PLUGIN_SDK_VERSION}`
-            : "plugin source is newer than dist/app.js";
-          pluginLog.info(row.id, `rebuilding frontend bundle (${reason})`);
-          try {
-            const app = await buildPluginApp(
-              row.rootDir,
-              deps.appVersion,
-              await getPluginBuildToolchain(deps),
-              { minify: true, hostProvidedZod: true },
-            );
-            logPluginBuildWarnings({
-              pluginLog,
-              pluginId: row.id,
-              warnings: app.migrationWarnings,
-            });
-            setDevBuildProblem(row.id, "frontend", null);
-            return null;
-          } catch (error) {
-            const message =
-              error instanceof Error ? error.message : String(error);
-            pluginLog.warn(
-              row.id,
-              `frontend bundle rebuild failed: ${message}`,
-            );
-            return `frontend bundle rebuild failed: ${message}`;
+          if (sdkChanged || sourceChanged) {
+            const reason = sdkChanged
+              ? `built with SDK ${meta?.sdkVersion ?? "unknown"}, running SDK is ${PLUGIN_SDK_VERSION}`
+              : "plugin source is newer than dist/app.js";
+            pluginLog.info(row.id, `rebuilding frontend bundle (${reason})`);
+            try {
+              const app = await buildPluginApp(
+                row.rootDir,
+                deps.appVersion,
+                await getPluginBuildToolchain(deps),
+                { minify: true, hostProvidedZod: true },
+              );
+              logPluginBuildWarnings({
+                pluginLog,
+                pluginId: row.id,
+                warnings: app.migrationWarnings,
+              });
+              setDevBuildProblem(row.id, "frontend", null);
+            } catch (error) {
+              const message =
+                error instanceof Error ? error.message : String(error);
+              pluginLog.warn(
+                row.id,
+                `frontend bundle rebuild failed: ${message}`,
+              );
+              return {
+                snapshot: {
+                  state: { hasApp: true, bundle: null },
+                  assets: null,
+                },
+                problem: `frontend bundle rebuild failed: ${message}`,
+              };
+            }
           }
+          return {
+            snapshot: await loadPluginAppBundle(row.id, row.rootDir),
+            problem: null,
+          };
         },
       );
-      if (buildProblem !== null) {
-        return {
-          snapshot: { state: { hasApp: true, bundle: null }, assets: null },
-          problem: buildProblem,
-        };
-      }
     }
     return {
       snapshot: await loadPluginAppBundle(row.id, row.rootDir),
@@ -1536,42 +1548,10 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
     };
   }
 
-  async function loadHostArtifactCandidate(
+  async function readHostArtifactSnapshot(
     row: InstalledPluginRow,
     manifest: PluginManifest,
-  ): Promise<PluginHostArtifactSnapshot | null> {
-    if (manifest.hostEntry === undefined) return null;
-    const kind = row.sourceKind;
-    if (
-      (kind === "path" || kind === "builtin") &&
-      !isPackagedBuiltinEntry({
-        kind,
-        manifest,
-        rootDir: row.rootDir,
-        artifact: "host",
-      })
-    ) {
-      await withArtifactLock(`host:${row.rootDir}`, async () => {
-        if (
-          !(await isMutablePluginHostReusable({
-            dataDir: deps.dataDir,
-            pluginId: row.id,
-            pluginVersion: manifest.version,
-            rootDir: row.rootDir,
-            bbVersion: deps.appVersion,
-          }))
-        ) {
-          await buildMutablePluginHost({
-            dataDir: deps.dataDir,
-            pluginId: row.id,
-            rootDir: row.rootDir,
-            bbVersion: deps.appVersion,
-            toolchain: await getPluginBuildToolchain(deps),
-          });
-          setDevBuildProblem(row.id, "host", null);
-        }
-      });
-    }
+  ): Promise<PluginHostArtifactSnapshot> {
     const jsPath = join(row.rootDir, "dist", "host.js");
     const metaPath = join(row.rootDir, "dist", "host.meta.json");
     const artifactStats = await stat(jsPath).catch((error) => {
@@ -1626,6 +1606,49 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
       digest,
       generation: randomUUID(),
     };
+  }
+
+  async function loadHostArtifactCandidate(
+    row: InstalledPluginRow,
+    manifest: PluginManifest,
+  ): Promise<PluginHostArtifactSnapshot | null> {
+    if (manifest.hostEntry === undefined) return null;
+    const kind = row.sourceKind;
+    if (
+      (kind === "path" || kind === "builtin") &&
+      !isPackagedBuiltinEntry({
+        kind,
+        manifest,
+        rootDir: row.rootDir,
+        artifact: "host",
+      })
+    ) {
+      return await withArtifactLock(
+        `host:${mutableRootDir(row.rootDir)}`,
+        async () => {
+          if (
+            !(await isMutablePluginHostReusable({
+              dataDir: deps.dataDir,
+              pluginId: row.id,
+              pluginVersion: manifest.version,
+              rootDir: row.rootDir,
+              bbVersion: deps.appVersion,
+            }))
+          ) {
+            await buildMutablePluginHost({
+              dataDir: deps.dataDir,
+              pluginId: row.id,
+              rootDir: row.rootDir,
+              bbVersion: deps.appVersion,
+              toolchain: await getPluginBuildToolchain(deps),
+            });
+            setDevBuildProblem(row.id, "host", null);
+          }
+          return await readHostArtifactSnapshot(row, manifest);
+        },
+      );
+    }
+    return await readHostArtifactSnapshot(row, manifest);
   }
 
   function abandonLoadWork(pluginId: string, work: Promise<unknown>): void {
@@ -1732,6 +1755,8 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
 
   type PreparedLoadAllEntry =
     | { kind: "already-loaded" }
+    | { kind: "superseded" }
+    | { kind: "stale-row" }
     | {
         kind: "not-runnable";
         identity: PreparedIdentity;
@@ -2073,6 +2098,7 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
   }
 
   async function loadOne(row: InstalledPluginRow): Promise<string | null> {
+    bumpLifecycleGeneration(row.id);
     const attempt = startLoadAttempt(row.id);
     try {
       return await loadOneAttempt(row, attempt);
@@ -2777,6 +2803,7 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
   }
 
   async function disposeOne(id: string): Promise<void> {
+    bumpLifecycleGeneration(id);
     disposeUnavailableProviderRegistrations(id);
     const plugin = loaded.get(id);
     if (!plugin) return;
@@ -2863,29 +2890,42 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
 
   async function prepareForLoadAll(
     row: InstalledPluginRow,
+    initialGeneration: number,
   ): Promise<PreparedLoadAllEntry> {
     return await withLifecycleLock(row.id, async () => {
+      if ((lifecycleGenerations.get(row.id) ?? 0) !== initialGeneration) {
+        return { kind: "superseded" };
+      }
       if (loaded.has(row.id)) return { kind: "already-loaded" };
-      const attempt = startLoadAttempt(row.id);
+      const current = getInstalledPlugin(deps.db, row.id);
+      if (current === undefined) return { kind: "superseded" };
+      if (!rowsMatchForPreparedLoad(row, current)) {
+        return { kind: "stale-row" };
+      }
+      const attempt = startLoadAttempt(current.id);
       try {
-        const held = await heldDetail(row);
-        if (held !== null || isSuppressedBySafeMode(row) || !row.enabled) {
+        const held = await heldDetail(current);
+        if (
+          held !== null ||
+          isSuppressedBySafeMode(current) ||
+          !current.enabled
+        ) {
           return {
             kind: "not-runnable",
-            identity: await readIdentity(row, attempt),
+            identity: await readIdentity(current, attempt),
             aborted: attempt.signal.aborted,
           };
         }
-        const hung = hungServices.get(row.id);
+        const hung = hungServices.get(current.id);
         if (hung !== undefined && hung.size > 0) {
           return {
             kind: "not-runnable",
-            identity: await readIdentity(row, attempt),
+            identity: await readIdentity(current, attempt),
             aborted: attempt.signal.aborted,
           };
         }
-        setStatus(row.id, "starting");
-        const prepared = await prepareRunnablePlugin(row, attempt, false);
+        setStatus(current.id, "starting");
+        const prepared = await prepareRunnablePlugin(current, attempt, false);
         return { kind: "prepared", prepared };
       } catch (error) {
         if (attempt.signal.aborted && error === attempt.signal.reason) {
@@ -2910,7 +2950,12 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
       a.id.localeCompare(b.id),
     );
     await withServerBridgesHeld(async () => {
-      const pendingRows = rows.filter((row) => !loaded.has(row.id));
+      const pendingRows = rows
+        .filter((row) => !loaded.has(row.id))
+        .map((row) => ({
+          row,
+          initialGeneration: lifecycleGenerations.get(row.id) ?? 0,
+        }));
       if (pendingRows.length === 0) return;
       const preparedSlots = pendingRows.map(() => {
         let resolveEntry!: (entry: PreparedLoadAllEntry) => void;
@@ -2931,21 +2976,27 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
             const index = nextIndex;
             nextIndex += 1;
             if (index >= pendingRows.length) return;
-            const row = pendingRows[index];
+            const pending = pendingRows[index];
             const slot = preparedSlots[index];
-            if (row === undefined || slot === undefined) return;
-            slot.resolve(await prepareForLoadAll(row));
+            if (pending === undefined || slot === undefined) return;
+            slot.resolve(
+              await prepareForLoadAll(pending.row, pending.initialGeneration),
+            );
           }
         }),
       );
       try {
         for (let index = 0; index < pendingRows.length; index += 1) {
-          const row = pendingRows[index];
+          const pending = pendingRows[index];
           const slot = preparedSlots[index];
-          if (row === undefined || slot === undefined) continue;
+          if (pending === undefined || slot === undefined) continue;
+          const { row, initialGeneration } = pending;
           const entry = await slot.promise;
           if (loaded.has(row.id)) continue;
           await withLifecycleLock(row.id, async () => {
+            if ((lifecycleGenerations.get(row.id) ?? 0) !== initialGeneration) {
+              return;
+            }
             if (loaded.has(row.id)) return;
             const current = getInstalledPlugin(deps.db, row.id);
             if (current === undefined) return;
@@ -2953,7 +3004,10 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
               await loadOne(current);
               return;
             }
-            if (entry.kind === "already-loaded") {
+            if (entry.kind === "superseded") {
+              return;
+            }
+            if (entry.kind === "stale-row" || entry.kind === "already-loaded") {
               await loadOne(current);
               return;
             }
