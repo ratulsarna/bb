@@ -374,6 +374,15 @@ export function taggedStructuralSharing(
       : replaceEqualDeep(previous, next);
 }
 
+export function getTaggedReadDataForQuery<Data>(
+  query: Query,
+): Data | undefined {
+  const state = predictions.get(query);
+  return (state === undefined ? query.state.data : state.base) as
+    | Data
+    | undefined;
+}
+
 export function getTaggedReadData<Data>(
   client: QueryClient,
   queryKey: QueryKey,
@@ -381,10 +390,9 @@ export function getTaggedReadData<Data>(
   const query = client
     .getQueryCache()
     .get(client.defaultQueryOptions({ queryKey }).queryHash);
-  const state = query === undefined ? undefined : predictions.get(query);
-  return (state === undefined ? query?.state.data : state.base) as
-    | Data
-    | undefined;
+  return query === undefined
+    ? undefined
+    : getTaggedReadDataForQuery<Data>(query);
 }
 
 function isKeyedUpdate(

@@ -31,6 +31,7 @@ import {
   beginOptimisticMutation,
   subscribeOptimisticQuery,
   getTaggedReadData,
+  getTaggedReadDataForQuery,
   markTaggedQueryMeta,
   commitTaggedReadReceipt,
   taggedStructuralSharing,
@@ -92,11 +93,188 @@ export interface TaggedMutationOutcome<Result> {
 const registrations = new WeakMap<object, TaggedQueryRegistration<unknown>>();
 const reads = new WeakMap<object, { tags: Set<string>; restart: boolean }>();
 
+interface ScopeTagIndex {
+  allQueries: Set<Query>;
+  byTag: Map<string, Set<Query>>;
+  noDataQueries: Set<Query>;
+  pendingReadQueries: Set<Query>;
+}
+
+interface IndexedQueryRecord {
+  scope: string;
+  data: unknown;
+  hasData: boolean;
+  tags: Set<string>;
+}
+
+interface ClientTagIndex {
+  scopes: Map<string, ScopeTagIndex>;
+  records: Map<Query, IndexedQueryRecord>;
+}
+
+const tagIndexes = new WeakMap<QueryClient, ClientTagIndex>();
+
+function getOrCreateScopeIndex(
+  index: ClientTagIndex,
+  scope: string,
+): ScopeTagIndex {
+  let scopeIndex = index.scopes.get(scope);
+  if (scopeIndex === undefined) {
+    scopeIndex = {
+      allQueries: new Set(),
+      byTag: new Map(),
+      noDataQueries: new Set(),
+      pendingReadQueries: new Set(),
+    };
+    index.scopes.set(scope, scopeIndex);
+  }
+  return scopeIndex;
+}
+
+function cleanupScopeIfEmpty(
+  index: ClientTagIndex,
+  scope: string,
+  scopeIndex: ScopeTagIndex,
+): void {
+  if (
+    scopeIndex.allQueries.size === 0 &&
+    scopeIndex.pendingReadQueries.size === 0
+  ) {
+    index.scopes.delete(scope);
+  }
+}
+
+function addQueryTag(
+  scopeIndex: ScopeTagIndex,
+  tag: string,
+  query: Query,
+): void {
+  let queries = scopeIndex.byTag.get(tag);
+  if (queries === undefined) {
+    queries = new Set();
+    scopeIndex.byTag.set(tag, queries);
+  }
+  queries.add(query);
+}
+
+function removeQueryTag(
+  scopeIndex: ScopeTagIndex,
+  tag: string,
+  query: Query,
+): void {
+  const queries = scopeIndex.byTag.get(tag);
+  if (queries === undefined) return;
+  queries.delete(query);
+  if (queries.size === 0) scopeIndex.byTag.delete(tag);
+}
+
+function removeQueryFromIndex(index: ClientTagIndex, query: Query): void {
+  const record = index.records.get(query);
+  if (record === undefined) return;
+  index.records.delete(query);
+  const scopeIndex = index.scopes.get(record.scope);
+  if (scopeIndex === undefined) return;
+  scopeIndex.allQueries.delete(query);
+  scopeIndex.noDataQueries.delete(query);
+  scopeIndex.pendingReadQueries.delete(query);
+  for (const tag of record.tags) removeQueryTag(scopeIndex, tag, query);
+  cleanupScopeIfEmpty(index, record.scope, scopeIndex);
+}
+
+function syncQueryInIndex(index: ClientTagIndex, query: Query): void {
+  const registration = registrationOf(query);
+  if (registration === undefined) {
+    removeQueryFromIndex(index, query);
+    return;
+  }
+  const data = getTaggedReadDataForQuery(query);
+  const hasData = data !== undefined;
+  const existing = index.records.get(query);
+  if (
+    existing !== undefined &&
+    existing.scope === registration.scope &&
+    existing.hasData === hasData &&
+    Object.is(existing.data, data)
+  ) {
+    return;
+  }
+  const scopeChanged =
+    existing !== undefined && existing.scope !== registration.scope;
+  if (scopeChanged) removeQueryFromIndex(index, query);
+  const scopeIndex = getOrCreateScopeIndex(index, registration.scope);
+  if (existing === undefined || scopeChanged) {
+    const nextTags = hasData
+      ? new Set(registration.tagsOf(data))
+      : new Set<string>();
+    scopeIndex.allQueries.add(query);
+    if (!hasData) scopeIndex.noDataQueries.add(query);
+    else for (const tag of nextTags) addQueryTag(scopeIndex, tag, query);
+    if (reads.has(query)) scopeIndex.pendingReadQueries.add(query);
+    index.records.set(query, {
+      scope: registration.scope,
+      data,
+      hasData,
+      tags: nextTags,
+    });
+    return;
+  }
+  if (existing.hasData && !hasData) {
+    for (const tag of existing.tags) removeQueryTag(scopeIndex, tag, query);
+    existing.tags.clear();
+    scopeIndex.noDataQueries.add(query);
+  } else if (!existing.hasData && hasData) {
+    scopeIndex.noDataQueries.delete(query);
+    const nextTags = new Set(registration.tagsOf(data));
+    for (const tag of nextTags) addQueryTag(scopeIndex, tag, query);
+    existing.tags = nextTags;
+  } else {
+    const nextTags = new Set(registration.tagsOf(data));
+    for (const tag of existing.tags) {
+      if (!nextTags.has(tag)) removeQueryTag(scopeIndex, tag, query);
+    }
+    for (const tag of nextTags) {
+      if (!existing.tags.has(tag)) addQueryTag(scopeIndex, tag, query);
+    }
+    existing.tags = nextTags;
+  }
+  existing.data = data;
+  existing.hasData = hasData;
+}
+
+function ensureTagIndex(client: QueryClient): ClientTagIndex {
+  const existing = tagIndexes.get(client);
+  if (existing !== undefined) return existing;
+  const index: ClientTagIndex = {
+    scopes: new Map(),
+    records: new Map(),
+  };
+  tagIndexes.set(client, index);
+  for (const query of client.getQueryCache().getAll()) {
+    syncQueryInIndex(index, query);
+  }
+  client.getQueryCache().subscribe((event) => {
+    if (event.type === "removed") {
+      removeQueryFromIndex(index, event.query);
+      return;
+    }
+    if (
+      event.type === "added" ||
+      event.type === "updated" ||
+      event.type === "observerAdded" ||
+      event.type === "observerOptionsUpdated"
+    ) {
+      syncQueryInIndex(index, event.query);
+    }
+  });
+  return index;
+}
+
 export function taggedQueryOptions<Data>(
   client: QueryClient,
   queryKey: QueryKey,
   registration: TaggedQueryRegistration<Data>,
 ) {
+  ensureTagIndex(client);
   const meta = {};
   markTaggedQueryMeta(meta);
   registrations.set(meta, {
@@ -121,14 +299,21 @@ export async function runTaggedRead<Data>(
   queryKey: QueryKey,
   read: () => Promise<Data>,
 ): Promise<Data> {
+  const index = ensureTagIndex(client);
   const query = client
     .getQueryCache()
     .get(client.defaultQueryOptions({ queryKey }).queryHash);
   if (query === undefined) return read();
   const registration = registrationOf(query);
+  syncQueryInIndex(index, query);
   for (;;) {
     const pending = { tags: new Set<string>(), restart: false };
     reads.set(query, pending);
+    const scopeIndex =
+      registration === undefined
+        ? undefined
+        : getOrCreateScopeIndex(index, registration.scope);
+    scopeIndex?.pendingReadQueries.add(query);
     const started = tick();
     try {
       const result = await read();
@@ -143,7 +328,13 @@ export async function runTaggedRead<Data>(
       if (pending.restart) continue;
       throw error;
     } finally {
-      if (reads.get(query) === pending) reads.delete(query);
+      if (reads.get(query) === pending) {
+        reads.delete(query);
+        if (scopeIndex !== undefined && registration !== undefined) {
+          scopeIndex.pendingReadQueries.delete(query);
+          cleanupScopeIfEmpty(index, registration.scope, scopeIndex);
+        }
+      }
     }
   }
 }
@@ -154,26 +345,22 @@ export async function invalidateTags(
   tags: readonly string[] | null,
 ): Promise<void> {
   if (tags?.length === 0) return;
+  const scopeIndex = ensureTagIndex(client).scopes.get(scope);
+  if (scopeIndex === undefined) return;
   const matched = new Set<Query>();
   const pendingReads: Promise<unknown>[] = [];
-  for (const query of client.getQueryCache().getAll()) {
-    const registration = registrationOf(query);
-    if (registration?.scope !== scope) continue;
-    const pending = reads.get(query);
-    const data = getTaggedReadData(client, query.queryKey);
-    const matches =
-      tags === null ||
-      (data === undefined && pending === undefined) ||
-      (data !== undefined &&
-        registration.tagsOf(data).some((tag) => tags.includes(tag)));
-    if (matches) registration.onInvalidate?.(data, tags);
-    if (pending !== undefined) {
-      if (matches) pending.restart = true;
-      else for (const tag of tags ?? []) pending.tags.add(tag);
-      if (query.isActive() && query.promise !== undefined)
-        pendingReads.push(query.promise);
-    }
-    if (matches) {
+  if (tags === null) {
+    for (const query of [...scopeIndex.allQueries]) {
+      const registration = registrationOf(query);
+      if (registration?.scope !== scope) continue;
+      const pending = reads.get(query);
+      const data = getTaggedReadDataForQuery(query);
+      registration.onInvalidate?.(data, null);
+      if (pending !== undefined) {
+        pending.restart = true;
+        if (query.isActive() && query.promise !== undefined)
+          pendingReads.push(query.promise);
+      }
       matched.add(query);
       if (
         pending === undefined &&
@@ -189,14 +376,60 @@ export async function invalidateTags(
         pendingReads.push(query.promise.then(refetch, refetch));
       }
     }
+  } else {
+    for (const tag of tags) {
+      const queries = scopeIndex.byTag.get(tag);
+      if (queries === undefined) continue;
+      for (const query of queries) matched.add(query);
+    }
+    for (const query of scopeIndex.noDataQueries) {
+      if (!reads.has(query)) matched.add(query);
+    }
+    for (const query of matched) {
+      const registration = registrationOf(query);
+      if (registration?.scope !== scope) {
+        matched.delete(query);
+        continue;
+      }
+      const pending = reads.get(query);
+      const data = getTaggedReadDataForQuery(query);
+      registration.onInvalidate?.(data, tags);
+      if (pending !== undefined) {
+        pending.restart = true;
+        if (query.isActive() && query.promise !== undefined)
+          pendingReads.push(query.promise);
+      } else if (
+        query.isActive() &&
+        query.state.fetchStatus === "fetching" &&
+        query.promise !== undefined
+      ) {
+        const refetch = () =>
+          client.invalidateQueries(
+            { predicate: (candidate) => candidate === query },
+            { cancelRefetch: false },
+          );
+        pendingReads.push(query.promise.then(refetch, refetch));
+      }
+    }
+    for (const query of [...scopeIndex.pendingReadQueries]) {
+      if (matched.has(query)) continue;
+      const pending = reads.get(query);
+      if (pending === undefined) continue;
+      for (const tag of tags) pending.tags.add(tag);
+      if (query.isActive() && query.promise !== undefined)
+        pendingReads.push(query.promise);
+    }
   }
-  await Promise.allSettled([
-    client.invalidateQueries(
-      { predicate: (query) => matched.has(query) },
-      { cancelRefetch: false },
-    ),
-    ...pendingReads,
-  ]);
+  const tasks: Promise<unknown>[] = [...pendingReads];
+  if (matched.size > 0) {
+    tasks.push(
+      client.invalidateQueries(
+        { predicate: (query) => matched.has(query) },
+        { cancelRefetch: false },
+      ),
+    );
+  }
+  if (tasks.length > 0) await Promise.allSettled(tasks);
 }
 
 async function executeTaggedMutation<Result>(
@@ -350,8 +583,22 @@ export function createTaggedKeyedQueryOwner<Value>(options: {
   scope: string;
   collection: KeyedCollection<unknown>;
   read(keys: readonly string[]): Promise<KeyedData<Value>>;
+  staleTime?: UseQueryOptions<KeyedData<Value>>["staleTime"];
+  refetchOnWindowFocus?: UseQueryOptions<
+    KeyedData<Value>
+  >["refetchOnWindowFocus"];
+  refetchOnReconnect?: UseQueryOptions<KeyedData<Value>>["refetchOnReconnect"];
 }) {
-  const { client, queryKey, scope, collection, read } = options;
+  const {
+    client,
+    queryKey,
+    scope,
+    collection,
+    read,
+    staleTime,
+    refetchOnWindowFocus,
+    refetchOnReconnect,
+  } = options;
   registerKeyedView(client, queryKey, keyedRowsView(collection));
   const keys = new Map<string, number>();
   let readingKeys = new Set<string>();
@@ -379,6 +626,9 @@ export function createTaggedKeyedQueryOwner<Value>(options: {
     });
   const observer = new QueryObserver<KeyedData<Value>>(client, {
     queryKey,
+    ...(staleTime === undefined ? {} : { staleTime }),
+    ...(refetchOnWindowFocus === undefined ? {} : { refetchOnWindowFocus }),
+    ...(refetchOnReconnect === undefined ? {} : { refetchOnReconnect }),
     ...taggedQueryOptions(client, queryKey, {
       scope,
       tagsOf: (data: KeyedData<Value>) => [
@@ -386,15 +636,16 @@ export function createTaggedKeyedQueryOwner<Value>(options: {
         ...Object.values(data.keyTags).flat(),
       ],
       onInvalidate: (data, tags) => {
-        if (
-          tags === null ||
-          data === undefined ||
-          data.tags.some((tag) => tags.includes(tag))
-        ) {
+        if (tags === null || data === undefined) {
+          refreshAll = true;
+          return;
+        }
+        const tagSet = new Set(tags);
+        if (data.tags.some((tag) => tagSet.has(tag))) {
           refreshAll = true;
         } else {
           for (const [key, ownTags] of Object.entries(data.keyTags))
-            if (ownTags.some((tag) => tags.includes(tag))) dirtyKeys.add(key);
+            if (ownTags.some((tag) => tagSet.has(tag))) dirtyKeys.add(key);
         }
       },
     }),

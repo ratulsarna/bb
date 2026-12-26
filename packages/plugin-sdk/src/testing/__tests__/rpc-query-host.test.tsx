@@ -7,11 +7,16 @@ import {
   renderHook,
   waitFor,
 } from "@testing-library/react";
-import { QueryClient } from "@tanstack/react-query";
+import {
+  focusManager,
+  onlineManager,
+  QueryClient,
+} from "@tanstack/react-query";
 import { invalidateTags, pluginTagScope } from "@bb/query-tags";
 import {
   createRpcQueryHooks,
   RPC_READ_TIMEOUT_MS,
+  TAGGED_RPC_STALE_TIME_MS,
 } from "../../internal/rpc-query-host.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -706,4 +711,179 @@ it("abandons a keyed read whose response never arrives and rereads for changes i
     probe.unmount();
     client.clear();
   }
+});
+
+it("avoids redundant focus and panel-switch refetches for tag-backed RPC queries while preserving invalidation, reconnect, untagged, and offline behavior", async () => {
+  vi.useFakeTimers();
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false,
+        staleTime: 2_000,
+        refetchOnWindowFocus: true,
+        refetchOnReconnect: true,
+      },
+    },
+  });
+  let connected = true;
+  let version = 1;
+  const calls: string[] = [];
+  let activeSubscriptions = 0;
+  const host = {
+    pluginId: "demo",
+    queryClient: client,
+    isRealtimeConnected: () => connected,
+    subscribe: () => {
+      activeSubscriptions += 1;
+      return () => {
+        activeSubscriptions -= 1;
+      };
+    },
+    call: async (_plugin: string, method: string, input: unknown) => {
+      calls.push(method);
+      if (method === "keyed") {
+        const { keys } = input as { keys: string[] };
+        return Object.fromEntries(keys.map((key) => [key, version]));
+      }
+      return { version };
+    },
+  };
+  const contract = defineRpcContract({
+    tagged: {
+      input: z.null(),
+      output: z.object({ version: z.number() }),
+      tags: () => ["panel:main"],
+    },
+    untagged: {
+      input: z.null(),
+      output: z.object({ version: z.number() }),
+    },
+    keyed: {
+      input: z.object({ keys: z.array(z.string()) }),
+      output: z.record(z.string(), z.number()),
+      keyTags: (key) => [`row:${key}`],
+    },
+  });
+  const hooks = createRpcQueryHooks(() => host);
+  const renderPanel = () =>
+    renderHook(() => ({
+      tagged: hooks.experimental_useRpcQuery({
+        contract,
+        method: "tagged",
+        input: null,
+      }),
+      untagged: hooks.experimental_useRpcQuery({
+        contract,
+        method: "untagged",
+        input: null,
+      }),
+      keyed: hooks.experimental_useRpcKeyedQuery({
+        contract,
+        method: "keyed",
+        keys: ["a"],
+      }),
+    }));
+
+  client.mount();
+  let firstUnmounted = false;
+  const firstMount = renderPanel();
+  try {
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(firstMount.result.current.tagged.data).toEqual({ version: 1 });
+    expect(firstMount.result.current.untagged.data).toEqual({ version: 1 });
+    expect(firstMount.result.current.keyed.data).toEqual({ a: 1 });
+    expect(calls.filter((m) => m === "tagged")).toHaveLength(1);
+    expect(calls.filter((m) => m === "untagged")).toHaveLength(1);
+    expect(calls.filter((m) => m === "keyed")).toHaveLength(1);
+
+    version = 2;
+    await act(() => vi.advanceTimersByTimeAsync(2_500));
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(calls.filter((m) => m === "tagged")).toHaveLength(1);
+    expect(calls.filter((m) => m === "keyed")).toHaveLength(1);
+    expect(calls.filter((m) => m === "untagged")).toHaveLength(2);
+
+    firstMount.unmount();
+    firstUnmounted = true;
+    expect(activeSubscriptions).toBeGreaterThan(0);
+    await act(() => vi.advanceTimersByTimeAsync(2_500));
+
+    const secondMount = renderPanel();
+    try {
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(calls.filter((m) => m === "tagged")).toHaveLength(1);
+      expect(calls.filter((m) => m === "keyed")).toHaveLength(1);
+      expect(calls.filter((m) => m === "untagged")).toHaveLength(3);
+
+      version = 3;
+      await act(async () => {
+        await invalidateTags(client, pluginTagScope("demo"), [
+          "panel:main",
+          "row:a",
+        ]);
+      });
+      expect(secondMount.result.current.tagged.data).toEqual({ version: 3 });
+      expect(secondMount.result.current.keyed.data).toEqual({ a: 3 });
+      expect(calls.filter((m) => m === "tagged")).toHaveLength(2);
+      expect(calls.filter((m) => m === "keyed")).toHaveLength(2);
+
+      version = 4;
+      await act(async () => {
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(secondMount.result.current.tagged.data).toEqual({ version: 4 });
+      expect(secondMount.result.current.keyed.data).toEqual({ a: 4 });
+      expect(calls.filter((m) => m === "tagged")).toHaveLength(3);
+      expect(calls.filter((m) => m === "keyed")).toHaveLength(3);
+
+      connected = false;
+      version = 5;
+      await act(() => vi.advanceTimersByTimeAsync(2_500));
+      await act(async () => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(secondMount.result.current.tagged.data).toEqual({ version: 5 });
+      expect(secondMount.result.current.keyed.data).toEqual({ a: 5 });
+
+      connected = true;
+      version = 6;
+      await act(() =>
+        vi.advanceTimersByTimeAsync(TAGGED_RPC_STALE_TIME_MS + 1),
+      );
+      await act(async () => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(secondMount.result.current.tagged.data).toEqual({ version: 5 });
+      expect(secondMount.result.current.keyed.data).toEqual({ a: 5 });
+    } finally {
+      secondMount.unmount();
+    }
+
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const thirdMount = renderPanel();
+    try {
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(thirdMount.result.current.tagged.data).toEqual({ version: 6 });
+      expect(thirdMount.result.current.keyed.data).toEqual({ a: 6 });
+    } finally {
+      thirdMount.unmount();
+    }
+  } finally {
+    if (!firstUnmounted) firstMount.unmount();
+    focusManager.setFocused(undefined);
+    onlineManager.setOnline(true);
+    client.unmount();
+    client.clear();
+  }
+  expect(activeSubscriptions).toBe(0);
 });

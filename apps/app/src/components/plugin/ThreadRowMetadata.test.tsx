@@ -31,7 +31,9 @@ const archivedThread = toPluginSidebarThread(
 );
 
 function item(label: string) {
-  return function Item({ thread }: ExperimentalThreadRowMetadataProps<unknown>) {
+  return function Item({
+    thread,
+  }: ExperimentalThreadRowMetadataProps<unknown>) {
     return <span data-testid={label}>{thread.id}</span>;
   };
 }
@@ -105,7 +107,11 @@ describe("thread row metadata", () => {
     const line = render(<ThreadRowMetadata thread={archivedThread} />);
     expect(screen.queryByTestId("badge")).toBeNull();
     await act(async () => {});
-    expect(calls.at(-1)).toEqual([thread.id, otherThread.id, archivedThread.id]);
+    expect(calls.at(-1)).toEqual([
+      thread.id,
+      otherThread.id,
+      archivedThread.id,
+    ]);
     expect(screen.getByTestId("badge").textContent).toBe("pr:thr_archived");
 
     line.unmount();
@@ -133,12 +139,175 @@ describe("thread row metadata", () => {
     );
     const { row } = renderRow();
     const container = row.querySelector("[data-thread-row-metadata]")!;
-    expect(container.hasAttribute("data-has-items")).toBe(false);
+    expect(container.className).toContain(
+      "has-[>[data-bb-plugin-root]:not(:empty)]:flex",
+    );
+    expect(
+      [...container.querySelectorAll(":scope > [data-bb-plugin-root]")].some(
+        (root) => root.hasChildNodes(),
+      ),
+    ).toBe(false);
     await act(async () => {
       vi.advanceTimersByTime(50);
     });
     expect(screen.getByTestId("late")).toBeTruthy();
-    expect(container.hasAttribute("data-has-items")).toBe(true);
+    expect(
+      [...container.querySelectorAll(":scope > [data-bb-plugin-root]")].some(
+        (root) => root.hasChildNodes(),
+      ),
+    ).toBe(true);
+  });
+
+  it("re-renders only the affected row when a single thread's collected data changes and creates no MutationObservers", async () => {
+    const observeSpy = vi.spyOn(globalThis, "MutationObserver");
+    const renderCounts = new Map<string, number>();
+    const setters: { rows?: (next: Record<string, string>) => void } = {};
+    function useData() {
+      const [rows, setState] = useState<Record<string, string>>({
+        [thread.id]: "pr:1",
+        [otherThread.id]: "pr:2",
+      });
+      useEffect(() => {
+        setters.rows = setState;
+      }, []);
+      return rows;
+    }
+    function Badge({
+      thread: rowThread,
+      data,
+    }: ExperimentalThreadRowMetadataProps<unknown>) {
+      renderCounts.set(rowThread.id, (renderCounts.get(rowThread.id) ?? 0) + 1);
+      const record = data as Record<string, string> | undefined;
+      const value = record?.[rowThread.id];
+      return value ? (
+        <span data-testid={`badge-${rowThread.id}`}>{value}</span>
+      ) : null;
+    }
+    setPluginSlotRegistrations(
+      "demo",
+      makePluginRegistrationSet({
+        threadRowMetadata: [{ id: "scoped", useData, component: Badge }],
+      }),
+    );
+    render(
+      <>
+        <ThreadRowMetadataCollectorsView />
+        <ThreadRowMetadata thread={thread} />
+        <ThreadRowMetadata thread={otherThread} />
+      </>,
+    );
+    await act(async () => {});
+    expect(screen.getByTestId(`badge-${thread.id}`).textContent).toBe("pr:1");
+    expect(screen.getByTestId(`badge-${otherThread.id}`).textContent).toBe(
+      "pr:2",
+    );
+    expect(observeSpy).not.toHaveBeenCalled();
+
+    renderCounts.clear();
+    await act(async () => {
+      setters.rows?.({
+        [thread.id]: "pr:1-updated",
+        [otherThread.id]: "pr:2",
+      });
+    });
+    await act(async () => {});
+    expect(screen.getByTestId(`badge-${thread.id}`).textContent).toBe(
+      "pr:1-updated",
+    );
+    expect(renderCounts.get(thread.id)).toBe(1);
+    expect(renderCounts.get(otherThread.id)).toBeUndefined();
+    observeSpy.mockRestore();
+  });
+
+  it("scopes Map updates per row and still updates rows that enumerate all collected keys", async () => {
+    const mapRenderCounts = new Map<string, number>();
+    const setters: {
+      map?: (next: Map<string, string>) => void;
+      record?: (next: Record<string, string>) => void;
+    } = {};
+    function useMapData() {
+      const [rows, setState] = useState(
+        () =>
+          new Map<string, string>([
+            [thread.id, "m1"],
+            [otherThread.id, "m2"],
+          ]),
+      );
+      useEffect(() => {
+        setters.map = setState;
+      }, []);
+      return rows;
+    }
+    function MapBadge({
+      thread: rowThread,
+      data,
+    }: ExperimentalThreadRowMetadataProps<unknown>) {
+      mapRenderCounts.set(
+        rowThread.id,
+        (mapRenderCounts.get(rowThread.id) ?? 0) + 1,
+      );
+      const label = data instanceof Map ? data.get(rowThread.id) : undefined;
+      return label ? (
+        <span data-testid={`map-${rowThread.id}`}>{label}</span>
+      ) : null;
+    }
+    function useRecordData() {
+      const [rows, setState] = useState<Record<string, string>>({ a: "1" });
+      useEffect(() => {
+        setters.record = setState;
+      }, []);
+      return rows;
+    }
+    function EnumBadge({
+      thread: rowThread,
+      data,
+    }: ExperimentalThreadRowMetadataProps<unknown>) {
+      const count =
+        typeof data === "object" && data !== null
+          ? Object.keys(data).length
+          : 0;
+      return <span data-testid={`enum-${rowThread.id}`}>{count}</span>;
+    }
+    setPluginSlotRegistrations(
+      "demo",
+      makePluginRegistrationSet({
+        threadRowMetadata: [
+          { id: "map-slot", useData: useMapData, component: MapBadge },
+          { id: "enum-slot", useData: useRecordData, component: EnumBadge },
+        ],
+      }),
+    );
+    render(
+      <>
+        <ThreadRowMetadataCollectorsView />
+        <ThreadRowMetadata thread={thread} />
+        <ThreadRowMetadata thread={otherThread} />
+      </>,
+    );
+    await act(async () => {});
+    expect(screen.getByTestId(`map-${thread.id}`).textContent).toBe("m1");
+    expect(screen.getByTestId(`enum-${thread.id}`).textContent).toBe("1");
+
+    mapRenderCounts.clear();
+    await act(async () => {
+      setters.map?.(
+        new Map<string, string>([
+          [thread.id, "m1-next"],
+          [otherThread.id, "m2"],
+        ]),
+      );
+    });
+    await act(async () => {});
+    expect(screen.getByTestId(`map-${thread.id}`).textContent).toBe("m1-next");
+    expect(mapRenderCounts.get(thread.id)).toBe(1);
+    expect(mapRenderCounts.get(otherThread.id)).toBeUndefined();
+
+    await act(async () => {
+      setters.record?.({ a: "1", b: "2" });
+    });
+    await act(async () => {});
+    expect(screen.getByTestId(`enum-${thread.id}`).textContent).toBe("2");
+    expect(screen.getByTestId(`enum-${otherThread.id}`).textContent).toBe("2");
   });
 
   it("orders items, renders nothing without contributions, and drops only a crashing item", () => {

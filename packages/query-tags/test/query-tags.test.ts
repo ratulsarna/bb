@@ -1051,3 +1051,35 @@ it("keeps rows of keys nobody holds when a restarted observer refreshes the held
   });
   expect(reads.slice(0, 2)).toEqual([["a", "b"], ["c"]]);
 });
+
+it("keeps the inverted tag index accurate across tag updates and cache removals", async () => {
+  const client = setup();
+  let version = 1;
+  let currentTags = ["tag:old"];
+  const read = observe(client, "changing", async () => ({
+    value: version,
+    tags: currentTags,
+  }));
+  await vi.waitFor(() => expect(read.value()).toBe(1));
+
+  version = 2;
+  currentTags = ["tag:new"];
+  await invalidateTags(client, TEST_SCOPE, ["tag:old"]);
+  expect(read.value()).toBe(2);
+  expect(read.fn).toHaveBeenCalledTimes(2);
+
+  version = 3;
+  await invalidateTags(client, TEST_SCOPE, ["tag:old"]);
+  expect(read.value()).toBe(2);
+  expect(read.fn).toHaveBeenCalledTimes(2);
+
+  await invalidateTags(client, TEST_SCOPE, ["tag:new"]);
+  expect(read.value()).toBe(3);
+  expect(read.fn).toHaveBeenCalledTimes(3);
+
+  read.stop();
+  client.removeQueries({ queryKey: ["changing"] });
+  version = 4;
+  await invalidateTags(client, TEST_SCOPE, ["tag:new"]);
+  expect(read.fn).toHaveBeenCalledTimes(3);
+});
