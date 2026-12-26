@@ -612,6 +612,40 @@ describe("thread entity store", () => {
     expect(sidebarThread?.status).toBe("active");
     expect(sidebarThread?.updatedAt).toBe(50);
   });
+
+  it("rematerializes the writer view when an incoming partial thread omits a field stored on the entity", async () => {
+    const { queryClient } = createQueryClientTestHarness();
+    const listKey = threadListQueryKey({
+      projectId: "project-1",
+      archived: false,
+    });
+    await queryClient.fetchQuery({
+      queryKey: listKey,
+      queryFn: async () => [
+        entry("t1", { title: "Stored title", updatedAt: 10 }),
+      ],
+      staleTime: 0,
+    });
+
+    const partialIncoming = { ...entry("t1", { updatedAt: 20 }) } as Record<
+      string,
+      unknown
+    >;
+    delete partialIncoming.title;
+
+    await queryClient.fetchQuery({
+      queryKey: listKey,
+      queryFn: async () => [partialIncoming as unknown as ThreadListEntry],
+      staleTime: 0,
+    });
+
+    expect(
+      queryClient.getQueryData<ThreadListEntry[]>(listKey)?.[0]?.title,
+    ).toBe("Stored title");
+    expect(
+      queryClient.getQueryData<ThreadListEntry[]>(listKey)?.[0]?.updatedAt,
+    ).toBe(20);
+  });
 });
 
 function threadSubject(): KeyedStoreSubject {
