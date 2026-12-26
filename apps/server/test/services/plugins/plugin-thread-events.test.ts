@@ -1,9 +1,14 @@
-import { getLatestThreadSequence, getOwnerUserId } from "@bb/db";
+import { getLatestThreadSequence, getOwnerUserId, getThread } from "@bb/db";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { threadScope, turnScope } from "@bb/domain";
+import {
+  emitPluginThreadEvents,
+  setPluginThreadEventEmitter,
+} from "../../../src/services/plugins/plugin-thread-events.js";
+import { toThreadResponseFromThread } from "../../../src/services/threads/thread-runtime-display.js";
 import { moveThreadStatus } from "../../helpers/thread-status.js";
 import { beginProjectDeletion } from "../../../src/services/projects/project-deletion.js";
 import { createThreadRecord } from "../../../src/services/threads/thread-create-helpers.js";
@@ -981,6 +986,424 @@ describe("plugin thread lifecycle events", () => {
       expect(recorded).toHaveLength(1);
     } finally {
       delete globals.__disabledEvents;
+      await cleanup();
+    }
+  });
+
+  it("shares DTO and output/error assembly across paired terminal events and skips queries without listeners", async () => {
+    const recorded: Array<{ kind: string; payload: Record<string, unknown> }> =
+      [];
+    globals.__pairedTerminalEvents = recorded;
+    const { harness, cleanup } = await setUpPluginHarness(`
+      export default function plugin(bb: any) {
+        for (const kind of [
+          "thread.idle",
+          "thread.failed",
+          "thread.archived",
+          "thread.deleted",
+          "experimental_thread.settled",
+        ]) {
+          bb.events.on(kind, (payload: any) => {
+            (globalThis as any).__pairedTerminalEvents.push({ kind, payload });
+          });
+        }
+      }
+    `);
+    try {
+      const {
+        environment,
+        project,
+        thread: idleThread,
+      } = seedThreadFixture(harness, { thread: { status: "idle" } });
+      seedTurnStarted(harness.deps, {
+        threadId: idleThread.id,
+        environmentId: environment.id,
+        turnId: "turn-paired-idle",
+      });
+      seedEvent(harness.deps, {
+        threadId: idleThread.id,
+        environmentId: environment.id,
+        providerThreadId: "provider-paired",
+        scope: turnScope("turn-paired-idle"),
+        sequence: 2,
+        type: "item/completed",
+        data: {
+          item: {
+            type: "agentMessage",
+            id: "msg-paired",
+            text: "Shared output",
+          },
+        },
+      });
+      const failedThread = seedThread(harness.deps, {
+        projectId: project.id,
+        environmentId: environment.id,
+        status: "error",
+      });
+      seedEvent(harness.deps, {
+        threadId: failedThread.id,
+        environmentId: environment.id,
+        scope: threadScope(),
+        sequence: 1,
+        type: "system/error",
+        data: { code: "provider_process_exited", message: "shared failure" },
+      });
+      const archivedThread = seedThread(harness.deps, {
+        projectId: project.id,
+        environmentId: environment.id,
+        status: "idle",
+      });
+      harness.db.$client
+        .prepare("UPDATE threads SET archived_at = ? WHERE id = ?")
+        .run(Date.now(), archivedThread.id);
+      const deletedThread = seedThread(harness.deps, {
+        projectId: project.id,
+        environmentId: environment.id,
+        status: "idle",
+      });
+      harness.db.$client
+        .prepare("UPDATE threads SET deleted_at = ? WHERE id = ?")
+        .run(Date.now(), deletedThread.id);
+
+      const idleRow = getThread(harness.db, idleThread.id)!;
+      const failedRow = getThread(harness.db, failedThread.id)!;
+      const archivedRow = getThread(harness.db, archivedThread.id)!;
+      const deletedRow = getThread(harness.db, deletedThread.id)!;
+
+      let queryCount = 0;
+      const client = harness.db.$client as unknown as {
+        prepare: (sql: string) => Record<string, unknown>;
+      };
+      const originalPrepare = client.prepare.bind(client);
+      client.prepare = (sqlText: string) => {
+        const stmt = originalPrepare(sqlText);
+        for (const method of ["get", "all", "run", "iterate"] as const) {
+          const fn = stmt[method];
+          if (typeof fn === "function") {
+            stmt[method] = function wrapped(...args: unknown[]) {
+              queryCount += 1;
+              return (fn as (...a: unknown[]) => unknown).apply(this, args);
+            };
+          }
+        }
+        return stmt;
+      };
+
+      const measure = async (
+        emit: () => void,
+        expectedCount: number,
+      ): Promise<number> => {
+        queryCount = 0;
+        emit();
+        await vi.waitFor(() => expect(recorded).toHaveLength(expectedCount));
+        return queryCount;
+      };
+
+      const idleQueries = await measure(
+        () => harness.pluginService.events.emitThreadIdle(idleRow),
+        2,
+      );
+      expect(idleQueries).toBeLessThanOrEqual(6);
+      expect(recorded.slice(0, 2)).toEqual([
+        {
+          kind: "thread.idle",
+          payload: {
+            thread: expect.objectContaining({ id: idleRow.id }),
+            lastAssistantText: "Shared output",
+          },
+        },
+        {
+          kind: "experimental_thread.settled",
+          payload: {
+            outcome: "completed",
+            thread: expect.objectContaining({ id: idleRow.id }),
+            lastAssistantText: "Shared output",
+          },
+        },
+      ]);
+
+      const failedQueries = await measure(
+        () => harness.pluginService.events.emitThreadFailed(failedRow),
+        4,
+      );
+      expect(failedQueries).toBeLessThanOrEqual(9);
+      expect(recorded[2]?.payload.error).toBe("shared failure");
+      expect(recorded[3]?.payload).toMatchObject({
+        outcome: "failed",
+        error: "shared failure",
+      });
+
+      const archivedQueries = await measure(
+        () => harness.pluginService.events.emitThreadArchived(archivedRow),
+        6,
+      );
+      expect(archivedQueries).toBeLessThanOrEqual(3);
+
+      const deletedQueries = await measure(
+        () => harness.pluginService.events.emitThreadDeleted(deletedRow),
+        8,
+      );
+      expect(deletedQueries).toBeLessThanOrEqual(3);
+
+      await harness.pluginService.setEnabled("observer", false);
+      queryCount = 0;
+      harness.pluginService.events.emitThreadIdle(idleRow);
+      harness.pluginService.events.emitThreadFailed(failedRow);
+      harness.pluginService.events.emitThreadArchived(archivedRow);
+      harness.pluginService.events.emitThreadDeleted(deletedRow);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(queryCount).toBe(0);
+    } finally {
+      delete globals.__pairedTerminalEvents;
+      await cleanup();
+    }
+  });
+
+  it("batches experimental_thread.events across concurrent active threads with exact public payload shape", async () => {
+    const recorded: Array<{
+      keys: string[];
+      payload: { thread: Record<string, unknown>; sequence: number };
+    }> = [];
+    globals.__batchedThreadEvents = recorded;
+    const { harness, cleanup } = await setUpPluginHarness(`
+      export default function plugin(bb: any) {
+        bb.events.on("experimental_thread.events", (payload: any) => {
+          (globalThis as any).__batchedThreadEvents.push({
+            keys: Object.keys(payload),
+            payload,
+          });
+        });
+      }
+    `);
+    try {
+      const {
+        environment,
+        project,
+        thread: parent,
+      } = seedThreadFixture(harness, { thread: { status: "idle" } });
+      const activeThreads = Array.from({ length: 10 }, (_, index) => {
+        const thread = seedThread(harness.deps, {
+          projectId: project.id,
+          environmentId: environment.id,
+          parentThreadId: index < 3 ? parent.id : null,
+          providerId: index < 5 ? "codex" : "claude-code",
+          status: "active",
+        });
+        seedEvent(harness.deps, {
+          threadId: thread.id,
+          environmentId: environment.id,
+          providerThreadId: `prov-${index}`,
+          scope: turnScope(`turn-${index}`),
+          sequence: index + 1,
+          type: "item/agentMessage/delta",
+          data: { itemId: "item-1", delta: "hi" },
+        });
+        return thread;
+      });
+
+      let queryCount = 0;
+      const client = harness.db.$client as unknown as {
+        prepare: (sql: string) => Record<string, unknown>;
+      };
+      const originalPrepare = client.prepare.bind(client);
+      client.prepare = (sqlText: string) => {
+        const stmt = originalPrepare(sqlText);
+        for (const method of ["get", "all", "run", "iterate"] as const) {
+          const fn = stmt[method];
+          if (typeof fn === "function") {
+            stmt[method] = function wrapped(...args: unknown[]) {
+              queryCount += 1;
+              return (fn as (...a: unknown[]) => unknown).apply(this, args);
+            };
+          }
+        }
+        return stmt;
+      };
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        setPluginThreadEventEmitter(harness.pluginService.events);
+        for (const thread of activeThreads) {
+          emitPluginThreadEvents(thread.id);
+        }
+        queryCount = 0;
+        vi.advanceTimersByTime(1_000);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      await vi.waitFor(() => expect(recorded).toHaveLength(10));
+      expect(queryCount).toBeLessThanOrEqual(8);
+
+      for (let index = 0; index < activeThreads.length; index += 1) {
+        const entry = recorded[index]!;
+        const threadRow = getThread(harness.db, activeThreads[index]!.id)!;
+        expect(entry.keys).toEqual(["thread", "sequence"]);
+        expect(entry.payload.sequence).toBe(index + 1);
+        expect(entry.payload.thread).toEqual(
+          toThreadResponseFromThread(harness.deps, { thread: threadRow }),
+        );
+      }
+    } finally {
+      setPluginThreadEventEmitter(undefined);
+      delete globals.__batchedThreadEvents;
+      await cleanup();
+    }
+  });
+
+  it("exposes latestExtensionStateSequence metadata and skips filtered handlers and DTO builds on delta ticks", async () => {
+    const received: Array<{
+      threadId: string;
+      sequence: number;
+      extSeq: number | null;
+    }> = [];
+    globals.__filteredExtStateEvents = received;
+    const { harness, cleanup } = await setUpPluginHarness(`
+      const EXT_SEQ = Symbol.for("bb:internal:latestExtensionStateSequence");
+      const FILTER = Symbol.for("bb:internal:threadEventFilter");
+      export default function plugin(bb: any) {
+        const cursors = new Map<string, number>();
+        const matches = (payload: any) => {
+          if (payload.thread.providerId !== "codex") return false;
+          const extSeq = payload[EXT_SEQ];
+          if (extSeq === null) return false;
+          if (typeof extSeq === "number") {
+            const seen = cursors.get(payload.thread.id);
+            if (seen !== undefined && extSeq <= seen) return false;
+          }
+          return true;
+        };
+        const handler = (payload: any) => {
+          const extSeq = payload[EXT_SEQ];
+          if (typeof extSeq === "number") {
+            cursors.set(payload.thread.id, extSeq);
+          }
+          (globalThis as any).__filteredExtStateEvents.push({
+            threadId: payload.thread.id,
+            sequence: payload.sequence,
+            extSeq,
+          });
+        };
+        Object.defineProperty(handler, FILTER, {
+          value: matches,
+          enumerable: false,
+          configurable: true,
+        });
+        bb.events.on("experimental_thread.events", handler);
+      }
+    `);
+    try {
+      const {
+        environment,
+        project,
+        thread: codexThread,
+      } = seedThreadFixture(harness, {
+        thread: { status: "active", providerId: "codex" },
+      });
+      const claudeThread = seedThread(harness.deps, {
+        projectId: project.id,
+        environmentId: environment.id,
+        providerId: "claude-code",
+        status: "active",
+      });
+
+      let queryCount = 0;
+      const client = harness.db.$client as unknown as {
+        prepare: (sql: string) => Record<string, unknown>;
+      };
+      const originalPrepare = client.prepare.bind(client);
+      client.prepare = (sqlText: string) => {
+        const stmt = originalPrepare(sqlText);
+        for (const method of ["get", "all", "run", "iterate"] as const) {
+          const fn = stmt[method];
+          if (typeof fn === "function") {
+            stmt[method] = function wrapped(...args: unknown[]) {
+              queryCount += 1;
+              return (fn as (...a: unknown[]) => unknown).apply(this, args);
+            };
+          }
+        }
+        return stmt;
+      };
+
+      for (let seq = 1; seq <= 20; seq += 1) {
+        if (seq === 5 || seq === 15) {
+          seedEvent(harness.deps, {
+            threadId: codexThread.id,
+            environmentId: environment.id,
+            providerThreadId: "prov-codex",
+            scope: threadScope(),
+            sequence: seq,
+            type: "thread/extensionState/updated",
+            data: {
+              providerThreadId: "prov-codex",
+              kind: "provider-codex/async-question",
+              payload: {
+                itemId: `call-${seq}`,
+                questions: [{ title: `Question ${seq}`, options: ["a", "b"] }],
+              },
+            },
+          });
+        } else if (seq === 10) {
+          seedEvent(harness.deps, {
+            threadId: codexThread.id,
+            environmentId: environment.id,
+            providerThreadId: "prov-codex",
+            scope: threadScope(),
+            sequence: seq,
+            type: "thread/extensionState/updated",
+            data: {
+              providerThreadId: "prov-codex",
+              kind: "provider-codex/other-state",
+              payload: { ok: true },
+            },
+          });
+        } else {
+          seedEvent(harness.deps, {
+            threadId: codexThread.id,
+            environmentId: environment.id,
+            providerThreadId: "prov-codex",
+            scope: turnScope("turn-codex"),
+            sequence: seq,
+            type: "item/agentMessage/delta",
+            data: { itemId: "item-1", delta: "tok" },
+          });
+        }
+        seedEvent(harness.deps, {
+          threadId: claudeThread.id,
+          environmentId: environment.id,
+          providerThreadId: "prov-claude",
+          scope: turnScope("turn-claude"),
+          sequence: seq,
+          type: "item/agentMessage/delta",
+          data: { itemId: "item-1", delta: "tok" },
+        });
+
+        queryCount = 0;
+        harness.pluginService.events.emitThreadEventsBatch?.([
+          codexThread.id,
+          claudeThread.id,
+        ]);
+        await new Promise((resolve) => setImmediate(resolve));
+        if (seq === 5 || seq === 10 || seq === 15) {
+          const expected = seq === 5 ? 1 : seq === 10 ? 2 : 3;
+          await vi.waitFor(() => expect(received).toHaveLength(expected));
+        } else {
+          expect(queryCount).toBe(1);
+        }
+      }
+
+      expect(received).toEqual([
+        { threadId: codexThread.id, sequence: 5, extSeq: 5 },
+        { threadId: codexThread.id, sequence: 10, extSeq: 10 },
+        { threadId: codexThread.id, sequence: 15, extSeq: 15 },
+      ]);
+      const entry = harness.pluginService
+        .list()
+        .find((plugin) => plugin.id === "observer");
+      expect(entry?.handlerStats.count).toBe(3);
+    } finally {
+      delete globals.__filteredExtStateEvents;
       await cleanup();
     }
   });

@@ -8,12 +8,16 @@ import {
   createProject,
   createQueuedThreadMessage,
   createThread,
+  getEnvironment,
+  getThread,
   hostDaemonSessions,
+  linkThreadEnvironment,
   listQueuedThreadMessages,
   listThreadsWithPendingInteractionState,
   noopNotifier,
   openSession,
   setQueuedThreadMessageFailureReason,
+  threads as threadsTable,
   upsertHost,
   updateThread,
   type DbConnection,
@@ -39,6 +43,8 @@ import {
   buildThreadStatusChangeMetadata,
   buildThreadStatusChangeMetadataByThreadId,
   toThreadListEntryResponses,
+  toThreadResponseFromThread,
+  toThreadResponsesFromThreads,
 } from "../../../src/services/threads/thread-runtime-display.js";
 import { NotificationHub } from "../../../src/ws/hub.js";
 import { createTestProviderRegistry } from "../../helpers/provider-registry.js";
@@ -851,5 +857,354 @@ describe("thread runtime display", () => {
     expect(activityByThreadId.get(claudePlan.thread.id)).toMatchObject({
       activePlanModeCount: 1,
     });
+  });
+
+  it("produces identical ThreadResponse payloads across toThreadResponseFromThread and toThreadResponsesFromThreads for all thread states", () => {
+    const { db, hostId, hub } = setup();
+    const now = 60_000;
+    const session = openTestSession({ db, hostId });
+    registerTestDaemon(hub, { hostId, sessionId: session.id });
+    const disconnectedHost = upsertHost(db, noopNotifier, {
+      id: "host-runtime-display-disconnected",
+      name: "Disconnected Host",
+    });
+    const closedSession = openTestSession({ db, hostId: disconnectedHost.id });
+    closeTestSession({
+      closedAt: now - HOST_RECONNECT_GRACE_MS - 5_000,
+      db,
+      sessionId: closedSession.id,
+    });
+
+    const activeConnected = createThreadWithEnvironment({
+      db,
+      hostId,
+      status: "active",
+    });
+    const activeDisconnected = createThreadWithEnvironment({
+      db,
+      hostId: disconnectedHost.id,
+      status: "active",
+    });
+    const startingThread = createThreadWithEnvironment({
+      db,
+      hostId,
+      status: "starting",
+    });
+    const idleReady = createThreadWithEnvironment({
+      db,
+      hostId,
+      status: "idle",
+    });
+    const idleDestroyed = createThreadWithEnvironment({
+      db,
+      hostId,
+      status: "idle",
+    });
+    db.$client
+      .prepare("UPDATE environments SET status = 'destroyed' WHERE id = ?")
+      .run(idleDestroyed.environment.id);
+
+    const errorWithFailedTurn = createThreadWithEnvironment({
+      db,
+      hostId,
+      status: "error",
+    });
+    const failedReqId = formatClientTurnRequestIdSuffix({
+      suffix: "23456789af",
+    });
+    appendStoredThreadEvent(db, noopNotifier, {
+      threadId: errorWithFailedTurn.thread.id,
+      environmentId: errorWithFailedTurn.environment.id,
+      scope: threadScope(),
+      type: "client/turn/requested",
+      data: turnRequestData({
+        input: [{ type: "text", text: "Retry me", mentions: [] }],
+        requestId: failedReqId,
+      }),
+    });
+    appendStoredThreadEvent(db, noopNotifier, {
+      threadId: errorWithFailedTurn.thread.id,
+      environmentId: errorWithFailedTurn.environment.id,
+      providerThreadId: "prov-failed",
+      scope: turnScope("turn-failed-1"),
+      type: "turn/input/accepted",
+      data: { providerThreadId: "prov-failed", clientRequestId: failedReqId },
+    });
+
+    const errorProvisioning = createThreadWithEnvironment({
+      db,
+      hostId,
+      status: "error",
+    });
+    db.update(threadsTable)
+      .set({ failureKind: "provisioning" })
+      .where(eq(threadsTable.id, errorProvisioning.thread.id))
+      .run();
+
+    const archivedError = createThreadWithEnvironment({
+      db,
+      hostId,
+      status: "error",
+    });
+    db.update(threadsTable)
+      .set({ archivedAt: now })
+      .where(eq(threadsTable.id, archivedError.thread.id))
+      .run();
+
+    const deletedIdle = createThreadWithEnvironment({
+      db,
+      hostId,
+      status: "idle",
+    });
+    db.update(threadsTable)
+      .set({ deletedAt: now })
+      .where(eq(threadsTable.id, deletedIdle.thread.id))
+      .run();
+
+    const depth2 = createThread(db, noopNotifier, {
+      createdByUserId: getOwnerUserId(db),
+      projectId: activeConnected.project.id,
+      environmentId: activeConnected.environment.id,
+      parentThreadId: activeConnected.thread.id,
+      providerId: "codex",
+      status: "active",
+    });
+    const depth3 = createThread(db, noopNotifier, {
+      createdByUserId: getOwnerUserId(db),
+      projectId: activeConnected.project.id,
+      environmentId: activeConnected.environment.id,
+      parentThreadId: depth2.id,
+      providerId: "codex",
+      status: "active",
+    });
+    const depth4 = createThread(db, noopNotifier, {
+      createdByUserId: getOwnerUserId(db),
+      projectId: activeConnected.project.id,
+      environmentId: activeConnected.environment.id,
+      parentThreadId: depth3.id,
+      providerId: "codex",
+      status: "active",
+    });
+
+    createQueuedThreadMessage(db, noopNotifier, {
+      senderUserId: null,
+      threadId: activeConnected.thread.id,
+      content: [{ type: "text", text: "queued", mentions: [] }],
+      model: "gpt-5",
+      reasoningLevel: "medium",
+      permissionMode: "auto",
+      serviceTier: "default",
+      waitingOn: { kind: "thread-busy" },
+      sendAt: null,
+      payload: { kind: "inline" },
+      systemNotice: null,
+    });
+
+    appendStoredThreadEvent(db, noopNotifier, {
+      threadId: activeConnected.thread.id,
+      environmentId: activeConnected.environment.id,
+      providerThreadId: "prov-bg",
+      scope: turnScope("turn-bg"),
+      type: "item/started",
+      data: {
+        providerThreadId: "prov-bg",
+        item: {
+          type: "backgroundTask",
+          id: "bg-agent-1",
+          taskType: "local_agent",
+          status: "pending",
+          taskStatus: "running",
+          description: "Worker",
+          skipTranscript: false,
+          foreground: false,
+        },
+      },
+    });
+
+    const extraWorkEnv = createEnvironment(db, noopNotifier, {
+      providerOwnsPath: false,
+      hostId,
+      projectId: activeConnected.project.id,
+      path: `/tmp/${hostId}/work-env-extra`,
+      status: "ready",
+    });
+    linkThreadEnvironment(db, {
+      threadId: activeConnected.thread.id,
+      environmentId: extraWorkEnv.id,
+      origin: "attached",
+    });
+
+    const allThreads = [
+      activeConnected.thread.id,
+      activeDisconnected.thread.id,
+      startingThread.thread.id,
+      idleReady.thread.id,
+      idleDestroyed.thread.id,
+      errorWithFailedTurn.thread.id,
+      errorProvisioning.thread.id,
+      archivedError.thread.id,
+      deletedIdle.thread.id,
+      depth2.id,
+      depth3.id,
+      depth4.id,
+    ].map((id) => {
+      const row = getThread(db, id);
+      if (row === null) throw new Error(`missing thread ${id}`);
+      return row;
+    });
+
+    const deps = { db, hub, providerRegistry };
+    const singleResponses = allThreads.map((thread) =>
+      toThreadResponseFromThread(deps, { thread, now }),
+    );
+    const batchedResponses = toThreadResponsesFromThreads(deps, {
+      threads: allThreads,
+      now,
+    });
+    const environmentsById = new Map(
+      allThreads.flatMap((thread) =>
+        thread.environmentId === null
+          ? []
+          : [
+              [
+                thread.environmentId,
+                getEnvironment(db, thread.environmentId),
+              ] as const,
+            ],
+      ),
+    );
+    const preloadedBatchedResponses = toThreadResponsesFromThreads(deps, {
+      threads: allThreads,
+      environmentsById,
+      now,
+    });
+
+    expect(batchedResponses).toEqual(singleResponses);
+    expect(preloadedBatchedResponses).toEqual(singleResponses);
+
+    const byId = new Map(batchedResponses.map((row) => [row.id, row]));
+    expect(byId.get(activeConnected.thread.id)).toMatchObject({
+      runtime: { displayStatus: "active", failure: null },
+      activeBackgroundAgentCount: 1,
+      queuedMessageCount: 1,
+      workEnvironmentIds: [extraWorkEnv.id],
+      canSpawnChild: true,
+    });
+    expect(byId.get(activeDisconnected.thread.id)?.runtime).toEqual({
+      displayStatus: "waiting-for-host",
+      failure: null,
+    });
+    expect(byId.get(errorWithFailedTurn.thread.id)?.failedTurn).toEqual({
+      turnRequestId: failedReqId,
+      inputAccepted: true,
+      retryQueued: false,
+    });
+    expect(byId.get(errorProvisioning.thread.id)).toMatchObject({
+      runtime: { displayStatus: "error", failure: "provisioning" },
+      failedTurn: null,
+    });
+    expect(byId.get(archivedError.thread.id)).toMatchObject({
+      canRestoreEnvironment: false,
+      canEditMessages: false,
+      failedTurn: null,
+    });
+    expect(byId.get(deletedIdle.thread.id)).toMatchObject({
+      canRestoreEnvironment: false,
+      canEditMessages: false,
+      failedTurn: null,
+    });
+    expect(byId.get(depth3.id)?.canSpawnChild).toBe(true);
+    expect(byId.get(depth4.id)?.canSpawnChild).toBe(false);
+
+    const plainDomainErrorProvisioning: Thread = {
+      id: errorProvisioning.thread.id,
+      projectId: errorProvisioning.thread.projectId,
+      environmentId: errorProvisioning.thread.environmentId,
+      providerId: errorProvisioning.thread.providerId,
+      title: errorProvisioning.thread.title,
+      titleFallback: errorProvisioning.thread.titleFallback,
+      sectionId: errorProvisioning.thread.sectionId,
+      status: errorProvisioning.thread.status,
+      parentThreadId: errorProvisioning.thread.parentThreadId,
+      sourceThreadId: errorProvisioning.thread.sourceThreadId,
+      lifecycleOwnerThreadId: errorProvisioning.thread.lifecycleOwnerThreadId,
+      originKind: errorProvisioning.thread.originKind,
+      originPluginId: errorProvisioning.thread.originPluginId,
+      visibility: errorProvisioning.thread.visibility,
+      parentNotifications: errorProvisioning.thread.parentNotifications,
+      archivedAt: errorProvisioning.thread.archivedAt,
+      pinnedAt: errorProvisioning.thread.pinnedAt,
+      deletedAt: errorProvisioning.thread.deletedAt,
+      lastReadAt: errorProvisioning.thread.lastReadAt,
+      latestAttentionAt: errorProvisioning.thread.latestAttentionAt,
+      createdAt: errorProvisioning.thread.createdAt,
+      updatedAt: errorProvisioning.thread.updatedAt,
+    };
+    expect(
+      toThreadResponseFromThread(deps, {
+        thread: plainDomainErrorProvisioning,
+        now,
+      }),
+    ).toEqual(byId.get(errorProvisioning.thread.id));
+  });
+
+  it("avoids redundant queries in toThreadResponseFromThread and batches multi-thread DTO reads", () => {
+    const { db, hostId, hub } = setup();
+    const session = openTestSession({ db, hostId });
+    registerTestDaemon(hub, { hostId, sessionId: session.id });
+    const parent = createThreadWithEnvironment({ db, hostId, status: "idle" });
+    const activeBatch = Array.from({ length: 10 }, (_, index) =>
+      createThread(db, noopNotifier, {
+        createdByUserId: getOwnerUserId(db),
+        projectId: parent.project.id,
+        environmentId: parent.environment.id,
+        parentThreadId: index < 3 ? parent.thread.id : null,
+        providerId: "codex",
+        status: "active",
+      }),
+    );
+    const archived = createThread(db, noopNotifier, {
+      createdByUserId: getOwnerUserId(db),
+      projectId: parent.project.id,
+      environmentId: parent.environment.id,
+      providerId: "codex",
+      status: "idle",
+    });
+    db.update(threadsTable)
+      .set({ archivedAt: 1_000 })
+      .where(eq(threadsTable.id, archived.id))
+      .run();
+    const archivedRow = getThread(db, archived.id)!;
+
+    let queryCount = 0;
+    const client = db.$client as unknown as {
+      prepare: (sql: string) => Record<string, unknown>;
+    };
+    const originalPrepare = client.prepare.bind(client);
+    client.prepare = (sqlText: string) => {
+      const stmt = originalPrepare(sqlText);
+      for (const method of ["get", "all", "run", "iterate"] as const) {
+        const fn = stmt[method];
+        if (typeof fn === "function") {
+          stmt[method] = function wrapped(...args: unknown[]) {
+            queryCount += 1;
+            return (fn as (...a: unknown[]) => unknown).apply(this, args);
+          };
+        }
+      }
+      return stmt;
+    };
+
+    const deps = { db, hub, providerRegistry };
+    queryCount = 0;
+    toThreadResponseFromThread(deps, { thread: archivedRow });
+    expect(queryCount).toBe(3);
+
+    queryCount = 0;
+    const batched = toThreadResponsesFromThreads(deps, {
+      threads: activeBatch,
+    });
+    expect(batched).toHaveLength(10);
+    expect(queryCount).toBeLessThanOrEqual(6);
   });
 });

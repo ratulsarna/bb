@@ -1,12 +1,16 @@
+import { inArray } from "drizzle-orm";
 import {
+  environments,
   getEnvironment,
   getSessionById,
+  getThread,
   getThreadFailureKind,
   listActiveBackgroundTaskCountsByThreadIds,
   listLatestClosedSessionsForHosts,
   listLatestThreadStateEventRowsByThreadIds,
   listWorkEnvironmentIdsByThreadIds,
   type DbConnection,
+  type EnvironmentRow,
   type HostDaemonSessionRow,
   type StoredEventRow,
   type ThreadWithPendingInteractionState,
@@ -34,7 +38,7 @@ import { resolveProviderPlanCommand } from "../providers/provider-plan-command.j
 import type { ProviderRegistryService } from "../providers/provider-registry.js";
 import { listQueuedThreadMessageCountsByThreadIds } from "@bb/db";
 import { resolveEnvironmentWorkspaceDisplayKind } from "../environments/environment-response.js";
-import { canThreadSpawnChild } from "./thread-parent.js";
+import { canThreadSpawnChild, type ParentThread } from "./thread-parent.js";
 import { canRestoreThreadEnvironment } from "./thread-environment-restore.js";
 import {
   canThreadEditMessages,
@@ -76,12 +80,20 @@ interface ResolveThreadRuntimeStateFromLatestSessionArgs {
 }
 
 interface ToThreadResponseFromThreadArgs {
+  environment?: EnvironmentRow | null;
   now?: number;
   thread: Thread;
 }
 
+interface ToThreadResponsesFromThreadsArgs {
+  environmentsById?: ReadonlyMap<string, EnvironmentRow | null>;
+  now?: number;
+  threads: readonly Thread[];
+}
+
 interface ToThreadResponseWithHostArgs extends ToThreadResponseFromThreadArgs {
   environmentHostId: string | null;
+  failure: ThreadFailureKind | null;
 }
 
 interface ToThreadListEntryResponsesArgs {
@@ -329,6 +341,79 @@ function toThreadStatusChangeMetadata(
   };
 }
 
+const ENVIRONMENT_LOOKUP_BATCH_SIZE = 500;
+
+function resolveThreadFailureKind(
+  db: DbConnection,
+  thread: Thread,
+): ThreadFailureKind | null {
+  if ("failureKind" in thread) {
+    const candidate = thread.failureKind;
+    if (candidate === null || candidate === "provisioning") {
+      return candidate;
+    }
+  }
+  return getThreadFailureKind(db, thread.id);
+}
+
+function threadNeedsEnvironmentForResponse(thread: Thread): boolean {
+  if (thread.environmentId === null) {
+    return false;
+  }
+  if (thread.status === "active") {
+    return true;
+  }
+  return (
+    thread.deletedAt === null &&
+    thread.archivedAt === null &&
+    (thread.status === "idle" || thread.status === "error")
+  );
+}
+
+function loadEnvironmentsById(
+  db: DbConnection,
+  ids: readonly string[],
+  preloaded?: ReadonlyMap<string, EnvironmentRow | null>,
+): Map<string, EnvironmentRow | null> {
+  const result = new Map<string, EnvironmentRow | null>();
+  const missing: string[] = [];
+  for (const id of ids) {
+    if (result.has(id)) continue;
+    if (preloaded !== undefined && preloaded.has(id)) {
+      result.set(id, preloaded.get(id) ?? null);
+    } else {
+      missing.push(id);
+    }
+  }
+  if (missing.length === 1) {
+    const id = missing[0]!;
+    result.set(id, getEnvironment(db, id));
+  } else if (missing.length > 1) {
+    for (
+      let offset = 0;
+      offset < missing.length;
+      offset += ENVIRONMENT_LOOKUP_BATCH_SIZE
+    ) {
+      const batch = missing.slice(
+        offset,
+        offset + ENVIRONMENT_LOOKUP_BATCH_SIZE,
+      );
+      for (const id of batch) {
+        result.set(id, null);
+      }
+      const rows = db
+        .select()
+        .from(environments)
+        .where(inArray(environments.id, batch))
+        .all();
+      for (const row of rows) {
+        result.set(row.id, row);
+      }
+    }
+  }
+  return result;
+}
+
 function toThreadResponseWithHost(
   deps: ThreadRuntimeDisplayDeps,
   args: ToThreadResponseWithHostArgs,
@@ -338,7 +423,7 @@ function toThreadResponseWithHost(
     ...thread,
     runtime: resolveThreadRuntimeState(deps, {
       environmentHostId: args.environmentHostId,
-      failure: getThreadFailureKind(deps.db, thread.id),
+      failure: args.failure,
       now: args.now,
       status: thread.status,
     }),
@@ -349,9 +434,17 @@ export function toThreadResponseFromThread(
   deps: ThreadRuntimeDisplayDeps & ThreadMessageEditPolicyDeps,
   args: ToThreadResponseFromThreadArgs,
 ): ThreadResponse {
+  const environment = threadNeedsEnvironmentForResponse(args.thread)
+    ? args.environment !== undefined
+      ? args.environment
+      : getEnvironment(deps.db, args.thread.environmentId!)
+    : null;
+  const failure = resolveThreadFailureKind(deps.db, args.thread);
   const threadWithRuntime = toThreadResponseWithHost(deps, {
     ...args,
-    environmentHostId: resolveThreadEnvironmentHostId(deps, args.thread),
+    environmentHostId:
+      args.thread.status === "active" ? (environment?.hostId ?? null) : null,
+    failure,
   });
   return {
     ...threadWithRuntime,
@@ -361,10 +454,13 @@ export function toThreadResponseFromThread(
       })[0]?.activeBackgroundAgentCount ?? 0,
     canRestoreEnvironment: canRestoreThreadEnvironment(deps, {
       thread: args.thread,
+      environment,
     }),
     canEditMessages: canThreadEditMessages(deps, args.thread),
     canSpawnChild: canThreadSpawnChild(deps, { thread: args.thread }),
-    failedTurn: loadThreadFailedTurn(deps, args.thread),
+    failedTurn: loadThreadFailedTurn(deps, args.thread, {
+      failureKind: failure,
+    }),
     queuedMessageCount:
       listQueuedThreadMessageCountsByThreadIds(deps.db, {
         threadIds: [args.thread.id],
@@ -374,6 +470,141 @@ export function toThreadResponseFromThread(
         threadIds: [args.thread.id],
       }).get(args.thread.id) ?? [],
   };
+}
+
+export function toThreadResponsesFromThreads(
+  deps: ThreadRuntimeDisplayDeps & ThreadMessageEditPolicyDeps,
+  args: ToThreadResponsesFromThreadsArgs,
+): ThreadResponse[] {
+  if (args.threads.length === 0) {
+    return [];
+  }
+  if (args.threads.length === 1) {
+    const thread = args.threads[0]!;
+    const environment =
+      thread.environmentId !== null &&
+      args.environmentsById !== undefined &&
+      args.environmentsById.has(thread.environmentId)
+        ? (args.environmentsById.get(thread.environmentId) ?? null)
+        : undefined;
+    return [
+      toThreadResponseFromThread(deps, {
+        thread,
+        now: args.now,
+        ...(environment === undefined ? {} : { environment }),
+      }),
+    ];
+  }
+
+  const threadIds = args.threads.map((thread) => thread.id);
+  const neededEnvironmentIds: string[] = [];
+  for (const thread of args.threads) {
+    if (threadNeedsEnvironmentForResponse(thread)) {
+      neededEnvironmentIds.push(thread.environmentId!);
+    }
+  }
+  const environmentsById = loadEnvironmentsById(
+    deps.db,
+    neededEnvironmentIds,
+    args.environmentsById,
+  );
+
+  const activeHostIds = [
+    ...new Set(
+      args.threads.flatMap((thread) => {
+        if (thread.status !== "active" || thread.environmentId === null) {
+          return [];
+        }
+        const hostId = environmentsById.get(thread.environmentId)?.hostId;
+        return hostId === undefined ? [] : [hostId];
+      }),
+    ),
+  ];
+  const connectedActiveHostIds = new Set(
+    activeHostIds.filter((hostId) => hasOpenDaemonSessionForHost(deps, hostId)),
+  );
+  const disconnectedActiveHostIds = activeHostIds.filter(
+    (hostId) => !connectedActiveHostIds.has(hostId),
+  );
+  const latestClosedSessionByHostId =
+    disconnectedActiveHostIds.length === 0
+      ? new Map<string, HostDaemonSessionRow>()
+      : new Map(
+          listLatestClosedSessionsForHosts(deps.db, {
+            hostIds: disconnectedActiveHostIds,
+          }).map((session) => [session.hostId, session]),
+        );
+
+  const activeBackgroundAgentCountByThreadId = new Map(
+    listActiveBackgroundTaskCountsByThreadIds(deps.db, { threadIds }).map(
+      (counts) => [counts.threadId, counts.activeBackgroundAgentCount],
+    ),
+  );
+  const queuedMessageCountByThreadId = new Map(
+    listQueuedThreadMessageCountsByThreadIds(deps.db, { threadIds }).map(
+      (counts) => [counts.threadId, counts.queuedMessageCount],
+    ),
+  );
+  const workEnvironmentIdsByThreadId = listWorkEnvironmentIdsByThreadIds(
+    deps.db,
+    { threadIds },
+  );
+
+  const parentThreadCache = new Map<string, ParentThread | null>();
+  for (const thread of args.threads) {
+    parentThreadCache.set(thread.id, thread);
+  }
+  const getParentThreadById = (threadId: string): ParentThread | null => {
+    if (parentThreadCache.has(threadId)) {
+      return parentThreadCache.get(threadId) ?? null;
+    }
+    const found = getThread(deps.db, threadId);
+    parentThreadCache.set(threadId, found);
+    return found;
+  };
+
+  return args.threads.map((thread) => {
+    const environment =
+      thread.environmentId !== null && threadNeedsEnvironmentForResponse(thread)
+        ? (environmentsById.get(thread.environmentId) ?? null)
+        : null;
+    const environmentHostId =
+      thread.status === "active" ? (environment?.hostId ?? null) : null;
+    const failure = resolveThreadFailureKind(deps.db, thread);
+    const publicThread = toPublicThread(thread);
+    return {
+      ...publicThread,
+      runtime: resolveThreadRuntimeStateFromLatestSession({
+        environmentHostId,
+        failure,
+        hostConnected:
+          environmentHostId !== null &&
+          connectedActiveHostIds.has(environmentHostId),
+        latestClosedSession:
+          environmentHostId === null
+            ? null
+            : (latestClosedSessionByHostId.get(environmentHostId) ?? null),
+        now: args.now,
+        status: publicThread.status,
+      }),
+      activeBackgroundAgentCount:
+        activeBackgroundAgentCountByThreadId.get(thread.id) ?? 0,
+      canRestoreEnvironment: canRestoreThreadEnvironment(deps, {
+        thread,
+        environment,
+      }),
+      canEditMessages: canThreadEditMessages(deps, thread),
+      canSpawnChild: canThreadSpawnChild(deps, {
+        thread,
+        getThreadById: getParentThreadById,
+      }),
+      failedTurn: loadThreadFailedTurn(deps, thread, {
+        failureKind: failure,
+      }),
+      queuedMessageCount: queuedMessageCountByThreadId.get(thread.id) ?? 0,
+      workEnvironmentIds: workEnvironmentIdsByThreadId.get(thread.id) ?? [],
+    };
+  });
 }
 
 export function listThreadsWithActiveGoals(

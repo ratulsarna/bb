@@ -178,4 +178,69 @@ describe("Codex async questions", () => {
 
     expect(host.harness.sdk.callsTo("threads.events.list")).toEqual([]);
   });
+
+  it("skips kv and events.list when server metadata shows no new extensionState events and resets on thread.deleted", async () => {
+    const rows: ReturnType<typeof questionRow>[] = [];
+    const host = createHost(rows);
+    const kvGet = vi.spyOn(host.bb.storage.kv, "get");
+    const LATEST_EXTENSION_STATE_SEQUENCE_SYMBOL = Symbol.for(
+      "bb:internal:latestExtensionStateSequence",
+    );
+
+    const notifyWithExtSeq = async (
+      sequence: number,
+      latestExtensionStateSequence: number | null,
+    ) => {
+      const payload = {
+        thread: makeThreadResponse({ id: THREAD_ID, providerId: "codex" }),
+        sequence,
+      };
+      Object.defineProperty(payload, LATEST_EXTENSION_STATE_SEQUENCE_SYMBOL, {
+        value: latestExtensionStateSequence,
+        enumerable: false,
+        configurable: true,
+      });
+      await host.harness.emitThreadEvent("experimental_thread.events", payload);
+    };
+
+    for (let seq = 1; seq <= 10; seq += 1) {
+      await notifyWithExtSeq(seq, null);
+    }
+    expect(kvGet).not.toHaveBeenCalled();
+    expect(host.harness.sdk.callsTo("threads.events.list")).toEqual([]);
+
+    rows.push(questionRow(11, "First question"));
+    await notifyWithExtSeq(11, 11);
+    await vi.waitFor(() =>
+      expect(host.harness.pendingInteractions).toHaveLength(1),
+    );
+    expect(kvGet).toHaveBeenCalledTimes(1);
+    expect(host.harness.sdk.callsTo("threads.events.list")).toHaveLength(1);
+
+    for (let seq = 12; seq <= 20; seq += 1) {
+      await notifyWithExtSeq(seq, 11);
+    }
+    expect(kvGet).toHaveBeenCalledTimes(1);
+    expect(host.harness.sdk.callsTo("threads.events.list")).toHaveLength(1);
+
+    rows.push(questionRow(21, "Second question"));
+    await notifyWithExtSeq(21, 21);
+    await vi.waitFor(() =>
+      expect(host.harness.pendingInteractions).toHaveLength(2),
+    );
+    expect(kvGet).toHaveBeenCalledTimes(1);
+    expect(host.harness.sdk.callsTo("threads.events.list")).toHaveLength(2);
+    expect(host.harness.sdk.callsTo("threads.events.list")[1]?.[0]).toEqual(
+      expect.objectContaining({ afterSeq: "11" }),
+    );
+
+    await host.harness.emitThreadEvent("thread.deleted", {
+      thread: makeThreadResponse({ id: THREAD_ID, providerId: "codex" }),
+    });
+    await notifyWithExtSeq(22, 21);
+    await vi.waitFor(() =>
+      expect(host.harness.sdk.callsTo("threads.events.list")).toHaveLength(3),
+    );
+    expect(kvGet).toHaveBeenCalledTimes(2);
+  });
 });

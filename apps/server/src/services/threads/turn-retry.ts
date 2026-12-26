@@ -11,6 +11,7 @@ import type {
   PermissionMode,
   PromptInput,
   Thread,
+  ThreadFailureKind,
 } from "@bb/domain";
 import type {
   RetryTurnRequest,
@@ -70,6 +71,7 @@ type FailedTurnLookup =
 function findFailedTurn(
   deps: Pick<TurnRetryDeps, "db">,
   thread: Thread,
+  options?: { failureKind?: ThreadFailureKind | null },
 ): FailedTurnLookup {
   if (thread.status !== "error") {
     return {
@@ -83,7 +85,11 @@ function findFailedTurn(
       message: `Thread ${thread.id} is archived or deleted, so there is nothing to retry.`,
     };
   }
-  if (getThreadFailureKind(deps.db, thread.id) === "provisioning") {
+  const failureKind =
+    options?.failureKind !== undefined
+      ? options.failureKind
+      : getThreadFailureKind(deps.db, thread.id);
+  if (failureKind === "provisioning") {
     return {
       kind: "none",
       message: `Thread ${thread.id} failed while setting up its environment, not in a turn, so there is no turn to retry.`,
@@ -106,8 +112,9 @@ function findFailedTurn(
 export function loadThreadFailedTurn(
   deps: Pick<TurnRetryDeps, "db">,
   thread: Thread,
+  options?: { failureKind?: ThreadFailureKind | null },
 ): ThreadFailedTurn | null {
-  const found = findFailedTurn(deps, thread);
+  const found = findFailedTurn(deps, thread, options);
   if (found.kind === "none") {
     return null;
   }
