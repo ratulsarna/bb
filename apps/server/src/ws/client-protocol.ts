@@ -51,7 +51,16 @@ export function onClientSocketMessage(
       }
       break;
     case "ping":
-      socket.send(JSON.stringify(PONG_MESSAGE));
+      socket.send(
+        JSON.stringify(
+          parsed.sync === true
+            ? {
+                type: "pong",
+                revisions: hub.getRealtimeRevisions(),
+              }
+            : PONG_MESSAGE,
+        ),
+      );
       break;
     case "visibility":
       hub.setClientVisible(socket, parsed.visible);

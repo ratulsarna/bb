@@ -4,6 +4,7 @@ import {
   useHostProviderCliStatus,
   useSystemConfig,
 } from "@/hooks/queries/system-queries";
+import { getAppShellBootConfig } from "@/lib/app-shell-boot-config";
 
 const OnboardingFirstRun = lazy(() =>
   import("./OnboardingFirstRun").then((module) => ({
@@ -34,20 +35,29 @@ export function OnboardingGate({ children }: { children: ReactNode }) {
   const [firstRunClosed, setFirstRunClosed] = useState(false);
   const [seenBefore] = useState(readOnboardingSeen);
 
+  const bootConfig = getAppShellBootConfig();
+  const bootOnboardingCompleted = bootConfig?.onboardingCompleted === true;
   const settings = configQuery.data?.generalSettings;
   const completedAt = settings?.onboardingCompletedAt;
-  const prefetchInstallInfo = completedAt === null;
+  const prefetchInstallInfo =
+    completedAt === null ||
+    (settings === undefined && bootConfig?.onboardingCompleted === false);
   const primaryHost = usePrimaryHost({ enabled: prefetchInstallInfo });
   useHostProviderCliStatus({
     hostId: primaryHost?.id ?? null,
     enabled: prefetchInstallInfo,
   });
   useEffect(() => {
-    if (typeof completedAt === "string") rememberOnboardingSeen();
-  }, [completedAt]);
+    if (typeof completedAt === "string" || bootOnboardingCompleted) {
+      rememberOnboardingSeen();
+    }
+  }, [bootOnboardingCompleted, completedAt]);
 
   if (settings === undefined) {
-    return seenBefore || configQuery.isError || configQuery.failureCount > 0
+    return bootOnboardingCompleted ||
+      seenBefore ||
+      configQuery.isError ||
+      configQuery.failureCount > 0
       ? children
       : null;
   }

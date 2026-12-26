@@ -7,6 +7,7 @@ import {
   type EnvironmentChangeKind,
   type HostChangeKind,
   type ProjectChangeKind,
+  type RealtimeRevisions,
   type SystemChangeKind,
   type ThreadEventType,
   type ThreadChangeMetadata,
@@ -24,6 +25,7 @@ import {
   isDocumentVisible,
   subscribeToDocumentVisibility,
 } from "@/lib/document-visibility";
+import { getAppShellBootConfig } from "@/lib/app-shell-boot-config";
 import {
   applyRealtimeThreadPatches,
   createFlushOncePredicate,
@@ -56,7 +58,7 @@ const WATCHED_ENVIRONMENT_CHANGE_KINDS: EnvironmentChangeKind[] = [
 ];
 
 type RealtimeConnectedEvent =
-  | { reconnected: false }
+  | { reconnected: false; revisions?: RealtimeRevisions }
   | { reconnected: true; disconnectedAt: number };
 
 interface RealtimeResumedEvent {
@@ -77,6 +79,7 @@ export interface RealtimeCacheEffectsVisibility {
 }
 
 interface RealtimeCacheEffectsOptions {
+  getInitialRealtimeBaseline?: () => RealtimeRevisions | null;
   queryClient: QueryClient;
   refreshSidebarWhileHidden?: boolean;
   visibility?: RealtimeCacheEffectsVisibility;
@@ -390,7 +393,11 @@ const DEFAULT_VISIBILITY: RealtimeCacheEffectsVisibility = {
   subscribe: subscribeToDocumentVisibility,
 };
 
+const DEFAULT_INITIAL_REALTIME_BASELINE = (): RealtimeRevisions | null =>
+  getAppShellBootConfig()?.realtime ?? null;
+
 export function createRealtimeCacheEffects({
+  getInitialRealtimeBaseline = DEFAULT_INITIAL_REALTIME_BASELINE,
   queryClient,
   refreshSidebarWhileHidden = false,
   visibility = DEFAULT_VISIBILITY,
@@ -698,8 +705,8 @@ export function createRealtimeCacheEffects({
       }
     },
     handleConnected: (event) => {
-      applySystemChanges(["plugins-changed"]);
       if (event.reconnected) {
+        applySystemChanges(["plugins-changed"]);
         const pluginIds = new Set(
           queryClient
             .getQueryCache()
@@ -717,10 +724,25 @@ export function createRealtimeCacheEffects({
         return;
       }
       refetchErroredRealtimeQueriesOnInitialConnect({ queryClient });
-      invalidateRealtimeQueriesFetchedBeforeInitialConnect({
-        connectedAt: Date.now(),
-        queryClient,
-      });
+      const baseline = getInitialRealtimeBaseline();
+      const revisions = event.revisions;
+      const sameEpoch =
+        baseline !== null &&
+        revisions !== undefined &&
+        revisions.serverEpoch === baseline.serverEpoch;
+      const pluginsChanged =
+        !sameEpoch || revisions.pluginsRevision !== baseline.pluginsRevision;
+      const stateChanged =
+        !sameEpoch || revisions.stateRevision !== baseline.stateRevision;
+      if (pluginsChanged) {
+        applySystemChanges(["plugins-changed"]);
+      }
+      if (stateChanged) {
+        invalidateRealtimeQueriesFetchedBeforeInitialConnect({
+          connectedAt: Date.now(),
+          queryClient,
+        });
+      }
     },
     handleResumed: ({ releasedTargets, wakeEpisode }) => {
       if (!visibility.isDocumentVisible()) {

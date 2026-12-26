@@ -27,6 +27,7 @@ import {
   writeCachedCompactSidebarBootstrap,
   writeCachedSidebarBootstrap,
 } from "@/lib/sidebar-bootstrap-cache";
+import { getAppShellBootConfig } from "@/lib/app-shell-boot-config";
 
 function fetchSidebarNavigation(
   signal?: AbortSignal,
@@ -65,9 +66,11 @@ export function useSidebarNavigation(options?: SidebarNavigationOptions) {
   const limit = options?.limit ?? DEFAULT_SIDEBAR_THREAD_PAGE_LIMIT;
   const replayCompact = limit === DEFAULT_SIDEBAR_THREAD_PAGE_LIMIT;
   const config = useSystemConfig({ enabled: requested && wantsCompact });
-  const waitingForExperiment = wantsCompact && config.isPending;
-  const compact =
-    wantsCompact && config.data?.experiments.sidebarPagination === true;
+  const experiments =
+    config.data?.experiments ?? getAppShellBootConfig()?.experiments;
+  const waitingForExperiment =
+    wantsCompact && experiments === undefined && config.isPending;
+  const compact = wantsCompact && experiments?.sidebarPagination === true;
   const enabled = requested && !waitingForExperiment;
   useEnvironmentListRealtimeSubscription({ enabled });
   useHostListRealtimeSubscription({ enabled });

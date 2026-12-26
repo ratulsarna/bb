@@ -19,6 +19,7 @@ import {
   permissionModeSchema,
   pluginThemeMetaSchema,
   providerInfoSchema,
+  realtimeRevisionsSchema,
   serverRouteKindSchema,
 } from "@bb/domain";
 import { providerHealthSchema as providerHealthSchema } from "@bb/provider-bridge-protocol/provider-maintenance";
@@ -34,6 +35,17 @@ export {
   systemEnvironmentProvidersResponseSchema,
 } from "./system-environment-providers.js";
 export { systemVoiceTranscriptionResponseSchema } from "./system-voice.js";
+export const APP_SHELL_BOOT_CONFIG_ELEMENT_ID = "bb-boot-config";
+
+export const appShellBootConfigSchema = z
+  .object({
+    onboardingCompleted: z.boolean(),
+    experiments: experimentsSchema,
+    realtime: realtimeRevisionsSchema,
+  })
+  .strict();
+export type AppShellBootConfig = z.infer<typeof appShellBootConfigSchema>;
+
 const machineEnvironmentReplacementVariableSchema =
   machineEnvironmentSetSchema.extend({
     value: machineEnvironmentSetSchema.shape.value.nullable(),

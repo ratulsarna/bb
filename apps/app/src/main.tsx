@@ -14,9 +14,14 @@ import { installForeignDomMutationGuard } from "./lib/foreign-dom-mutation-guard
 import { installAppQueryClientBrowserEvents } from "./lib/query-client";
 import { appQueryClient } from "./lib/app-query-client";
 import { seedPluginShellSummaryFromAppShell } from "./lib/app-shell-plugin-list";
+import {
+  clearAppShellBootConfig,
+  readAppShellBootConfig,
+} from "./lib/app-shell-boot-config";
 import { evictPluginShellOnAccessLoss } from "./lib/plugin-shell-access";
 import {
   getAccessState,
+  onSignedOut,
   PAIR_ROUTE_PATH,
   readAccessStateFromAppShell,
   showPairingScreen,
@@ -43,6 +48,11 @@ Error.stackTraceLimit = 50;
 installAppQueryClientBrowserEvents(appQueryClient);
 evictPluginShellOnAccessLoss(appQueryClient);
 const shellAccess = readAccessStateFromAppShell(document);
+const shellBootConfig = readAppShellBootConfig(document);
+onSignedOut(clearAppShellBootConfig);
+if (shellBootConfig !== null) {
+  wsManager.enableInitialConnectSync();
+}
 if (window.location.pathname === PAIR_ROUTE_PATH) {
   if (
     shellAccess === "unknown" &&

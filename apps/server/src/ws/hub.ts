@@ -3,8 +3,10 @@ import {
   emitPluginThreadRead,
 } from "../services/plugins/plugin-thread-events.js";
 import { Buffer } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import {
   realtimeSubscriptionTargetKey as subscriptionKey,
+  type RealtimeRevisions,
   type RealtimeSubscriptionTarget,
   type ChangedMessage,
   type EnvironmentChangeKind,
@@ -352,12 +354,24 @@ export class NotificationHub implements DbNotifier {
     PendingThreadListEventsAppended
   >();
   private clientChangeNotificationsStopped = false;
+  private readonly serverEpoch = randomUUID();
+  private stateRevision = 0;
+  private pluginsRevision = 0;
+
+  getRealtimeRevisions(): RealtimeRevisions {
+    return {
+      serverEpoch: this.serverEpoch,
+      stateRevision: this.stateRevision,
+      pluginsRevision: this.pluginsRevision,
+    };
+  }
 
   stopClientChangeNotifications(): void {
     this.clientChangeNotificationsStopped = true;
   }
 
   notifyPluginChanged(pluginId: string, tags: readonly string[] | null): void {
+    this.stateRevision += 1;
     this.notifyClients({
       type: "changed",
       entity: "plugin",
@@ -1114,6 +1128,7 @@ export class NotificationHub implements DbNotifier {
     changes: ThreadChangeKind[],
     metadata?: ThreadChangeMetadata,
   ): void {
+    this.stateRevision += 1;
     if (changes.includes("events-appended")) emitPluginThreadEvents(threadId);
     if (changes.includes("read-state-changed")) emitPluginThreadRead(threadId);
     const message: ThreadChangedMessage = {
@@ -1201,6 +1216,7 @@ export class NotificationHub implements DbNotifier {
   }
 
   notifyProject(projectId: string, changes: ProjectChangeKind[]): void {
+    this.stateRevision += 1;
     this.notifyClients({
       type: "changed",
       entity: "project",
@@ -1213,6 +1229,7 @@ export class NotificationHub implements DbNotifier {
     environmentId: string,
     changes: EnvironmentChangeKind[],
   ): void {
+    this.stateRevision += 1;
     this.notifyClients({
       type: "changed",
       entity: "environment",
@@ -1222,6 +1239,7 @@ export class NotificationHub implements DbNotifier {
   }
 
   notifyHost(hostId: string, changes: HostChangeKind[]): void {
+    this.stateRevision += 1;
     this.notifyClients({
       type: "changed",
       entity: "host",
@@ -1243,6 +1261,10 @@ export class NotificationHub implements DbNotifier {
   }
 
   notifySystem(changes: SystemChangeKind[]): void {
+    this.stateRevision += 1;
+    if (changes.includes("plugins-changed")) {
+      this.pluginsRevision += 1;
+    }
     this.notifyClients({
       type: "changed",
       entity: "system",

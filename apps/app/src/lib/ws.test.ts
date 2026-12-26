@@ -60,6 +60,7 @@ vi.mock("./dev-websocket-url", () => ({
 }));
 
 import {
+  REALTIME_INITIAL_SYNC_TIMEOUT_MS,
   REALTIME_PING_INTERVAL_MS,
   REALTIME_PONG_TIMEOUT_MS,
   REALTIME_RESUME_HIDDEN_THRESHOLD_MS,
@@ -996,5 +997,64 @@ describe("WebSocketManager liveness", () => {
       { type: "subscribe", targets: [THREAD_TARGET] },
     ]);
     expect(manager.getConnectionState()).toBe("connected");
+  });
+
+  it("sends subscribe before sync ping on initial connect and emits server revisions", () => {
+    const manager = new WebSocketManager(createFakeBrowserEvents());
+    manager.enableInitialConnectSync();
+    const connectedEvents: WebSocketConnectedEvent[] = [];
+    manager.onConnected((event) => connectedEvents.push(event));
+    manager.subscribe(THREAD_TARGET);
+    manager.connect();
+    const socket = getSocketAt(0);
+    socket.open();
+
+    expect(connectedEvents).toEqual([]);
+    expect(readClientMessages(socket)).toEqual([
+      { type: "subscribe", targets: [THREAD_TARGET] },
+      { type: "ping", sync: true },
+    ]);
+
+    const revisions = {
+      serverEpoch: "epoch-a",
+      stateRevision: 7,
+      pluginsRevision: 2,
+    };
+    receive(socket, { type: "pong", revisions });
+    expect(connectedEvents).toEqual([{ reconnected: false, revisions }]);
+
+    const sentBeforeReconnect = socket.sentMessages.length;
+    socket.close();
+    socket.open();
+    expect(connectedEvents).toHaveLength(2);
+    expect(connectedEvents[1]).toMatchObject({ reconnected: true });
+    expect(
+      socket.sentMessages
+        .slice(sentBeforeReconnect)
+        .map((message) => clientMessageSchema.parse(JSON.parse(message))),
+    ).toEqual([{ type: "subscribe", targets: [THREAD_TARGET] }]);
+  });
+
+  it("falls back cleanly when initial sync pong omits revisions or times out", () => {
+    const manager = new WebSocketManager(createFakeBrowserEvents());
+    manager.enableInitialConnectSync();
+    const connectedEvents: WebSocketConnectedEvent[] = [];
+    manager.onConnected((event) => connectedEvents.push(event));
+    manager.connect();
+    const socket = getSocketAt(0);
+    socket.open();
+
+    receive(socket, { type: "pong" });
+    expect(connectedEvents).toEqual([{ reconnected: false }]);
+
+    const managerTimeout = new WebSocketManager(createFakeBrowserEvents());
+    managerTimeout.enableInitialConnectSync();
+    const timeoutEvents: WebSocketConnectedEvent[] = [];
+    managerTimeout.onConnected((event) => timeoutEvents.push(event));
+    managerTimeout.connect();
+    getSocketAt(1).open();
+    expect(timeoutEvents).toEqual([]);
+    vi.advanceTimersByTime(REALTIME_INITIAL_SYNC_TIMEOUT_MS);
+    expect(timeoutEvents).toEqual([{ reconnected: false }]);
   });
 });

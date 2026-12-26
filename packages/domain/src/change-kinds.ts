@@ -219,8 +219,18 @@ const unsubscribeMessageSchema = z
   .object({ type: z.literal("unsubscribe"), ...subscriptionFields })
   .refine(hasSubscriptionTargets);
 
+export const realtimeRevisionsSchema = z
+  .object({
+    serverEpoch: z.string().min(1),
+    stateRevision: z.number().int().nonnegative(),
+    pluginsRevision: z.number().int().nonnegative(),
+  })
+  .strict();
+export type RealtimeRevisions = z.infer<typeof realtimeRevisionsSchema>;
+
 export const pingMessageSchema = z.object({
   type: z.literal("ping"),
+  sync: z.literal(true).optional(),
 });
 
 const visibilityMessageSchema = z.object({
@@ -239,12 +249,14 @@ export type ClientMessage = z.infer<typeof clientMessageSchema>;
 export const pongMessageSchema = z
   .object({
     type: z.literal("pong"),
+    revisions: realtimeRevisionsSchema.optional(),
   })
   .strict();
 export type PongMessage = z.infer<typeof pongMessageSchema>;
 
 export const pongMessageLenientSchema = z.object({
   type: z.literal("pong"),
+  revisions: realtimeRevisionsSchema.optional().catch(undefined),
 });
 
 function assertUnhandledRealtimeSubscriptionTarget(target: never): never {

@@ -11,6 +11,8 @@ import {
   usePluginFrontendsSettled,
 } from "@/lib/plugin-frontend-boot-state";
 import { markScreenPainted, resetScreenPaintForTest } from "@/lib/screen-paint";
+import { setAppShellBootConfigForTest } from "@/lib/app-shell-boot-config";
+import { defaultExperiments } from "@bb/domain";
 
 const mocks = vi.hoisted(() => ({
   bootPluginFrontends: vi.fn(async () => {}),
@@ -65,6 +67,7 @@ afterEach(() => {
   mocks.releaseSplitPreloads.mockClear();
   mocks.preloadPluginFrontend.mockClear();
   resetPluginFrontendBootStateForTest();
+  setAppShellBootConfigForTest(null);
 });
 
 describe("usePluginFrontendBoot", () => {
@@ -179,5 +182,21 @@ describe("usePluginFrontendBoot", () => {
 
     await act(async () => finishBoot());
     expect(mocks.releaseSplitPreloads).toHaveBeenCalled();
+  });
+
+  it("boots plugin frontends immediately when app shell boot config is seeded before systemConfig resolves", async () => {
+    mocks.systemConfigData = undefined;
+    setAppShellBootConfigForTest({
+      onboardingCompleted: true,
+      experiments: defaultExperiments,
+      realtime: {
+        serverEpoch: "epoch-1",
+        stateRevision: 0,
+        pluginsRevision: 0,
+      },
+    });
+    renderHook(() => usePluginFrontendBoot());
+    await flushMicrotasks();
+    expect(mocks.bootPluginFrontends).toHaveBeenCalledTimes(1);
   });
 });
