@@ -5,13 +5,16 @@ import {
   constants as zlibConstants,
   gzip as gzipCompress,
 } from "node:zlib";
+import { isLoopbackAddress } from "@bb/config/loopback";
 import type { Context, MiddlewareHandler, Next } from "hono";
 import { rankAcceptedAssetEncodings } from "./asset-content-encoding.js";
+import { getTrustedRemoteAddress } from "./request-context.js";
 
 const brotliCompressAsync = promisify(brotliCompress);
 const gzipCompressAsync = promisify(gzipCompress);
 
 const API_RESPONSE_COMPRESSION_MIN_BYTES = 1_024;
+export const LOOPBACK_API_RESPONSE_MAX_IDENTITY_BYTES = 32_768;
 
 const API_BROTLI_QUALITY = 4;
 
@@ -29,6 +32,14 @@ const API_RESPONSE_ENCODINGS = [
   {
     encoding: "gzip",
     compress: (bytes: Buffer) => gzipCompressAsync(bytes),
+  },
+] as const;
+
+const LOOPBACK_API_RESPONSE_ENCODINGS = [
+  {
+    encoding: "gzip",
+    compress: (bytes: Buffer) =>
+      gzipCompressAsync(bytes, { level: zlibConstants.Z_BEST_SPEED }),
   },
 ] as const;
 
@@ -74,16 +85,36 @@ function appendVaryAcceptEncoding(headers: Headers): void {
 
 async function compressBufferedApiJsonResponse(
   context: Context,
+  sameMachine: boolean,
 ): Promise<void> {
   const original = context.res;
-  const bytes = Buffer.from(await original.arrayBuffer());
-  let body: Uint8Array<ArrayBuffer> = new Uint8Array(bytes);
+  if (sameMachine) {
+    const existingContentLength = original.headers.get("content-length");
+    if (existingContentLength !== null && existingContentLength.trim() !== "") {
+      const parsedLength = Number(existingContentLength);
+      if (
+        Number.isFinite(parsedLength) &&
+        parsedLength >= 0 &&
+        parsedLength <= LOOPBACK_API_RESPONSE_MAX_IDENTITY_BYTES
+      ) {
+        return;
+      }
+    }
+  }
+  const arrayBuffer = await original.arrayBuffer();
+  const bytes = Buffer.from(arrayBuffer);
+  let body: Uint8Array<ArrayBuffer> = new Uint8Array(arrayBuffer);
   let contentEncoding: string | null = null;
-  const compressible = bytes.length >= API_RESPONSE_COMPRESSION_MIN_BYTES;
+  const compressible = sameMachine
+    ? bytes.length > LOOPBACK_API_RESPONSE_MAX_IDENTITY_BYTES
+    : bytes.length >= API_RESPONSE_COMPRESSION_MIN_BYTES;
   if (compressible) {
+    const encodings = sameMachine
+      ? LOOPBACK_API_RESPONSE_ENCODINGS
+      : API_RESPONSE_ENCODINGS;
     const candidate = rankAcceptedAssetEncodings(
       context.req.header("accept-encoding"),
-      API_RESPONSE_ENCODINGS,
+      encodings,
     )[0];
     if (candidate !== undefined) {
       body = new Uint8Array(await candidate.compress(bytes));
@@ -106,12 +137,34 @@ async function compressBufferedApiJsonResponse(
   }
 }
 
+export function isSameMachineHttpPeer(
+  remoteAddress: string | undefined,
+  forwarded: boolean,
+): boolean {
+  return (
+    !forwarded &&
+    remoteAddress !== undefined &&
+    isLoopbackAddress(remoteAddress)
+  );
+}
+
+export function isSameMachineCompressionPeer(context: Context): boolean {
+  const forwarded =
+    context.req.header("x-forwarded-for") !== undefined ||
+    context.req.header("forwarded") !== undefined ||
+    context.req.header("x-bb-tunnel-marker") !== undefined;
+  return isSameMachineHttpPeer(getTrustedRemoteAddress(context), forwarded);
+}
+
 export function apiJsonCompression(): MiddlewareHandler {
   return async (context: Context, next: Next) => {
     await next();
     if (!isBufferedApiJsonResponse(context)) {
       return;
     }
-    await compressBufferedApiJsonResponse(context);
+    await compressBufferedApiJsonResponse(
+      context,
+      isSameMachineCompressionPeer(context),
+    );
   };
 }

@@ -21,6 +21,8 @@ export const DAEMON_HOST_CONFIG_ID = "daemon-host";
 const ENROLL_KEY_TTL_SECONDS = 60 * 15;
 const DAEMON_KEY_CACHE_TTL_MS = 30_000;
 const DAEMON_KEY_CACHE_MAX_ENTRIES = 1024;
+const DAEMON_INVALID_KEY_CACHE_TTL_MS = 10_000;
+const DAEMON_INVALID_KEY_CACHE_MAX_ENTRIES = 256;
 const MACHINE_AUTH_SYSTEM_USER_ID = "bb-machine-auth-system-user";
 const MACHINE_AUTH_SYSTEM_USER_EMAIL = "machine-auth@bb.internal";
 const MACHINE_AUTH_SYSTEM_USER_NAME = "Machine Auth System";
@@ -129,6 +131,10 @@ interface ApiKeyVerificationResult {
   cacheable: boolean;
 }
 
+type ApiKeyVerificationOutcome =
+  | { status: "valid"; result: ApiKeyVerificationResult }
+  | { status: "invalid"; cacheable: boolean };
+
 function parseCredentialMetadata(
   raw: unknown,
 ): MachineCredentialMetadata | null {
@@ -186,9 +192,17 @@ export async function createMachineAuthService(
     string,
     { result: ApiKeyVerificationResult; validUntilMs: number }
   >();
+  const invalidDaemonKeyCache = new Map<string, number>();
+  let negativeCacheGeneration = 0;
   const pendingDaemonVerifications = new Set<Set<string>>();
 
+  function invalidateNegativeDaemonKeyCache(): void {
+    negativeCacheGeneration += 1;
+    invalidDaemonKeyCache.clear();
+  }
+
   function invalidateDaemonHostKeys(hostId: string): void {
+    invalidateNegativeDaemonKeyCache();
     for (const invalidatedHosts of pendingDaemonVerifications) {
       invalidatedHosts.add(hostId);
     }
@@ -219,7 +233,7 @@ export async function createMachineAuthService(
 
   async function verifyKey(
     verifyArgs: ApiKeyVerificationArgs,
-  ): Promise<ApiKeyVerificationResult | null> {
+  ): Promise<ApiKeyVerificationOutcome> {
     await ensureReady();
 
     const result = await auth.api.verifyApiKey({
@@ -230,7 +244,10 @@ export async function createMachineAuthService(
     });
 
     if (!result.valid || !result.key || !result.key.enabled) {
-      return null;
+      return {
+        status: "invalid",
+        cacheable: result.error?.code !== "RATE_LIMITED",
+      };
     }
 
     const metadata = parseCredentialMetadata(result.key.metadata);
@@ -239,18 +256,21 @@ export async function createMachineAuthService(
         { configId: verifyArgs.configId, keyId: result.key.id },
         "Machine auth key metadata is missing required fields",
       );
-      return null;
+      return { status: "invalid", cacheable: true };
     }
 
     return {
-      keyId: result.key.id,
-      metadata,
-      expiresAtMs: result.key.expiresAt?.getTime() ?? null,
-      cacheable:
-        result.key.rateLimitEnabled === false &&
-        result.key.remaining === null &&
-        result.key.refillAmount === null &&
-        result.key.refillInterval === null,
+      status: "valid",
+      result: {
+        keyId: result.key.id,
+        metadata,
+        expiresAtMs: result.key.expiresAt?.getTime() ?? null,
+        cacheable:
+          result.key.rateLimitEnabled === false &&
+          result.key.remaining === null &&
+          result.key.refillAmount === null &&
+          result.key.refillInterval === null,
+      },
     };
   }
 
@@ -267,6 +287,7 @@ export async function createMachineAuthService(
         userId: MACHINE_AUTH_SYSTEM_USER_ID,
       },
     });
+    invalidateNegativeDaemonKeyCache();
 
     return {
       key: created.key,
@@ -310,15 +331,15 @@ export async function createMachineAuthService(
           configId: DAEMON_ENROLL_CONFIG_ID,
           token,
         });
-        if (!verified) {
+        if (verified.status !== "valid") {
           return null;
         }
-        if (verified.metadata.hostId !== hostId) {
+        if (verified.result.metadata.hostId !== hostId) {
           return null;
         }
 
         const hostMetadata: MachineCredentialMetadata = {
-          hostId: verified.metadata.hostId,
+          hostId: verified.result.metadata.hostId,
         };
 
         const hostKey = await createDaemonHostKey(hostMetadata);
@@ -403,15 +424,46 @@ export async function createMachineAuthService(
       }
       daemonKeyCache.delete(cacheKey);
 
+      const invalidUntilMs = invalidDaemonKeyCache.get(cacheKey);
+      if (invalidUntilMs !== undefined) {
+        if (startedAt < invalidUntilMs) {
+          invalidDaemonKeyCache.delete(cacheKey);
+          invalidDaemonKeyCache.set(cacheKey, invalidUntilMs);
+          return null;
+        }
+        invalidDaemonKeyCache.delete(cacheKey);
+      }
+
+      const startedGeneration = negativeCacheGeneration;
       const invalidatedHosts = new Set<string>();
       pendingDaemonVerifications.add(invalidatedHosts);
       try {
-        const result = await verifyKey({
+        const outcome = await verifyKey({
           configId: DAEMON_HOST_CONFIG_ID,
           token,
         });
+        if (outcome.status !== "valid") {
+          if (
+            outcome.cacheable &&
+            negativeCacheGeneration === startedGeneration
+          ) {
+            const validUntilMs = startedAt + DAEMON_INVALID_KEY_CACHE_TTL_MS;
+            if (Date.now() < validUntilMs) {
+              invalidDaemonKeyCache.delete(cacheKey);
+              invalidDaemonKeyCache.set(cacheKey, validUntilMs);
+              while (
+                invalidDaemonKeyCache.size >
+                DAEMON_INVALID_KEY_CACHE_MAX_ENTRIES
+              ) {
+                const oldest = invalidDaemonKeyCache.keys().next();
+                if (!oldest.done) invalidDaemonKeyCache.delete(oldest.value);
+              }
+            }
+          }
+          return null;
+        }
+        const result = outcome.result;
         if (
-          !result ||
           invalidatedHosts.has(result.metadata.hostId) ||
           (result.expiresAtMs !== null && Date.now() >= result.expiresAtMs)
         ) {

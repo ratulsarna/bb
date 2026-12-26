@@ -1,3 +1,4 @@
+import Database from "better-sqlite3";
 import { createPluginUpdateJobs } from "../../../src/services/plugins/plugin-update-jobs.js";
 import {
   mkdtemp,
@@ -512,18 +513,26 @@ describe("plugin settings + storage", () => {
         const g = globalThis as any;
         g.__sqler = {
           autoVacuum: db.pragma("auto_vacuum", { simple: true }),
+          cacheSize: db.pragma("cache_size", { simple: true }),
           db,
           journalMode: db.pragma("journal_mode", { simple: true }),
+          mmapSize: db.pragma("mmap_size", { simple: true }),
+          synchronous: db.pragma("synchronous", { simple: true }),
+          tempStore: db.pragma("temp_store", { simple: true }),
         };
       }
     `;
 
     function sqler(): {
       autoVacuum: number;
+      cacheSize: number;
       db: {
         prepare(sql: string): { get(): { count: number } };
       };
       journalMode: string;
+      mmapSize: number;
+      synchronous: number;
+      tempStore: number;
     } {
       return (globalThis as Record<string, unknown>).__sqler as never;
     }
@@ -537,6 +546,20 @@ describe("plugin settings + storage", () => {
 
       expect(sqler().journalMode).toBe("wal");
       expect(sqler().autoVacuum).toBe(2);
+      expect(sqler().cacheSize).toBe(-16384);
+      expect(sqler().tempStore).toBe(2);
+      expect(sqler().mmapSize).toBe(67108864);
+      const baselineDb = new Database(join(workDir, "baseline-sync.db"));
+      try {
+        baselineDb.pragma("auto_vacuum = INCREMENTAL");
+        baselineDb.pragma("journal_mode = WAL");
+        baselineDb.exec("CREATE TABLE items (id INTEGER PRIMARY KEY)");
+        expect(sqler().synchronous).toBe(
+          baselineDb.pragma("synchronous", { simple: true }),
+        );
+      } finally {
+        baselineDb.close();
+      }
       const countRow = sqler()
         .db.prepare("SELECT COUNT(*) AS count FROM items")
         .get();

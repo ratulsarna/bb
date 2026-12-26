@@ -3,8 +3,14 @@ import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { Hono } from "hono";
 import { compress } from "hono/compress";
 import { describe, expect, it } from "vitest";
-import { apiJsonCompression } from "../../src/api-response-compression.js";
-import { withTestHarness } from "../helpers/test-app.js";
+import {
+  apiJsonCompression,
+  isSameMachineCompressionPeer,
+  isSameMachineHttpPeer,
+  LOOPBACK_API_RESPONSE_MAX_IDENTITY_BYTES,
+} from "../../src/api-response-compression.js";
+import { captureTrustedRemoteAddress } from "../../src/request-context.js";
+import { startTestServer, withTestHarness } from "../helpers/test-app.js";
 
 const LARGE_PAYLOAD = {
   rows: Array.from({ length: 200 }, (_, index) => ({
@@ -12,18 +18,54 @@ const LARGE_PAYLOAD = {
     title: `Thread ${index} with a reasonably long title for compression`,
   })),
 };
+const VERY_LARGE_PAYLOAD = {
+  rows: Array.from({ length: 800 }, (_, index) => ({
+    id: `row-${index}`,
+    title: `Thread ${index} with a reasonably long title for compression across loopback`,
+  })),
+};
 const SMALL_PAYLOAD = { ok: true };
+const LARGE_HTML = `<!doctype html><html><body>${"<p>shell</p>".repeat(3_500)}</body></html>`;
+
+function exactJsonPayload(targetBytes: number): { data: string } {
+  const overhead = Buffer.byteLength('{"data":""}');
+  return { data: "x".repeat(targetBytes - overhead) };
+}
 
 function createHarnessApp(): Hono {
   const app = new Hono();
+  app.use("*", async (context, next) => {
+    captureTrustedRemoteAddress(context);
+    await next();
+  });
   const compressResponse = compress();
+  const compressLoopbackResponse = compress({
+    threshold: LOOPBACK_API_RESPONSE_MAX_IDENTITY_BYTES + 1,
+  });
   const compressApiJson = apiJsonCompression();
-  app.use("*", (context, next) =>
-    compressResponse(context, async () => {
+  app.use("*", (context, next) => {
+    const middleware = isSameMachineCompressionPeer(context)
+      ? compressLoopbackResponse
+      : compressResponse;
+    return middleware(context, async () => {
       await compressApiJson(context, next);
-    }),
+    });
+  });
+  app.get(
+    "/",
+    () =>
+      new Response(LARGE_HTML, { headers: { "content-type": "text/html" } }),
   );
   app.get("/api/v1/large", (context) => context.json(LARGE_PAYLOAD));
+  app.get("/api/v1/very-large", (context) => context.json(VERY_LARGE_PAYLOAD));
+  app.get("/api/v1/boundary-32k", (context) =>
+    context.json(exactJsonPayload(LOOPBACK_API_RESPONSE_MAX_IDENTITY_BYTES)),
+  );
+  app.get("/api/v1/boundary-32k-plus-1", (context) =>
+    context.json(
+      exactJsonPayload(LOOPBACK_API_RESPONSE_MAX_IDENTITY_BYTES + 1),
+    ),
+  );
   app.get("/api/v1/small", (context) => context.json(SMALL_PAYLOAD));
   app.get("/api/v1/plugins/demo/http/*", () => {
     let pushed = false;
@@ -133,5 +175,169 @@ describe("API JSON compression", () => {
         JSON.parse(brotliDecompressSync(bytes).toString("utf8")),
       ).not.toThrow();
     });
+  });
+
+  it("identifies only unforwarded loopback addresses as same-machine HTTP peers", () => {
+    expect(isSameMachineHttpPeer("127.0.0.1", false)).toBe(true);
+    expect(isSameMachineHttpPeer("::1", false)).toBe(true);
+    expect(isSameMachineHttpPeer("::ffff:127.0.0.1", false)).toBe(true);
+    expect(isSameMachineHttpPeer("127.0.0.1", true)).toBe(false);
+    expect(isSameMachineHttpPeer("192.168.1.42", false)).toBe(false);
+    expect(isSameMachineHttpPeer(undefined, false)).toBe(false);
+  });
+
+  it("keeps <= 32 KB loopback JSON uncompressed, compresses > 32 KB loopback JSON with fast gzip, compresses large loopback HTML, and keeps Brotli for forwarded/remote peers", async () => {
+    const app = createHarnessApp();
+
+    for (const remoteAddress of ["127.0.0.1", "::1", "::ffff:127.0.0.1"]) {
+      const loopbackSmall = await app.fetch(
+        new Request("http://127.0.0.1:3334/api/v1/large", {
+          headers: { "accept-encoding": "br, gzip" },
+        }),
+        { incoming: { socket: { remoteAddress } } },
+      );
+      expect(loopbackSmall.headers.has("content-encoding")).toBe(false);
+      expect(loopbackSmall.headers.has("vary")).toBe(false);
+      expect(await loopbackSmall.json()).toEqual(LARGE_PAYLOAD);
+
+      const loopbackBoundary = await app.fetch(
+        new Request("http://127.0.0.1:3334/api/v1/boundary-32k", {
+          headers: { "accept-encoding": "br, gzip" },
+        }),
+        { incoming: { socket: { remoteAddress } } },
+      );
+      expect(loopbackBoundary.headers.has("content-encoding")).toBe(false);
+      expect(loopbackBoundary.headers.get("content-length")).toBe(
+        String(LOOPBACK_API_RESPONSE_MAX_IDENTITY_BYTES),
+      );
+
+      const loopbackAboveBoundary = await app.fetch(
+        new Request("http://127.0.0.1:3334/api/v1/boundary-32k-plus-1", {
+          headers: { "accept-encoding": "br, gzip" },
+        }),
+        { incoming: { socket: { remoteAddress } } },
+      );
+      expect(loopbackAboveBoundary.headers.get("content-encoding")).toBe(
+        "gzip",
+      );
+      expect(loopbackAboveBoundary.headers.get("vary")).toBe("Accept-Encoding");
+      const aboveBytes = Buffer.from(await loopbackAboveBoundary.arrayBuffer());
+      expect(loopbackAboveBoundary.headers.get("content-length")).toBe(
+        String(aboveBytes.length),
+      );
+      expect(JSON.parse(gunzipSync(aboveBytes).toString("utf8"))).toEqual(
+        exactJsonPayload(LOOPBACK_API_RESPONSE_MAX_IDENTITY_BYTES + 1),
+      );
+
+      const loopbackLarge = await app.fetch(
+        new Request("http://127.0.0.1:3334/api/v1/very-large", {
+          headers: { "accept-encoding": "br, gzip" },
+        }),
+        { incoming: { socket: { remoteAddress } } },
+      );
+      expect(loopbackLarge.headers.get("content-encoding")).toBe("gzip");
+      expect(loopbackLarge.headers.get("vary")).toBe("Accept-Encoding");
+      const largeBytes = Buffer.from(await loopbackLarge.arrayBuffer());
+      expect(loopbackLarge.headers.get("content-length")).toBe(
+        String(largeBytes.length),
+      );
+      expect(largeBytes.length).toBeLessThan(
+        Buffer.byteLength(JSON.stringify(VERY_LARGE_PAYLOAD)) / 3,
+      );
+      expect(JSON.parse(gunzipSync(largeBytes).toString("utf8"))).toEqual(
+        VERY_LARGE_PAYLOAD,
+      );
+    }
+
+    const loopbackHtml = await app.fetch(
+      new Request("http://127.0.0.1:3334/", {
+        headers: { "accept-encoding": "br, gzip" },
+      }),
+      { incoming: { socket: { remoteAddress: "127.0.0.1" } } },
+    );
+    expect(loopbackHtml.headers.get("content-encoding")).toBe("gzip");
+    const htmlBytes = Buffer.from(await loopbackHtml.arrayBuffer());
+    expect(gunzipSync(htmlBytes).toString("utf8")).toBe(LARGE_HTML);
+
+    const forwardedHeadersList: Array<Record<string, string>> = [
+      {
+        "accept-encoding": "br, gzip",
+        "x-forwarded-for": "203.0.113.10",
+      },
+      {
+        "accept-encoding": "br, gzip",
+        forwarded: "for=203.0.113.10",
+      },
+      {
+        "accept-encoding": "br, gzip",
+        "x-bb-tunnel-marker": "tunnel-marker",
+      },
+    ];
+    for (const headers of forwardedHeadersList) {
+      for (const [path, payload] of [
+        ["/api/v1/large", LARGE_PAYLOAD],
+        ["/api/v1/very-large", VERY_LARGE_PAYLOAD],
+      ] as const) {
+        const forwardedResponse = await app.fetch(
+          new Request(`http://127.0.0.1:3334${path}`, { headers }),
+          { incoming: { socket: { remoteAddress: "127.0.0.1" } } },
+        );
+        expect(forwardedResponse.headers.get("content-encoding")).toBe("br");
+        const bytes = Buffer.from(await forwardedResponse.arrayBuffer());
+        expect(
+          JSON.parse(brotliDecompressSync(bytes).toString("utf8")),
+        ).toEqual(payload);
+      }
+    }
+
+    const remoteResponse = await app.fetch(
+      new Request("http://192.168.1.42:3334/api/v1/very-large", {
+        headers: { "accept-encoding": "br, gzip" },
+      }),
+      { incoming: { socket: { remoteAddress: "192.168.1.42" } } },
+    );
+    expect(remoteResponse.headers.get("content-encoding")).toBe("br");
+    const remoteBytes = Buffer.from(await remoteResponse.arrayBuffer());
+    expect(
+      JSON.parse(brotliDecompressSync(remoteBytes).toString("utf8")),
+    ).toEqual(VERY_LARGE_PAYLOAD);
+  });
+
+  it("serves <= 32 KB JSON uncompressed, > 32 KB JSON with gzip over real loopback HTTP, and Brotli when X-Forwarded-For is set", async () => {
+    const server = await startTestServer();
+    try {
+      const smallLoopback = await fetch(`${server.baseUrl}/api/v1/projects`, {
+        headers: {
+          authorization: server.localAuthorization,
+          "accept-encoding": "br, gzip",
+        },
+      });
+      expect(smallLoopback.status).toBe(200);
+      expect(smallLoopback.headers.has("content-encoding")).toBe(false);
+
+      const largeLoopback = await fetch(
+        `${server.baseUrl}/api/v1/system/config`,
+        {
+          headers: {
+            authorization: server.localAuthorization,
+            "accept-encoding": "br, gzip",
+          },
+        },
+      );
+      expect(largeLoopback.status).toBe(200);
+      expect(largeLoopback.headers.get("content-encoding")).toBe("gzip");
+
+      const forwarded = await fetch(`${server.baseUrl}/api/v1/system/config`, {
+        headers: {
+          authorization: server.localAuthorization,
+          "accept-encoding": "br, gzip",
+          "x-forwarded-for": "203.0.113.10",
+        },
+      });
+      expect(forwarded.status).toBe(200);
+      expect(forwarded.headers.get("content-encoding")).toBe("br");
+    } finally {
+      await server.close();
+    }
   });
 });

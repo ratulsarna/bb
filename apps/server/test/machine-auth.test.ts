@@ -356,4 +356,93 @@ describe("machine auth service", () => {
       id: "apikey_owner_cli_expired",
     });
   });
+
+  it("negatively caches invalid daemon host keys for 10s, bounds capacity, and invalidates on key mutations", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const dataDir = await makeTempDir();
+    let apiKeySelects = 0;
+    const db = createMigratedConnection({
+      slowQueryLogger: {
+        info(fields) {
+          if (
+            fields.sql.includes('"apikey"') &&
+            fields.sql.toLowerCase().includes("select")
+          ) {
+            apiKeySelects += 1;
+          }
+        },
+      },
+      slowQueryThresholdMs: 0,
+    });
+    const machineAuth = await createMachineAuthService({
+      dataDir,
+      db,
+      logger: testLogger,
+    });
+    await machineAuth.ensureReady();
+
+    try {
+      const startedAt = Date.now();
+      const invalidToken = "bbdh_invalid_cached_token_0123456789";
+      apiKeySelects = 0;
+
+      expect(await machineAuth.verifyDaemonHostKey(invalidToken)).toBeNull();
+      expect(apiKeySelects).toBe(1);
+
+      vi.setSystemTime(startedAt + 9_999);
+      for (let i = 0; i < 20; i += 1) {
+        expect(await machineAuth.verifyDaemonHostKey(invalidToken)).toBeNull();
+      }
+      expect(apiKeySelects).toBe(1);
+
+      vi.setSystemTime(startedAt + 10_000);
+      expect(await machineAuth.verifyDaemonHostKey(invalidToken)).toBeNull();
+      expect(apiKeySelects).toBe(2);
+
+      await machineAuth.issueDaemonHostKey({ hostId: "host_invalidates_neg" });
+      apiKeySelects = 0;
+      expect(await machineAuth.verifyDaemonHostKey(invalidToken)).toBeNull();
+      expect(apiKeySelects).toBe(1);
+
+      const joinMaterial = await machineAuth.issueHostEnrollKey({
+        enrollSource: "loopback",
+        hostId: "host_enroll_invalidates_neg",
+      });
+      await machineAuth.enrollHost({
+        hostId: "host_enroll_invalidates_neg",
+        token: joinMaterial.key,
+      });
+      apiKeySelects = 0;
+      expect(await machineAuth.verifyDaemonHostKey(invalidToken)).toBeNull();
+      expect(apiKeySelects).toBe(1);
+
+      await machineAuth.revokeHostAuthKeys({
+        hostId: "host_enroll_invalidates_neg",
+      });
+      apiKeySelects = 0;
+      expect(await machineAuth.verifyDaemonHostKey(invalidToken)).toBeNull();
+      expect(apiKeySelects).toBe(1);
+
+      apiKeySelects = 0;
+      for (let i = 0; i < 260; i += 1) {
+        expect(
+          await machineAuth.verifyDaemonHostKey(`bbdh_evict_token_${i}`),
+        ).toBeNull();
+      }
+      expect(apiKeySelects).toBe(260);
+
+      apiKeySelects = 0;
+      expect(
+        await machineAuth.verifyDaemonHostKey("bbdh_evict_token_259"),
+      ).toBeNull();
+      expect(apiKeySelects).toBe(0);
+
+      expect(
+        await machineAuth.verifyDaemonHostKey("bbdh_evict_token_0"),
+      ).toBeNull();
+      expect(apiKeySelects).toBe(1);
+    } finally {
+      db.$client.close();
+    }
+  });
 });

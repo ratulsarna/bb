@@ -163,7 +163,11 @@ import {
 
 const PLUGIN_WIRE_HTTP_PATH = /^\/api\/v1\/plugins\/[^/]+\/http(?:\/|$)/u;
 import { rankAcceptedAssetEncodings } from "./asset-content-encoding.js";
-import { apiJsonCompression } from "./api-response-compression.js";
+import {
+  apiJsonCompression,
+  isSameMachineCompressionPeer,
+  LOOPBACK_API_RESPONSE_MAX_IDENTITY_BYTES,
+} from "./api-response-compression.js";
 import { APP_SURFACE_WEB, type AppSurface } from "@bb/config/app-surface";
 import type { ServerBindHost } from "@bb/config/server";
 import { registerServerMoveRoutes } from "./routes/server-move.js";
@@ -584,12 +588,18 @@ export function createApp(
     }),
   );
   const compressResponse = compress();
+  const compressLoopbackResponse = compress({
+    threshold: LOOPBACK_API_RESPONSE_MAX_IDENTITY_BYTES + 1,
+  });
   const compressApiJson = apiJsonCompression();
   app.use("*", (context, next) => {
     if (PLUGIN_APP_ASSET_PATH_PATTERN.test(context.req.path)) {
       return next();
     }
-    return compressResponse(context, async () => {
+    const compressMiddleware = isSameMachineCompressionPeer(context)
+      ? compressLoopbackResponse
+      : compressResponse;
+    return compressMiddleware(context, async () => {
       await compressApiJson(context, next);
     });
   });
