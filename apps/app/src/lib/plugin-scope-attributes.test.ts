@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { pluginIdSchema } from "@bb/domain";
 
 async function freshKeepPluginScopeAttributes(): Promise<() => void> {
   vi.resetModules();
@@ -20,6 +21,7 @@ function scopeAttributes(element: Element): string[] {
 
 describe("keepPluginScopeAttributes", () => {
   afterEach(() => {
+    vi.restoreAllMocks();
     document.body.replaceChildren();
   });
 
@@ -67,5 +69,54 @@ describe("keepPluginScopeAttributes", () => {
 
     expect(scopeAttributes(element)).toEqual(["data-bb-plugin-scope-second"]);
     expect(scopeAttributes(invalid)).toEqual([]);
+  });
+
+  it("scopes portaled and nested plugin elements with zero querySelectorAll and zero Zod calls on DOM mutations", async () => {
+    const elementQsaSpy = vi.spyOn(Element.prototype, "querySelectorAll");
+    const documentQsaSpy = vi.spyOn(Document.prototype, "querySelectorAll");
+    const safeParseSpy = vi.spyOn(pluginIdSchema, "safeParse");
+
+    const keepPluginScopeAttributes = await freshKeepPluginScopeAttributes();
+    keepPluginScopeAttributes();
+
+    const messageRoot = document.createElement("article");
+    document.body.append(messageRoot);
+    for (let i = 0; i < 60; i += 1) {
+      const paragraph = document.createElement("p");
+      const span = document.createElement("span");
+      span.textContent = `delta-${i}`;
+      const code = document.createElement("code");
+      code.textContent = `token_${i}`;
+      paragraph.append(span, code);
+      messageRoot.append(paragraph);
+    }
+
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    svg.append(path);
+    messageRoot.append(svg);
+
+    const portalWrapper = document.createElement("div");
+    portalWrapper.setAttribute("data-radix-popper-content-wrapper", "");
+    const portaledOverlay = document.createElement("div");
+    portaledOverlay.setAttribute("data-bb-portaled-overlay", "");
+    portaledOverlay.setAttribute("data-bb-plugin", "portal-plugin");
+    const nestedPlugin = document.createElement("section");
+    nestedPlugin.setAttribute("data-bb-plugin", "nested-portal-plugin");
+    portaledOverlay.append(nestedPlugin);
+    portalWrapper.append(portaledOverlay);
+    document.body.append(portalWrapper);
+
+    await settleMutations();
+
+    expect(scopeAttributes(portaledOverlay)).toEqual([
+      "data-bb-plugin-scope-portal-plugin",
+    ]);
+    expect(scopeAttributes(nestedPlugin)).toEqual([
+      "data-bb-plugin-scope-nested-portal-plugin",
+    ]);
+    expect(elementQsaSpy).not.toHaveBeenCalled();
+    expect(documentQsaSpy).not.toHaveBeenCalled();
+    expect(safeParseSpy).not.toHaveBeenCalled();
   });
 });

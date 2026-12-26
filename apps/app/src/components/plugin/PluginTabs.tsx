@@ -9,7 +9,7 @@ import {
 import {
   isNavTab,
   isThreadTab,
-  useIsPluginFrontendSettled,
+  useArePluginFrontendsSettled,
   usePluginSlotKind,
   type PluginNavTabSlot,
   type PluginTabSlot,
@@ -243,11 +243,10 @@ export function usePluginTabs(
               />
             </PluginTabScope>
           ));
-  const isPluginSettled = useIsPluginFrontendSettled();
+  const awaitedPluginsSettled = useArePluginFrontendsSettled(awaitedPluginIds);
   const isReady =
     context !== null &&
-    awaitedPluginIds !== null &&
-    awaitedPluginIds.every(isPluginSettled) &&
+    awaitedPluginsSettled &&
     applicable.every(
       (slot) =>
         slot.useVisible === undefined ||

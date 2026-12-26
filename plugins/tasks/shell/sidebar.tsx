@@ -301,21 +301,21 @@ export function TasksSidebar({
             {presets ? (
               <>
                 <SectionHeader label="Agent presets" />
-                <div className="space-y-px">
-                  {presets.map((preset) => (
-                    <SidebarRow
-                      key={preset.id}
-                      title={`Edit preset ${preset.name}`}
-                      onClick={() =>
-                        setPresetDialog({ key: Date.now(), editing: preset })
-                      }
-                    >
-                      <Icon name="Bot" className="size-3.5 shrink-0" />
-                      <span className="min-w-0 flex-1 truncate">
-                        {preset.name}
-                      </span>
-                      {preset.environmentKind === "new-worktree" ? (
-                        <TooltipProvider delayDuration={300}>
+                <TooltipProvider delayDuration={300}>
+                  <div className="space-y-px">
+                    {presets.map((preset) => (
+                      <SidebarRow
+                        key={preset.id}
+                        title={`Edit preset ${preset.name}`}
+                        onClick={() =>
+                          setPresetDialog({ key: Date.now(), editing: preset })
+                        }
+                      >
+                        <Icon name="Bot" className="size-3.5 shrink-0" />
+                        <span className="min-w-0 flex-1 truncate">
+                          {preset.name}
+                        </span>
+                        {preset.environmentKind === "new-worktree" ? (
                           <Tooltip>
                             <TooltipTrigger asChild>
                               <span
@@ -329,25 +329,25 @@ export function TasksSidebar({
                               Spawns a new worktree
                             </TooltipContent>
                           </Tooltip>
-                        </TooltipProvider>
-                      ) : null}
+                        ) : null}
+                      </SidebarRow>
+                    ))}
+                    {presets.length === 0 ? (
+                      <div className="px-2 py-1 text-xs text-muted-foreground">
+                        No presets yet.
+                      </div>
+                    ) : null}
+                    <SidebarRow
+                      title="New preset"
+                      onClick={() =>
+                        setPresetDialog({ key: Date.now(), editing: null })
+                      }
+                    >
+                      <Icon name="Plus" className="size-3.5 shrink-0" />
+                      <span className="flex-1">New preset</span>
                     </SidebarRow>
-                  ))}
-                  {presets.length === 0 ? (
-                    <div className="px-2 py-1 text-xs text-muted-foreground">
-                      No presets yet.
-                    </div>
-                  ) : null}
-                  <SidebarRow
-                    title="New preset"
-                    onClick={() =>
-                      setPresetDialog({ key: Date.now(), editing: null })
-                    }
-                  >
-                    <Icon name="Plus" className="size-3.5 shrink-0" />
-                    <span className="flex-1">New preset</span>
-                  </SidebarRow>
-                </div>
+                  </div>
+                </TooltipProvider>
               </>
             ) : null}
           </>

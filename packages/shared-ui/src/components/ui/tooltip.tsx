@@ -5,7 +5,29 @@ import { cn } from "../../lib/utils";
 import { usePortalScopeProps } from "../../lib/portal-scope";
 import { isLastInputKeyboard } from "./overlay-trigger.js";
 
-const TooltipProvider = TooltipPrimitive.Provider;
+declare global {
+  var __bbTooltipProviderContext: React.Context<boolean> | undefined;
+}
+
+const HasTooltipProviderContext = (globalThis.__bbTooltipProviderContext ??=
+  React.createContext(false));
+
+function TooltipProvider({
+  children,
+  ...props
+}: React.ComponentProps<typeof TooltipPrimitive.Provider>) {
+  if (React.useContext(HasTooltipProviderContext)) {
+    return children;
+  }
+  return (
+    <HasTooltipProviderContext.Provider value={true}>
+      <TooltipPrimitive.Provider {...props}>
+        {children}
+      </TooltipPrimitive.Provider>
+    </HasTooltipProviderContext.Provider>
+  );
+}
+TooltipProvider.displayName = TooltipPrimitive.Provider.displayName;
 
 const Tooltip = TooltipPrimitive.Root;
 

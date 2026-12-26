@@ -6,7 +6,7 @@ import {
   usePluginFrontendsSettled,
 } from "@/lib/plugin-frontend-boot-state";
 import {
-  useIsPluginFrontendSettled,
+  usePluginFrontendsSettledPredicate,
   usePluginSlotKind,
   type PluginNavPanelSlot,
 } from "@/lib/plugin-slots";
@@ -102,11 +102,26 @@ export function rememberPluginNavPanelChrome(
 
 export function usePluginNavPanelChrome(): PluginNavPanelChromeEntry[] {
   const settled = usePluginFrontendsSettled();
-  const isPluginSettled = useIsPluginFrontendSettled();
   const navPanels = usePluginSlotKind("navPanels");
   const remembered = useMemo(
     () => readRememberedPluginNavPanelChrome(settled),
     [settled],
+  );
+  const pendingRememberedPluginIds = useMemo(() => {
+    if (remembered.length === 0) return [];
+    const liveKeys = new Set(
+      navPanels.map((panel) => chromeKey(pluginNavPanelChromeOf(panel))),
+    );
+    const pending: string[] = [];
+    for (const chrome of remembered) {
+      if (!liveKeys.has(chromeKey(chrome))) {
+        pending.push(chrome.pluginId);
+      }
+    }
+    return pending;
+  }, [navPanels, remembered]);
+  const isPluginSettled = usePluginFrontendsSettledPredicate(
+    pendingRememberedPluginIds,
   );
   return useMemo(
     () => mergePluginNavPanelChrome(remembered, navPanels, isPluginSettled),
