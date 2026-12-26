@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import {
   createConnection,
@@ -316,6 +316,56 @@ describe("createConnection", () => {
     } finally {
       db.$client.close();
       rmSync(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("skips threadCpuUsage syscalls when diagnostics are disabled and captures them when enabled", () => {
+    const logger = new CapturingSlowQueryLogger();
+    const recorded: Array<{ cpuMs: number; durationMs: number }> = [];
+    let diagnostics = false;
+    const db = createConnection(":memory:", {
+      slowQueryLogger: logger,
+      slowQueryThresholdMs: 0,
+      slowQueryDiagnosticsEnabled: () => diagnostics,
+      synchronousWorkTracker: {
+        run(_label, work) {
+          return work();
+        },
+        record(_label, durationMs, cpuMs) {
+          recorded.push({ cpuMs, durationMs });
+        },
+      },
+    });
+    const cpuSpy = vi.spyOn(process, "threadCpuUsage");
+    try {
+      db.$client.exec("CREATE TABLE cpu_test (id INTEGER PRIMARY KEY)");
+      db.$client.prepare("INSERT INTO cpu_test VALUES (?)").run(1);
+      db.$client.prepare("SELECT id FROM cpu_test WHERE id = ?").get(1);
+      db.$client.prepare("SELECT id FROM cpu_test").all();
+      const tx = db.$client.transaction(() => {
+        db.$client.prepare("SELECT id FROM cpu_test").get();
+      });
+      tx();
+
+      expect(cpuSpy).not.toHaveBeenCalled();
+      expect(logger.infoLogs.length).toBeGreaterThan(0);
+      for (const entry of logger.infoLogs) {
+        expect(entry.fields.cpuDurationMs).toBe(0);
+        expect(entry.fields.diagnostics).toBeUndefined();
+      }
+
+      logger.clear();
+      cpuSpy.mockClear();
+      diagnostics = true;
+
+      db.$client.prepare("SELECT id FROM cpu_test WHERE id = ?").get(1);
+      expect(cpuSpy).toHaveBeenCalled();
+      const diagnosticLog = getOnlyInfoLog(logger);
+      expect(diagnosticLog.fields.cpuDurationMs).toBeGreaterThanOrEqual(0);
+      expect(diagnosticLog.fields.diagnostics).toBeDefined();
+    } finally {
+      cpuSpy.mockRestore();
+      db.$client.close();
     }
   });
 });

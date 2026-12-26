@@ -163,6 +163,24 @@ export function getRequestSource(context: {
   return source;
 }
 
+const cachedOwnerUserIds = new WeakMap<DbConnection, string>();
+
+function getCachedOwnerUserId(db: DbConnection): string {
+  const cached = cachedOwnerUserIds.get(db);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const ownerUserId = getOwnerUserId(db);
+  if (typeof ownerUserId === "string" && ownerUserId.length > 0) {
+    cachedOwnerUserIds.set(db, ownerUserId);
+  }
+  return ownerUserId;
+}
+
+export function invalidateOwnerUserIdCache(db: DbConnection): void {
+  cachedOwnerUserIds.delete(db);
+}
+
 function resolveRequestUser(context: Context, db: DbConnection): string | null {
   const access = getRequestAccess(context);
   if (!isAuthenticatedAccess(access)) return null;
@@ -174,7 +192,7 @@ function resolveRequestUser(context: Context, db: DbConnection): string | null {
   if (access.kind === "owner" && access.via === "credential") {
     return access.credential.userId;
   }
-  return getOwnerUserId(db);
+  return getCachedOwnerUserId(db);
 }
 
 export function captureRequestUser(context: Context, db: DbConnection): void {

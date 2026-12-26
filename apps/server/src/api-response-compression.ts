@@ -5,8 +5,10 @@ import {
   constants as zlibConstants,
   gzip as gzipCompress,
 } from "node:zlib";
+import { isLoopbackAddress } from "@bb/config/loopback";
 import type { Context, MiddlewareHandler, Next } from "hono";
 import { rankAcceptedAssetEncodings } from "./asset-content-encoding.js";
+import { getTrustedRemoteAddress } from "./request-context.js";
 
 const brotliCompressAsync = promisify(brotliCompress);
 const gzipCompressAsync = promisify(gzipCompress);
@@ -106,10 +108,32 @@ async function compressBufferedApiJsonResponse(
   }
 }
 
+export function isSameMachineHttpPeer(
+  remoteAddress: string | undefined,
+  forwarded: boolean,
+): boolean {
+  return (
+    !forwarded &&
+    remoteAddress !== undefined &&
+    isLoopbackAddress(remoteAddress)
+  );
+}
+
+export function isSameMachineCompressionPeer(context: Context): boolean {
+  const forwarded =
+    context.req.header("x-forwarded-for") !== undefined ||
+    context.req.header("forwarded") !== undefined ||
+    context.req.header("x-bb-tunnel-marker") !== undefined;
+  return isSameMachineHttpPeer(getTrustedRemoteAddress(context), forwarded);
+}
+
 export function apiJsonCompression(): MiddlewareHandler {
   return async (context: Context, next: Next) => {
     await next();
-    if (!isBufferedApiJsonResponse(context)) {
+    if (
+      isSameMachineCompressionPeer(context) ||
+      !isBufferedApiJsonResponse(context)
+    ) {
       return;
     }
     await compressBufferedApiJsonResponse(context);

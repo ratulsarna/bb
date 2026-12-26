@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { resolve } from "node:path";
 import { performance } from "node:perf_hooks";
-import { resourceUsage, threadCpuUsage } from "node:process";
+import process from "node:process";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { registerHostPathSqlFunctions } from "./data/host-path-sql.js";
 import {
@@ -199,56 +199,65 @@ function noteTransactionStatement(
 function runTimedStatementOperation<TValue>(
   args: TimedStatementOperationArgs<TValue>,
 ): TValue {
-  const startedUsage = args.config.diagnosticsEnabled()
-    ? resourceUsage()
-    : null;
-  const startedCpu = threadCpuUsage();
+  const diagnostics = args.config.diagnosticsEnabled();
+  const startedUsage = diagnostics ? process.resourceUsage() : null;
+  const startedCpu = diagnostics ? process.threadCpuUsage() : null;
   const startedAt = performance.now();
   try {
     return args.work();
   } finally {
     const durationMs = performance.now() - startedAt;
-    const thresholdMs =
-      typeof args.config.thresholdMs === "function"
-        ? args.config.thresholdMs()
-        : args.config.thresholdMs;
     const tracker = args.config.tracker;
-    if (
+    const shouldRecordTracker =
       tracker !== null &&
       args.operation !== "transaction" &&
-      durationMs >= SYNCHRONOUS_WORK_STATEMENT_FLOOR_MS
-    ) {
-      const cpu = threadCpuUsage(startedCpu);
-      tracker.record(
-        statementWorkLabel(args.operation, args.source),
-        durationMs,
-        (cpu.user + cpu.system) / 1_000,
-      );
-    }
+      durationMs >= SYNCHRONOUS_WORK_STATEMENT_FLOOR_MS;
     const logger = args.config.logger;
-    if (logger !== null && durationMs >= thresholdMs) {
-      const cpu = threadCpuUsage(startedCpu);
-      const finishedUsage = startedUsage ? resourceUsage() : null;
-      logger.info(
-        {
-          bindingArgumentCount: args.bindingArgumentCount,
-          durationMs: roundDurationMs(durationMs),
-          cpuDurationMs: roundDurationMs((cpu.user + cpu.system) / 1_000),
-          operation: args.operation,
-          sql: formatSqlForLog(args.source),
-          thresholdMs,
-          ...(startedUsage && finishedUsage
-            ? {
-                diagnostics: finishQueryDiagnostics(
-                  startedUsage,
-                  finishedUsage,
-                  args.config.sampleWal(),
-                ),
-              }
-            : {}),
-        },
-        "Slow DB query",
-      );
+    let shouldLogSlowQuery = false;
+    let thresholdMs = 0;
+    if (logger !== null) {
+      thresholdMs =
+        typeof args.config.thresholdMs === "function"
+          ? args.config.thresholdMs()
+          : args.config.thresholdMs;
+      shouldLogSlowQuery = durationMs >= thresholdMs;
+    }
+    if (shouldRecordTracker || shouldLogSlowQuery) {
+      let cpuMs = 0;
+      if (startedCpu !== null) {
+        const cpu = process.threadCpuUsage(startedCpu);
+        cpuMs = (cpu.user + cpu.system) / 1_000;
+      }
+      if (shouldRecordTracker && tracker !== null) {
+        tracker.record(
+          statementWorkLabel(args.operation, args.source),
+          durationMs,
+          cpuMs,
+        );
+      }
+      if (shouldLogSlowQuery && logger !== null) {
+        const finishedUsage = startedUsage ? process.resourceUsage() : null;
+        logger.info(
+          {
+            bindingArgumentCount: args.bindingArgumentCount,
+            durationMs: roundDurationMs(durationMs),
+            cpuDurationMs: roundDurationMs(cpuMs),
+            operation: args.operation,
+            sql: formatSqlForLog(args.source),
+            thresholdMs,
+            ...(startedUsage && finishedUsage
+              ? {
+                  diagnostics: finishQueryDiagnostics(
+                    startedUsage,
+                    finishedUsage,
+                    args.config.sampleWal(),
+                  ),
+                }
+              : {}),
+          },
+          "Slow DB query",
+        );
+      }
     }
   }
 }
