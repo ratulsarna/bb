@@ -22,7 +22,9 @@ import {
 } from "@bb/server-contract";
 import type { AppDeps } from "../../types.js";
 import type { ThreadTimelineSubscriber } from "../../ws/hub.js";
+import { resetActiveThreadEventPruningState } from "../system/event-pruning.js";
 import { observeTimelinePushTrace } from "../system/turn-trace.js";
+import { forgetReportedMissingWorkspaceFolders } from "./workspace-folder-notices.js";
 import {
   buildThreadTimelineWithProfile,
   resolveThreadTimelineSurface,
@@ -349,6 +351,11 @@ export function createThreadTimelineWindows(
     if (message.changes.includes("thread-deleted")) {
       servedWindows.invalidateThread(message.id);
       timelineCache.invalidateThread(message.id);
+      forgetTimelineGroupingContexts(deps.db, message.id);
+      forgetLatestTimelineSelections(deps.db, message.id);
+      forgetTimelineProjectionFolds(deps.db, message.id);
+      forgetReportedMissingWorkspaceFolders(deps.db, message.id);
+      resetActiveThreadEventPruningState(message.id);
       const schedule = pushSchedulesByThreadId.get(message.id);
       if (schedule?.timer) {
         clearTimeout(schedule.timer);

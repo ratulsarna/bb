@@ -30,6 +30,7 @@ interface ActiveThreadPruneState {
 
 const ACTIVE_THREAD_EVENT_PRUNE_MIN_SEQUENCE_DELTA = 250;
 const ACTIVE_THREAD_EVENT_PRUNE_MIN_INTERVAL_MS = 30_000;
+const ACTIVE_THREAD_PRUNE_STATE_MAX_ENTRIES = 2_048;
 const SLOW_THREAD_EVENT_PRUNE_LOG_THRESHOLD_MS = 50;
 
 const SNAPSHOT_THREAD_EVENT_TYPES: readonly ThreadEventType[] = [
@@ -121,6 +122,10 @@ export function maybePruneActiveThreadEventHistory(
   }
 
   const lastState = activeThreadPruneStateByThreadId.get(args.threadId);
+  if (lastState !== undefined) {
+    activeThreadPruneStateByThreadId.delete(args.threadId);
+    activeThreadPruneStateByThreadId.set(args.threadId, lastState);
+  }
   const lastPrunedSequence = lastState?.lastPrunedSequence ?? 0;
   if (
     args.latestPrunableSequence - lastPrunedSequence <
@@ -135,10 +140,19 @@ export function maybePruneActiveThreadEventHistory(
     return null;
   }
 
+  activeThreadPruneStateByThreadId.delete(args.threadId);
   activeThreadPruneStateByThreadId.set(args.threadId, {
     lastPrunedAt: now,
     lastPrunedSequence: args.latestPrunableSequence,
   });
+  while (
+    activeThreadPruneStateByThreadId.size >
+    ACTIVE_THREAD_PRUNE_STATE_MAX_ENTRIES
+  ) {
+    const oldest = activeThreadPruneStateByThreadId.keys().next();
+    if (oldest.done) break;
+    activeThreadPruneStateByThreadId.delete(oldest.value);
+  }
 
   return pruneThreadEventHistoryBestEffort(deps, {
     mode: thread.status === "active" ? "active" : "idle",

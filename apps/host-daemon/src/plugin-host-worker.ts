@@ -326,20 +326,176 @@ async function validate(
   return result.value;
 }
 
-function normalizeJson(value: unknown, label: string): unknown {
-  let serialized: string | undefined;
-  try {
-    serialized = JSON.stringify(value);
-  } catch {
-    serialized = undefined;
+class JsonPayloadTooLargeError extends Error {}
+class JsonPayloadInvalidError extends Error {}
+
+function measureJsonStringUtf8Bytes(value: string): number {
+  let bytes = 2;
+  const length = value.length;
+  for (let i = 0; i < length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0x20 && code < 0x80 && code !== 0x22 && code !== 0x5c) {
+      bytes += 1;
+    } else if (code < 0x80) {
+      bytes +=
+        code === 0x22 ||
+        code === 0x5c ||
+        code === 0x08 ||
+        code === 0x09 ||
+        code === 0x0a ||
+        code === 0x0c ||
+        code === 0x0d
+          ? 2
+          : 6;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4;
+          i += 1;
+          continue;
+        }
+      }
+      bytes += 6;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      bytes += 6;
+    } else {
+      bytes += 3;
+    }
   }
-  if (serialized === undefined) {
+  return bytes;
+}
+
+function resolveJsonValue(raw: unknown, key: string): unknown {
+  if (raw === null) return null;
+  const rawType = typeof raw;
+  if (rawType !== "object" && rawType !== "bigint") return raw;
+  let value = raw;
+  const toJson = (value as { toJSON?: unknown }).toJSON;
+  if (typeof toJson === "function") {
+    value = toJson.call(value, key);
+  }
+  if (typeof value === "object" && value !== null) {
+    const proto: unknown = Object.getPrototypeOf(value);
+    if (
+      proto !== Object.prototype &&
+      proto !== Array.prototype &&
+      proto !== null
+    ) {
+      if (value instanceof Number) return Number(value);
+      if (value instanceof String) return String(value);
+      if (value instanceof Boolean) return value.valueOf();
+      if (value instanceof BigInt) throw new JsonPayloadInvalidError();
+    }
+  }
+  return value;
+}
+
+function isOmittedInJson(value: unknown): boolean {
+  return (
+    value === undefined ||
+    typeof value === "function" ||
+    typeof value === "symbol"
+  );
+}
+
+function normalizeJson(value: unknown, label: string): unknown {
+  let bytes = 0;
+  const ancestors = new Set<object>();
+
+  function addBytes(delta: number): void {
+    bytes += delta;
+    if (bytes > RESULT_MAX_BYTES) {
+      throw new JsonPayloadTooLargeError();
+    }
+  }
+
+  function walk(resolved: unknown): void {
+    if (resolved === null) {
+      addBytes(4);
+      return;
+    }
+    switch (typeof resolved) {
+      case "boolean":
+        addBytes(resolved ? 4 : 5);
+        return;
+      case "number":
+        addBytes(Number.isFinite(resolved) ? String(resolved).length : 4);
+        return;
+      case "string":
+        if (bytes + resolved.length + 2 > RESULT_MAX_BYTES) {
+          throw new JsonPayloadTooLargeError();
+        }
+        addBytes(measureJsonStringUtf8Bytes(resolved));
+        return;
+      case "bigint":
+        throw new JsonPayloadInvalidError();
+      case "object": {
+        if (ancestors.has(resolved)) {
+          throw new JsonPayloadInvalidError();
+        }
+        ancestors.add(resolved);
+        try {
+          if (Array.isArray(resolved)) {
+            addBytes(2);
+            const length = resolved.length;
+            if (length > 1) {
+              addBytes(length - 1);
+            }
+            for (let i = 0; i < length; i += 1) {
+              const item = resolveJsonValue(resolved[i], String(i));
+              if (isOmittedInJson(item)) {
+                addBytes(4);
+              } else {
+                walk(item);
+              }
+            }
+            return;
+          }
+          addBytes(2);
+          const record = resolved as Record<string, unknown>;
+          let emitted = 0;
+          for (const key in record) {
+            if (!Object.prototype.hasOwnProperty.call(record, key)) {
+              continue;
+            }
+            const propertyValue = resolveJsonValue(record[key], key);
+            if (isOmittedInJson(propertyValue)) {
+              continue;
+            }
+            if (emitted > 0) {
+              addBytes(1);
+            }
+            emitted += 1;
+            addBytes(measureJsonStringUtf8Bytes(key) + 1);
+            walk(propertyValue);
+          }
+          return;
+        } finally {
+          ancestors.delete(resolved);
+        }
+      }
+      default:
+        throw new JsonPayloadInvalidError();
+    }
+  }
+
+  try {
+    const resolved = resolveJsonValue(value, "");
+    if (isOmittedInJson(resolved)) {
+      throw new JsonPayloadInvalidError();
+    }
+    walk(resolved);
+  } catch (error) {
+    if (error instanceof JsonPayloadTooLargeError) {
+      throw new Error(`${label} exceeds ${RESULT_MAX_BYTES} bytes`);
+    }
     throw new Error(`${label} is not JSON-serializable`);
   }
-  if (Buffer.byteLength(serialized) > RESULT_MAX_BYTES) {
-    throw new Error(`${label} exceeds ${RESULT_MAX_BYTES} bytes`);
-  }
-  return JSON.parse(serialized);
+
+  return value;
 }
 
 function send(message: object): void {

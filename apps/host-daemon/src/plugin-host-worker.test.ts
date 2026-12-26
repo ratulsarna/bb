@@ -132,4 +132,161 @@ describe("plugin host worker lifecycle", () => {
       signal: null,
     });
   });
+
+  it("preserves JSON normalization parity and limit enforcement over IPC", async () => {
+    const child = await startWorker(`
+      const schema = { "~standard": { validate(value) { return { value }; } } };
+      const shared = { nested: "shared-node" };
+      export default {
+        experimental_apiVersion: 1,
+        contract: {
+          normalize: { input: schema, output: schema },
+          exactLimit: { input: schema, output: schema },
+          overByOne: { input: schema, output: schema },
+          circular: { input: schema, output: schema },
+          bigint: { input: schema, output: schema },
+          topUndefined: { input: schema, output: schema },
+          throwingGetter: { input: schema, output: schema },
+        },
+        handlers: {
+          normalize() {
+            const sparse = [];
+            sparse[2] = "tail";
+            const nullProto = Object.create(null);
+            nullProto.a = 1;
+            nullProto.skipped = undefined;
+            return {
+              kept: 'quote " slash \\\\ controls \\b\\t\\n\\f\\r \\u0000\\u001f utf8 café 日本語 🚀',
+              loneSurrogate: "a\\uD800b\\uDC00c",
+              dropped: undefined,
+              fn: () => 1,
+              sym: Symbol("x"),
+              [Symbol("ignoredKey")]: "ignored",
+              negZero: -0,
+              arr: [1, undefined, () => 2, Symbol("s"), Number.NaN, Number.POSITIVE_INFINITY, new Date("2026-01-01T00:00:00.000Z"), new Date(Number.NaN)],
+              boxed: [new Number(7), new String("boxed"), new Boolean(false)],
+              dag: { left: shared, right: shared },
+              sparse,
+              nullProto,
+              customToJson: { toJSON() { return { ok: true, omitted: undefined }; } },
+              undefinedToJson: { toJSON() { return undefined; } },
+            };
+          },
+          exactLimit() {
+            return "a".repeat(8 * 1024 * 1024 - 2);
+          },
+          overByOne() {
+            return "a".repeat(8 * 1024 * 1024 - 1);
+          },
+          circular() {
+            const obj = {};
+            obj.self = obj;
+            return obj;
+          },
+          bigint() {
+            return { n: 123n };
+          },
+          topUndefined() {
+            return undefined;
+          },
+          throwingGetter() {
+            return {
+              get boom() {
+                throw new Error("getter exploded");
+              },
+            };
+          },
+        },
+      };
+    `);
+    await waitForReady(child);
+
+    function call(
+      callId: string,
+      method: string,
+    ): Promise<Record<string, unknown>> {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error(`timed out waiting for ${callId}`)),
+          5_000,
+        );
+        const onMessage = (message: unknown) => {
+          if (
+            typeof message === "object" &&
+            message !== null &&
+            Reflect.get(message, "type") === "result" &&
+            Reflect.get(message, "callId") === callId
+          ) {
+            clearTimeout(timer);
+            child.off("message", onMessage);
+            resolve(message as Record<string, unknown>);
+          }
+        };
+        child.on("message", onMessage);
+        child.send({ type: "call", callId, method, input: {}, envVars: {} });
+      });
+    }
+
+    await expect(call("c1", "normalize")).resolves.toEqual({
+      type: "result",
+      callId: "c1",
+      ok: true,
+      output: {
+        kept: 'quote " slash \\ controls \b\t\n\f\r \u0000\u001f utf8 café 日本語 🚀',
+        loneSurrogate: "a\uD800b\uDC00c",
+        negZero: 0,
+        arr: [
+          1,
+          null,
+          null,
+          null,
+          null,
+          null,
+          "2026-01-01T00:00:00.000Z",
+          null,
+        ],
+        boxed: [7, "boxed", false],
+        dag: {
+          left: { nested: "shared-node" },
+          right: { nested: "shared-node" },
+        },
+        sparse: [null, null, "tail"],
+        nullProto: { a: 1 },
+        customToJson: { ok: true },
+      },
+    });
+    const exact = await call("c-exact", "exactLimit");
+    expect(exact.ok).toBe(true);
+    expect((exact.output as string).length).toBe(8 * 1024 * 1024 - 2);
+    await expect(call("c-over", "overByOne")).resolves.toEqual({
+      type: "result",
+      callId: "c-over",
+      ok: false,
+      error: "host output for overByOne exceeds 8388608 bytes",
+    });
+    await expect(call("c2", "circular")).resolves.toEqual({
+      type: "result",
+      callId: "c2",
+      ok: false,
+      error: "host output for circular is not JSON-serializable",
+    });
+    await expect(call("c3", "bigint")).resolves.toEqual({
+      type: "result",
+      callId: "c3",
+      ok: false,
+      error: "host output for bigint is not JSON-serializable",
+    });
+    await expect(call("c4", "topUndefined")).resolves.toEqual({
+      type: "result",
+      callId: "c4",
+      ok: false,
+      error: "host output for topUndefined is not JSON-serializable",
+    });
+    await expect(call("c5", "throwingGetter")).resolves.toEqual({
+      type: "result",
+      callId: "c5",
+      ok: false,
+      error: "host output for throwingGetter is not JSON-serializable",
+    });
+  });
 });

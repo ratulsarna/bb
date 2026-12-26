@@ -722,4 +722,70 @@ describe("runPeriodicSweeps", () => {
       expect(runCount).toBe(2);
     });
   });
+
+  it("staggers cadence-limited jobs onto deterministic distinct ticks over 5 minutes", async () => {
+    await withTestHarness(async (harness) => {
+      const runsByJob = new Map<string, number[]>();
+      const record = (name: string, now: number) => {
+        const list = runsByJob.get(name) ?? [];
+        list.push(now);
+        runsByJob.set(name, list);
+      };
+      const jobs: PeriodicSweepJob[] = [
+        {
+          cadenceMs: 0,
+          category: "scheduler",
+          name: "fast-sla-job",
+          background: false,
+          sweep: (_deps, now) =>
+            defineSingleItemSweep({
+              name: "fast-sla-job",
+              process: () => record("fast-sla-job", now),
+            }),
+        },
+        {
+          cadenceMs: 60_000,
+          staggerOffsetMs: 10_000,
+          category: "retention",
+          name: "staggered-a",
+          background: false,
+          sweep: (_deps, now) =>
+            defineSingleItemSweep({
+              name: "staggered-a",
+              process: () => record("staggered-a", now),
+            }),
+        },
+        {
+          cadenceMs: 60_000,
+          staggerOffsetMs: 30_000,
+          category: "retention",
+          name: "staggered-b",
+          background: false,
+          sweep: (_deps, now) =>
+            defineSingleItemSweep({
+              name: "staggered-b",
+              process: () => record("staggered-b", now),
+            }),
+        },
+      ];
+
+      const deps = {
+        ...harness.deps,
+        pluginSchedules: harness.pluginService,
+        plugins: harness.pluginService,
+      };
+      const base = 1_000_000;
+      for (let tick = 0; tick < 30; tick += 1) {
+        await runPeriodicSweepJobs(deps, jobs, base + tick * 10_000);
+      }
+
+      expect(runsByJob.get("fast-sla-job")).toHaveLength(30);
+      expect(
+        runsByJob.get("staggered-a")?.map((time) => (time - base) / 1_000),
+      ).toEqual([0, 70, 130, 190, 250]);
+      expect(
+        runsByJob.get("staggered-b")?.map((time) => (time - base) / 1_000),
+      ).toEqual([0, 90, 150, 210, 270]);
+    });
+  });
 });

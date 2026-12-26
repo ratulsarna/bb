@@ -111,7 +111,6 @@ interface PluginScheduleSweeper {
 type PeriodicSweepDeps = LoggedPendingInteractionWorkSessionDeps &
   Pick<AppDeps, "walCheckpointer"> & {
     pluginSchedules: PluginScheduleSweeper;
-    /** Liveness directory for `plugin:<id>` wait holders. */
     plugins: QueueWaitPluginDirectory & PluginDatabaseDirectory;
   };
 
@@ -120,6 +119,18 @@ interface PluginDatabaseDirectory {
 }
 
 const DATABASE_MAINTENANCE_CHECK_INTERVAL_MS = 60 * 60_000;
+const DATABASE_MAINTENANCE_STAGGER_OFFSET_MS = 120_000;
+const PLUGIN_DATABASE_MAINTENANCE_STAGGER_OFFSET_MS = 180_000;
+const MACHINE_LIFECYCLE_SWEEP_CADENCE_MS = 30_000;
+const ARCHIVED_THREAD_TEARDOWN_CADENCE_MS = 30_000;
+const FAILED_QUEUE_RETRY_CADENCE_MS = 30_000;
+const ORPHANED_QUEUE_WAIT_CLEAR_CADENCE_MS = 30_000;
+const PROJECT_DELETION_CADENCE_MS = 30_000;
+const COMPLETED_EVENT_OUTPUT_MIGRATION_CADENCE_MS = 60_000;
+const THREAD_PURGE_CADENCE_MS = 60_000;
+const RETAINED_EVENT_OUTPUT_EXPIRY_CADENCE_MS = 120_000;
+const PROJECT_ATTACHMENT_BACKFILL_CADENCE_MS = 120_000;
+const RETENTION_PRUNE_SWEEP_CADENCE_MS = 300_000;
 const DATABASE_INCREMENTAL_VACUUM_CHUNK_PAGES = 256;
 const EXITED_TERMINAL_SESSION_PRUNE_BATCH_SIZE = 1_000;
 const COMPLETED_EVENT_OUTPUT_MIGRATION_MAX_ADVANCES_PER_SWEEP = 64;
@@ -137,6 +148,7 @@ interface PeriodicSweepJobBase {
   cadenceMs: number;
   category: PeriodicSweepJobCategory;
   name: string;
+  staggerOffsetMs?: number;
 }
 
 export interface PeriodicSweepJob extends PeriodicSweepJobBase {
@@ -146,25 +158,36 @@ export interface PeriodicSweepJob extends PeriodicSweepJobBase {
 
 interface PeriodicSweepJobState {
   lastStartedAt: number;
+  nextRunAt: number;
   running: boolean;
 }
 
 type PeriodicSweepJobList = readonly PeriodicSweepJob[];
-const periodicSweepJobStates = new Map<string, PeriodicSweepJobState>();
+const periodicSweepJobStatesByDb = new WeakMap<
+  object,
+  Map<string, PeriodicSweepJobState>
+>();
 
 function getPeriodicSweepJobState(
+  db: object,
   job: PeriodicSweepJob,
 ): PeriodicSweepJobState {
-  const existing = periodicSweepJobStates.get(job.name);
+  let states = periodicSweepJobStatesByDb.get(db);
+  if (states === undefined) {
+    states = new Map();
+    periodicSweepJobStatesByDb.set(db, states);
+  }
+  const existing = states.get(job.name);
   if (existing) {
     return existing;
   }
 
   const created: PeriodicSweepJobState = {
     lastStartedAt: 0,
+    nextRunAt: 0,
     running: false,
   };
-  periodicSweepJobStates.set(job.name, created);
+  states.set(job.name, created);
   return created;
 }
 
@@ -173,7 +196,7 @@ async function runPeriodicSweepJob(
   job: PeriodicSweepJob,
   now: number,
 ): Promise<void> {
-  const state = getPeriodicSweepJobState(job);
+  const state = getPeriodicSweepJobState(deps.db, job);
   if (state.running) {
     deps.logger.debug(
       { sweepJob: job.name, sweepJobCategory: job.category },
@@ -182,11 +205,18 @@ async function runPeriodicSweepJob(
     return;
   }
 
-  if (job.cadenceMs > 0 && now - state.lastStartedAt < job.cadenceMs) {
+  if (job.cadenceMs > 0 && state.lastStartedAt > 0 && now < state.nextRunAt) {
     return;
   }
 
+  const isFirstRun = state.lastStartedAt === 0;
   state.lastStartedAt = now;
+  if (job.cadenceMs > 0) {
+    const staggerMs = isFirstRun
+      ? Math.max(0, job.staggerOffsetMs ?? 0) % job.cadenceMs
+      : 0;
+    state.nextRunAt = now + job.cadenceMs + staggerMs;
+  }
   state.running = true;
   const run = runEventLoopWork(`sweep:${job.name}`, () =>
     job.sweep(deps, now).run(deps, now),
@@ -664,21 +694,24 @@ export const PERIODIC_SWEEP_JOBS: readonly PeriodicSweepJob[] = [
       }),
   },
   {
-    cadenceMs: 0,
+    cadenceMs: MACHINE_LIFECYCLE_SWEEP_CADENCE_MS,
+    staggerOffsetMs: 0,
     category: "durable-intent-retry",
     name: "machine-removal-request",
     background: false,
     sweep: machineRemovalRequestSweep,
   },
   {
-    cadenceMs: 0,
+    cadenceMs: MACHINE_LIFECYCLE_SWEEP_CADENCE_MS,
+    staggerOffsetMs: 10_000,
     category: "durable-intent-retry",
     name: "machine-provider-lifecycle",
     background: true,
     sweep: machineLifecycleSweep,
   },
   {
-    cadenceMs: 0,
+    cadenceMs: RETENTION_PRUNE_SWEEP_CADENCE_MS,
+    staggerOffsetMs: 30_000,
     category: "retention",
     name: "machine-auth-prune",
     background: false,
@@ -689,14 +722,16 @@ export const PERIODIC_SWEEP_JOBS: readonly PeriodicSweepJob[] = [
       }),
   },
   {
-    cadenceMs: 0,
+    cadenceMs: COMPLETED_EVENT_OUTPUT_MIGRATION_CADENCE_MS,
+    staggerOffsetMs: 10_000,
     category: "retention",
     name: "completed-event-output-migration",
     background: false,
     sweep: completedEventOutputMigrationSweep,
   },
   {
-    cadenceMs: 0,
+    cadenceMs: RETAINED_EVENT_OUTPUT_EXPIRY_CADENCE_MS,
+    staggerOffsetMs: 20_000,
     category: "retention",
     name: "retained-event-output-expiry",
     background: false,
@@ -707,7 +742,8 @@ export const PERIODIC_SWEEP_JOBS: readonly PeriodicSweepJob[] = [
       }),
   },
   {
-    cadenceMs: 0,
+    cadenceMs: RETENTION_PRUNE_SWEEP_CADENCE_MS,
+    staggerOffsetMs: 60_000,
     category: "retention",
     name: "closed-session-prune",
     background: false,
@@ -718,7 +754,8 @@ export const PERIODIC_SWEEP_JOBS: readonly PeriodicSweepJob[] = [
       }),
   },
   {
-    cadenceMs: 0,
+    cadenceMs: RETENTION_PRUNE_SWEEP_CADENCE_MS,
+    staggerOffsetMs: 90_000,
     category: "retention",
     name: "exited-terminal-session-prune",
     background: false,
@@ -743,7 +780,8 @@ export const PERIODIC_SWEEP_JOBS: readonly PeriodicSweepJob[] = [
     sweep: threadProvisioningSweep,
   },
   {
-    cadenceMs: 0,
+    cadenceMs: ARCHIVED_THREAD_TEARDOWN_CADENCE_MS,
+    staggerOffsetMs: 10_000,
     category: "orphan-cleanup",
     name: "archived-thread-teardown",
     background: false,
@@ -757,7 +795,8 @@ export const PERIODIC_SWEEP_JOBS: readonly PeriodicSweepJob[] = [
     sweep: deletedThreadFinalizationSweep,
   },
   {
-    cadenceMs: 0,
+    cadenceMs: THREAD_PURGE_CADENCE_MS,
+    staggerOffsetMs: 30_000,
     category: "orphan-cleanup",
     name: "thread-purge",
     background: true,
@@ -796,21 +835,24 @@ export const PERIODIC_SWEEP_JOBS: readonly PeriodicSweepJob[] = [
     sweep: dueScheduledQueueSweep,
   },
   {
-    cadenceMs: 0,
+    cadenceMs: FAILED_QUEUE_RETRY_CADENCE_MS,
+    staggerOffsetMs: 20_000,
     category: "durable-intent-retry",
     name: "failed-queue-message-retry",
     background: false,
     sweep: failedQueueRetrySweep,
   },
   {
-    cadenceMs: 0,
+    cadenceMs: ORPHANED_QUEUE_WAIT_CLEAR_CADENCE_MS,
+    staggerOffsetMs: 20_000,
     category: "durable-intent-retry",
     name: "orphaned-queue-wait-clear",
     background: false,
     sweep: (deps) => orphanedPluginWaitSweep(deps, deps.plugins),
   },
   {
-    cadenceMs: 0,
+    cadenceMs: PROJECT_DELETION_CADENCE_MS,
+    staggerOffsetMs: 0,
     category: "durable-intent-retry",
     name: "project-deletion",
     background: false,
@@ -826,6 +868,7 @@ export const PERIODIC_SWEEP_JOBS: readonly PeriodicSweepJob[] = [
   createThreadEventPruningJob(THREAD_PRUNING_SWEEP_LIMITS),
   {
     cadenceMs: DATABASE_MAINTENANCE_CHECK_INTERVAL_MS,
+    staggerOffsetMs: DATABASE_MAINTENANCE_STAGGER_OFFSET_MS,
     category: "maintenance",
     name: "database-maintenance",
     background: false,
@@ -837,6 +880,7 @@ export const PERIODIC_SWEEP_JOBS: readonly PeriodicSweepJob[] = [
   },
   {
     cadenceMs: DATABASE_MAINTENANCE_CHECK_INTERVAL_MS,
+    staggerOffsetMs: PLUGIN_DATABASE_MAINTENANCE_STAGGER_OFFSET_MS,
     category: "maintenance",
     name: "plugin-database-maintenance",
     background: false,
@@ -847,7 +891,8 @@ export const PERIODIC_SWEEP_JOBS: readonly PeriodicSweepJob[] = [
       }),
   },
   {
-    cadenceMs: 0,
+    cadenceMs: PROJECT_ATTACHMENT_BACKFILL_CADENCE_MS,
+    staggerOffsetMs: 40_000,
     category: "maintenance",
     name: "project-attachment-backfill",
     background: false,
@@ -860,6 +905,7 @@ export const PERIODIC_SWEEP_JOBS: readonly PeriodicSweepJob[] = [
   },
   {
     cadenceMs: 60_000,
+    staggerOffsetMs: 50_000,
     category: "retention",
     name: "project-attachment-orphan-prune",
     background: false,
@@ -867,6 +913,7 @@ export const PERIODIC_SWEEP_JOBS: readonly PeriodicSweepJob[] = [
   },
   {
     cadenceMs: THREAD_STORAGE_ORPHAN_SWEEP_CADENCE_MS,
+    staggerOffsetMs: 40_000,
     category: "orphan-cleanup",
     name: "thread-storage-orphan-cleanup",
     background: true,

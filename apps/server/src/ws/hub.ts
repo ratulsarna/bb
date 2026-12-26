@@ -170,7 +170,18 @@ function subscriptionKeysForMessage(message: ServerChangedMessage): string[] {
   }
 }
 
-function serializeServerMessage(message: ServerChangedMessage): string | null {
+let validateServerMessages = process.env.NODE_ENV !== "production";
+
+export function setServerMessageValidationForTest(validate: boolean): void {
+  validateServerMessages = validate;
+}
+
+export function serializeServerMessage(
+  message: ServerChangedMessage,
+): string | null {
+  if (!validateServerMessages) {
+    return JSON.stringify(message);
+  }
   const parseResult = serverMessageSchema.safeParse(message);
   if (!parseResult.success) {
     console.error("Skipping invalid realtime broadcast", parseResult.error);

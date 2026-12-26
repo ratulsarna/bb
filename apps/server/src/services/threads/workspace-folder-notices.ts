@@ -3,12 +3,20 @@ import { WORKSPACE_FOLDERS_MISSING_OPERATION, threadScope } from "@bb/domain";
 import type { AppDeps } from "../../types.js";
 import { appendThreadEvent } from "./thread-events.js";
 
+const MAX_REPORTED_MISSING_FOLDERS_THREADS = 1_024;
 const reportedMissingFolders = new WeakMap<object, Map<string, string>>();
 
 interface ReportMissingWorkspaceFoldersArgs {
   environmentId: string;
   missingPaths: readonly string[];
   threadId: string;
+}
+
+export function forgetReportedMissingWorkspaceFolders(
+  db: object,
+  threadId: string,
+): void {
+  reportedMissingFolders.get(db)?.delete(threadId);
 }
 
 export function reportMissingWorkspaceFolders(
@@ -25,10 +33,19 @@ export function reportMissingWorkspaceFolders(
     return;
   }
   const key = JSON.stringify(args.missingPaths);
-  if (reportedByThread.get(args.threadId) === key) {
+  const existing = reportedByThread.get(args.threadId);
+  if (existing === key) {
+    reportedByThread.delete(args.threadId);
+    reportedByThread.set(args.threadId, existing);
     return;
   }
+  reportedByThread.delete(args.threadId);
   reportedByThread.set(args.threadId, key);
+  while (reportedByThread.size > MAX_REPORTED_MISSING_FOLDERS_THREADS) {
+    const oldest = reportedByThread.keys().next();
+    if (oldest.done) break;
+    reportedByThread.delete(oldest.value);
+  }
   const pronoun = args.missingPaths.length === 1 ? "it exists" : "they exist";
   appendThreadEvent(deps, {
     threadId: args.threadId,

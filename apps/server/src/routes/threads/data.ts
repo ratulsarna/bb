@@ -76,6 +76,26 @@ import { createThreadDerivedCache } from "../../services/threads/thread-derived-
 import { toThreadResponseFromThread } from "../../services/threads/thread-runtime-display.js";
 
 const THREAD_WAIT_MAX_MS = 60_000;
+const CONVERSATION_OUTLINE_CACHE_MAX_ENTRIES = 128;
+const CONVERSATION_OUTLINE_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+const CONVERSATION_OUTLINE_CACHE_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
+const CONVERSATION_OUTLINE_ITEM_OVERHEAD_BYTES = 160;
+const CONVERSATION_OUTLINE_ATTACHMENT_OVERHEAD_BYTES = 64;
+
+function estimateConversationOutlineBytes(
+  items: ThreadConversationOutlineResponse["items"],
+): number {
+  let bytes = 64;
+  for (const item of items) {
+    bytes +=
+      CONVERSATION_OUTLINE_ITEM_OVERHEAD_BYTES +
+      (item.id.length + item.preview.length) * 2 +
+      (item.attachmentSummary === null
+        ? 0
+        : CONVERSATION_OUTLINE_ATTACHMENT_OVERHEAD_BYTES);
+  }
+  return bytes;
+}
 
 function parseThreadEventTypes(
   value: string | undefined,
@@ -158,7 +178,22 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
   const timelineWindows = createThreadTimelineWindows(deps);
   const conversationOutlineCache = createThreadDerivedCache<
     ThreadConversationOutlineResponse["items"]
-  >({ maxEntries: 128, bytes: null });
+  >({
+    maxEntries: CONVERSATION_OUTLINE_CACHE_MAX_ENTRIES,
+    bytes: {
+      maxBytes: CONVERSATION_OUTLINE_CACHE_MAX_BYTES,
+      maxEntryBytes: CONVERSATION_OUTLINE_CACHE_MAX_ENTRY_BYTES,
+      measure: estimateConversationOutlineBytes,
+    },
+  });
+  deps.hub.onChangedMessage((message) => {
+    if (
+      message.entity === "thread" &&
+      message.changes.includes("thread-deleted")
+    ) {
+      conversationOutlineCache.invalidateThread(message.id);
+    }
+  });
   const resolveConversationRowsOptions = (thread: Thread) => {
     const providerDisplayName = resolveThreadProviderDisplayName(
       deps,
