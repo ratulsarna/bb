@@ -3,9 +3,11 @@ import { describe, expect, it } from "vitest";
 import {
   createProjectSourceFolder,
   getEnvironment,
+  listEnvironments,
   setEnvironmentColumns,
   threads,
 } from "@bb/db";
+import { toEnvironmentResponses } from "../../src/services/environments/environment-response.js";
 import {
   registerTestHostRpcCapture,
   reportQueuedCommandSuccess,
@@ -607,6 +609,59 @@ describe("environment list and delete", () => {
       expect(getEnvironment(harness.db, environment.id)?.status).not.toBe(
         "destroyed",
       );
+    });
+  });
+
+  it("matches full listEnvironments response payloads while omitting unused heavy DB columns", async () => {
+    await withTestHarness(async (harness) => {
+      const { host } = seedHostSession(harness.deps, {
+        id: "host-env-list-parity",
+      });
+      const { project } = seedProjectWithSource(harness.deps, {
+        hostId: host.id,
+      });
+      const ready = seedEnvironment(harness.deps, {
+        hostId: host.id,
+        projectId: project.id,
+        path: "/tmp/env-parity-ready",
+        environmentProviderId: "git-worktree",
+      });
+      const failed = seedEnvironment(harness.deps, {
+        hostId: host.id,
+        projectId: project.id,
+        path: "/tmp/env-parity-failed",
+        environmentProviderId: "git-worktree",
+        status: "error",
+      });
+      setEnvironmentColumns(harness.db, ready.id, {
+        additionalPaths: [{ path: "/tmp/extra-a", replaces: null }],
+        pendingLog: "verbose setup output\n".repeat(400),
+        resource: { worktree: "/tmp/env-parity-ready" },
+        setupFolderPaths: ["/tmp/extra-a"],
+        heldBy: "user",
+      });
+      setEnvironmentColumns(harness.db, failed.id, {
+        statusMessage: "Setup failed",
+        teardownStatus: "failed",
+        teardownAttempt: 5,
+        teardownMessage: "Needs recovery",
+        retireAt: null,
+        pendingLog: "error output\n".repeat(200),
+      });
+
+      const response = await harness.app.request(
+        `/api/v1/environments?projectId=${project.id}`,
+      );
+      expect(response.status).toBe(200);
+      const actual = await readJson(response);
+      const expected = toEnvironmentResponses(
+        harness.db,
+        listEnvironments(harness.db, {
+          projectId: project.id,
+          statuses: ["creating", "provisioning", "ready", "error"],
+        }),
+      );
+      expect(actual).toEqual(expected);
     });
   });
 });

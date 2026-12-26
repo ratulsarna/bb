@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, ne, or, placeholder, sql } from "drizzle-orm";
 import type {
   EnvironmentHolder,
   EnvironmentProviderSelection,
@@ -6,13 +6,15 @@ import type {
   JsonValue,
 } from "@bb/domain";
 import { areHostPathsEqual, environmentHolderPluginId, environmentHolderThreadId, threadEnvironmentHolder } from "@bb/domain";
-import type {
-  DbConnection,
-  DbQueryConnection,
-  DbTransaction,
+import {
+  prepareCachedQuery,
+  prepareCachedQueryVariant,
+  type DbConnection,
+  type DbQueryConnection,
+  type DbTransaction,
 } from "../connection.js";
 import type { DbNotifier } from "../notifier.js";
-import { environments, threadEnvironmentLinks, threads } from "../schema.js";
+import { environments, hosts, threadEnvironmentLinks, threads } from "../schema.js";
 import { createEnvironmentId } from "../ids.js";
 import { hostPathContains, hostPathEquals } from "./host-path-sql.js";
 import { liveThread, threadHoldsEnvironment } from "./threads.js";
@@ -171,11 +173,43 @@ export interface ListEnvironmentsFilters {
   statuses?: readonly EnvironmentStatus[];
 }
 
-export function listEnvironments(
-  db: DbConnection,
-  filters: ListEnvironmentsFilters = {},
+const ENVIRONMENT_LIST_COLUMNS = {
+  id: environments.id,
+  name: environments.name,
+  projectId: environments.projectId,
+  hostId: environments.hostId,
+  path: environments.path,
+  additionalPaths: environments.additionalPaths,
+  isGitRepo: environments.isGitRepo,
+  isWorktree: environments.isWorktree,
+  branchName: environments.branchName,
+  baseBranch: environments.baseBranch,
+  defaultBranch: environments.defaultBranch,
+  mergeBaseBranch: environments.mergeBaseBranch,
+  environmentProviderId: environments.environmentProviderId,
+  providerOwnsPath: environments.providerOwnsPath,
+  environmentProviderSelection: environments.environmentProviderSelection,
+  environmentProviderInstanceKey: environments.environmentProviderInstanceKey,
+  retireAt: environments.retireAt,
+  teardownAttempt: environments.teardownAttempt,
+  teardownStatus: environments.teardownStatus,
+  teardownMessage: environments.teardownMessage,
+  heldBy: environments.heldBy,
+  statusMessage: environments.statusMessage,
+  status: environments.status,
+  createdAt: environments.createdAt,
+  updatedAt: environments.updatedAt,
+} as const;
+
+export type EnvironmentListRow = Pick<
+  EnvironmentRow,
+  keyof typeof ENVIRONMENT_LIST_COLUMNS
+>;
+
+function buildListEnvironmentsDynamicConditions(
+  filters: ListEnvironmentsFilters,
 ) {
-  const conditions = [
+  return [
     filters.projectId === undefined
       ? undefined
       : eq(environments.projectId, filters.projectId),
@@ -198,17 +232,180 @@ export function listEnvironments(
       ? undefined
       : inArray(environments.status, [...filters.statuses]),
   ].filter((condition) => condition !== undefined);
-  const query = db
-    .select()
-    .from(environments)
-    .where(conditions.length === 0 ? undefined : and(...conditions))
-    .orderBy(asc(environments.createdAt), asc(environments.id))
-    .$dynamic();
-  const limited =
-    filters.limit === undefined ? query : query.limit(filters.limit);
-  const paged =
-    filters.offset === undefined ? limited : limited.offset(filters.offset);
-  return paged.all();
+}
+
+function buildCachedListEnvironmentsPlan(
+  prefix: "full" | "list",
+  filters: ListEnvironmentsFilters,
+) {
+  const statusCount = filters.statuses?.length ?? -1;
+  const params: Record<string, string | number> = {};
+  const flags: string[] = [prefix];
+  if (filters.projectId !== undefined) {
+    flags.push("p");
+    params.projectId = filters.projectId;
+  }
+  if (filters.hostId !== undefined) {
+    flags.push("h");
+    params.hostId = filters.hostId;
+  }
+  if (filters.environmentProviderId !== undefined) {
+    flags.push("ep");
+    params.environmentProviderId = filters.environmentProviderId;
+  }
+  if (filters.heldBy !== undefined) {
+    flags.push("hb");
+    params.heldBy = filters.heldBy;
+  }
+  if (filters.instanceKey !== undefined) {
+    flags.push("ik");
+    params.instanceKey = filters.instanceKey;
+  }
+  if (statusCount >= 0) {
+    flags.push(`s${statusCount}`);
+    filters.statuses!.forEach((status, index) => {
+      params[`status${index}`] = status;
+    });
+  }
+  if (filters.limit !== undefined) {
+    flags.push("l");
+    params.limit = filters.limit;
+  }
+  if (filters.offset !== undefined) {
+    flags.push("o");
+    params.offset = filters.offset;
+  }
+  return {
+    key: `environments.list:${flags.join(":")}`,
+    params,
+    statusCount,
+  };
+}
+
+function buildPlaceholderListConditions(
+  filters: ListEnvironmentsFilters,
+  statusCount: number,
+) {
+  const conditions = [
+    filters.projectId === undefined
+      ? undefined
+      : eq(environments.projectId, placeholder("projectId")),
+    filters.hostId === undefined
+      ? undefined
+      : eq(environments.hostId, placeholder("hostId")),
+    filters.environmentProviderId === undefined
+      ? undefined
+      : eq(
+          environments.environmentProviderId,
+          placeholder("environmentProviderId"),
+        ),
+    filters.heldBy === undefined
+      ? undefined
+      : eq(environments.heldBy, placeholder("heldBy")),
+    filters.instanceKey === undefined
+      ? undefined
+      : eq(
+          environments.environmentProviderInstanceKey,
+          placeholder("instanceKey"),
+        ),
+    statusCount <= 0
+      ? undefined
+      : statusCount === 1
+        ? eq(environments.status, placeholder("status0"))
+        : inArray(
+            environments.status,
+            Array.from({ length: statusCount }, (_, index) =>
+              placeholder(`status${index}`),
+            ),
+          ),
+  ].filter((condition) => condition !== undefined);
+  return conditions.length === 0 ? undefined : and(...conditions);
+}
+
+export function listEnvironments(
+  db: DbConnection,
+  filters: ListEnvironmentsFilters = {},
+): EnvironmentRow[] {
+  if (
+    (filters.statuses !== undefined && filters.statuses.length === 0) ||
+    filters.limit === 0
+  ) {
+    return [];
+  }
+  if (filters.path !== undefined) {
+    const conditions = buildListEnvironmentsDynamicConditions(filters);
+    const query = db
+      .select()
+      .from(environments)
+      .where(conditions.length === 0 ? undefined : and(...conditions))
+      .orderBy(asc(environments.createdAt), asc(environments.id))
+      .$dynamic();
+    const limited =
+      filters.limit === undefined ? query : query.limit(filters.limit);
+    const paged =
+      filters.offset === undefined ? limited : limited.offset(filters.offset);
+    return paged.all();
+  }
+  const plan = buildCachedListEnvironmentsPlan("full", filters);
+  const prepared = prepareCachedQueryVariant(db, plan.key, (connection) => {
+    const query = connection
+      .select()
+      .from(environments)
+      .where(buildPlaceholderListConditions(filters, plan.statusCount))
+      .orderBy(asc(environments.createdAt), asc(environments.id))
+      .$dynamic();
+    const limited =
+      filters.limit === undefined ? query : query.limit(placeholder("limit"));
+    const paged =
+      filters.offset === undefined
+        ? limited
+        : limited.offset(placeholder("offset"));
+    return paged.prepare();
+  });
+  return prepared.all(plan.params);
+}
+
+export function listEnvironmentListRows(
+  db: DbConnection,
+  filters: ListEnvironmentsFilters = {},
+): EnvironmentListRow[] {
+  if (
+    (filters.statuses !== undefined && filters.statuses.length === 0) ||
+    filters.limit === 0
+  ) {
+    return [];
+  }
+  if (filters.path !== undefined) {
+    const conditions = buildListEnvironmentsDynamicConditions(filters);
+    const query = db
+      .select(ENVIRONMENT_LIST_COLUMNS)
+      .from(environments)
+      .where(conditions.length === 0 ? undefined : and(...conditions))
+      .orderBy(asc(environments.createdAt), asc(environments.id))
+      .$dynamic();
+    const limited =
+      filters.limit === undefined ? query : query.limit(filters.limit);
+    const paged =
+      filters.offset === undefined ? limited : limited.offset(filters.offset);
+    return paged.all();
+  }
+  const plan = buildCachedListEnvironmentsPlan("list", filters);
+  const prepared = prepareCachedQueryVariant(db, plan.key, (connection) => {
+    const query = connection
+      .select(ENVIRONMENT_LIST_COLUMNS)
+      .from(environments)
+      .where(buildPlaceholderListConditions(filters, plan.statusCount))
+      .orderBy(asc(environments.createdAt), asc(environments.id))
+      .$dynamic();
+    const limited =
+      filters.limit === undefined ? query : query.limit(placeholder("limit"));
+    const paged =
+      filters.offset === undefined
+        ? limited
+        : limited.offset(placeholder("offset"));
+    return paged.prepare();
+  });
+  return prepared.all(plan.params);
 }
 
 export function markHostEnvironmentsDestroyed(
@@ -310,8 +507,100 @@ export function updatePreparingEnvironment(db: EnvironmentWriteConnection, row: 
   return db.update(environments).set({ ...row, updatedAt: Date.now() }).where(and(eq(environments.id, row.id), row.ownerThreadId === null ? isNull(environments.ownerThreadId) : eq(environments.ownerThreadId, row.ownerThreadId), eq(environments.attempt, row.attempt))).run().changes > 0;
 }
 
-export function listProviderLifecycleEnvironments(db: EnvironmentWriteConnection, providerId: string, blocked: { pluginId: string; teardownMessage: string }) {
-  return db.select().from(environments).where(and(eq(environments.environmentProviderId, providerId), sql`not (${environments.ownerThreadId} is null and ${environments.teardownStatus} is 'failed' and ${environments.teardownMessage} is ${blocked.teardownMessage} and ${environments.environmentProviderPluginId} is not ${blocked.pluginId})`, or(isNull(environments.ownerThreadId), sql`${environments.teardownStatus} is not null`), sql`(${environments.teardownStatus} is not null or ((${environments.heldBy} is null or ${environments.heldBy} like 'thread:%') and not exists (select 1 from ${threadEnvironmentLinks} inner join ${threads} on ${threads.id} = ${threadEnvironmentLinks.threadId} where ${threadEnvironmentLinks.environmentId} = ${environments.id} and ${threadHoldsEnvironment})))`, sql`(${environments.retireAt} is not null or ${environments.teardownStatus} is not null or not exists (select 1 from ${threads} where ${threads.environmentId} = ${environments.id} and ${liveThread}))`, sql`(${environments.status} <> 'destroyed' OR ${environments.teardownStatus} IS NOT 'removed')`)).all();
+const prepareListProviderLifecycleEnvironments = (db: DbQueryConnection) =>
+  db
+    .select()
+    .from(environments)
+    .where(
+      and(
+        eq(environments.environmentProviderId, placeholder("providerId")),
+        sql`(${environments.status} <> 'destroyed' OR ${environments.teardownStatus} IS NOT 'removed')`,
+        or(
+          isNull(environments.ownerThreadId),
+          isNotNull(environments.teardownStatus),
+        ),
+        sql`(${environments.teardownStatus} IS NOT NULL OR ${environments.heldBy} IS NULL OR ${environments.heldBy} LIKE 'thread:%')`,
+        sql`NOT (${environments.ownerThreadId} IS NULL AND ${environments.teardownStatus} IS 'failed' AND ${environments.teardownMessage} IS ${placeholder("teardownMessage")} AND ${environments.environmentProviderPluginId} IS NOT ${placeholder("pluginId")})`,
+        sql`(${environments.retireAt} IS NOT NULL OR ${environments.teardownStatus} IS NOT NULL OR NOT EXISTS (SELECT 1 FROM ${threads} WHERE ${threads.environmentId} = ${environments.id} AND ${liveThread}))`,
+        sql`(${environments.teardownStatus} IS NOT NULL OR NOT EXISTS (SELECT 1 FROM ${threadEnvironmentLinks} INNER JOIN ${threads} ON ${threads.id} = ${threadEnvironmentLinks.threadId} WHERE ${threadEnvironmentLinks.environmentId} = ${environments.id} AND ${threadHoldsEnvironment}))`,
+      ),
+    )
+    .prepare();
+
+export function listProviderLifecycleEnvironments(
+  db: EnvironmentWriteConnection,
+  providerId: string,
+  blocked: { pluginId: string; teardownMessage: string },
+) {
+  return prepareCachedQuery(db, prepareListProviderLifecycleEnvironments).all({
+    providerId,
+    pluginId: blocked.pluginId,
+    teardownMessage: blocked.teardownMessage,
+  });
+}
+
+export interface ListDueProviderLifecycleEnvironmentIdsOptions {
+  pluginId: string;
+  teardownMessage: string;
+  now: number;
+  retireGraceMs: number | null;
+  maxTeardownAttempts: number;
+}
+
+function prepareListDueProviderLifecycleEnvironmentIds(
+  db: DbQueryConnection,
+  retireGraceIsNull: boolean,
+) {
+  return db
+    .select({ id: environments.id })
+    .from(environments)
+    .where(
+      and(
+        eq(environments.environmentProviderId, placeholder("providerId")),
+        sql`(${environments.status} <> 'destroyed' OR ${environments.teardownStatus} IS NOT 'removed')`,
+        sql`${environments.teardownStatus} IS NOT 'removed'`,
+        or(
+          isNull(environments.ownerThreadId),
+          isNotNull(environments.teardownStatus),
+        ),
+        sql`(${environments.teardownStatus} IS NOT NULL OR ${environments.heldBy} IS NULL OR ${environments.heldBy} LIKE 'thread:%')`,
+        sql`NOT (${environments.ownerThreadId} IS NULL AND ${environments.teardownStatus} IS 'failed' AND ${environments.teardownMessage} IS ${placeholder("teardownMessage")} AND ${environments.environmentProviderPluginId} IS NOT ${placeholder("pluginId")})`,
+        retireGraceIsNull
+          ? sql`NOT (${environments.ownerThreadId} IS NULL AND ${environments.teardownStatus} IS NULL AND ${environments.retireAt} IS NULL AND ${environments.status} <> 'destroyed' AND ${environments.environmentProviderPluginId} IS ${placeholder("pluginId")} AND ${environments.teardownAttempt} <= ${placeholder("maxTeardownAttempts")})`
+          : undefined,
+        sql`NOT (${environments.ownerThreadId} IS NULL AND ${environments.teardownStatus} IS 'failed' AND ${environments.environmentProviderPluginId} IS ${placeholder("pluginId")} AND ((${environments.teardownAttempt} > ${placeholder("maxTeardownAttempts")} AND ${environments.retireAt} IS NULL) OR (${environments.teardownAttempt} <= ${placeholder("maxTeardownAttempts")} AND ${environments.retireAt} IS NOT NULL AND ${environments.retireAt} > ${placeholder("now")})) AND NOT EXISTS (SELECT 1 FROM ${hosts} WHERE ${hosts.id} = ${environments.hostId} AND ${hosts.destroyedAt} IS NOT NULL))`,
+        sql`(${environments.retireAt} IS NOT NULL OR ${environments.teardownStatus} IS NOT NULL OR NOT EXISTS (SELECT 1 FROM ${threads} WHERE ${threads.environmentId} = ${environments.id} AND ${liveThread}))`,
+        sql`NOT (${environments.ownerThreadId} IS NULL AND ${environments.teardownStatus} IS NULL AND ${environments.retireAt} IS NOT NULL AND ${environments.retireAt} > ${placeholder("now")} AND ${environments.environmentProviderPluginId} IS ${placeholder("pluginId")} AND ${environments.teardownAttempt} <= ${placeholder("maxTeardownAttempts")} AND NOT EXISTS (SELECT 1 FROM ${threads} WHERE ${threads.environmentId} = ${environments.id} AND ${threadHoldsEnvironment}))`,
+        sql`(${environments.teardownStatus} IS NOT NULL OR NOT EXISTS (SELECT 1 FROM ${threadEnvironmentLinks} INNER JOIN ${threads} ON ${threads.id} = ${threadEnvironmentLinks.threadId} WHERE ${threadEnvironmentLinks.environmentId} = ${environments.id} AND ${threadHoldsEnvironment}))`,
+      ),
+    )
+    .prepare();
+}
+
+export function listDueProviderLifecycleEnvironmentIds(
+  db: EnvironmentWriteConnection,
+  providerId: string,
+  options: ListDueProviderLifecycleEnvironmentIdsOptions,
+): string[] {
+  const retireGraceIsNull = options.retireGraceMs === null;
+  const key = retireGraceIsNull
+    ? "environments.dueProviderLifecycle:noGrace"
+    : "environments.dueProviderLifecycle:withGrace";
+  const prepared = prepareCachedQueryVariant(db, key, (connection) =>
+    prepareListDueProviderLifecycleEnvironmentIds(
+      connection,
+      retireGraceIsNull,
+    ),
+  );
+  return prepared
+    .all({
+      providerId,
+      pluginId: options.pluginId,
+      teardownMessage: options.teardownMessage,
+      now: options.now,
+      maxTeardownAttempts: options.maxTeardownAttempts,
+    })
+    .map((row) => row.id);
 }
 
 export function findOtherLiveThreadAtEnvironmentPath(db: EnvironmentReadConnection, args: { hostId: string; path: string; threadId: string | null }): string | null {

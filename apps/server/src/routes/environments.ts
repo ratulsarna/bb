@@ -12,8 +12,10 @@ import { parsePaginationQuery } from "../services/lib/validation.js";
 import { createEnvironmentBeforeThread } from "../services/environments/environment-creation.js";
 import {
   environmentHasLiveThreads,
-  listEnvironments,
+  listEnvironmentListRows,
   updateEnvironmentMetadata,
+  type EnvironmentListRow,
+  type EnvironmentRow,
 } from "@bb/db";
 import { environmentStatusValues, type EnvironmentStatus } from "@bb/domain";
 import {
@@ -49,6 +51,20 @@ import { requireWorkspaceCommandTarget } from "../services/environments/workspac
 
 const LISTED_ENVIRONMENT_STATUSES: readonly EnvironmentStatus[] =
   environmentStatusValues.filter((status) => status !== "destroyed");
+
+function toEnvironmentResponseRow(row: EnvironmentListRow): EnvironmentRow {
+  return {
+    ...row,
+    setupFolderPaths: [],
+    environmentProviderPluginId: null,
+    resource: null,
+    ownerThreadId: null,
+    createPending: false,
+    attempt: 0,
+    pendingLog: "",
+    claimPath: null,
+  };
+}
 
 const COMMIT_FALLBACK_MESSAGE = "bb: automated commit";
 
@@ -107,7 +123,7 @@ export function registerEnvironmentRoutes(
     return context.json(
       toEnvironmentResponses(
         deps.db,
-        listEnvironments(deps.db, {
+        listEnvironmentListRows(deps.db, {
           ...(query?.projectId ? { projectId: query.projectId } : {}),
           ...(query?.hostId ? { hostId: query.hostId } : {}),
           ...(query?.environmentProviderId
@@ -121,7 +137,7 @@ export function registerEnvironmentRoutes(
           statuses: query?.status
             ? [query.status]
             : LISTED_ENVIRONMENT_STATUSES,
-        }),
+        }).map(toEnvironmentResponseRow),
       ),
     );
   });

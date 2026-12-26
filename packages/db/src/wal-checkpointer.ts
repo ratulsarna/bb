@@ -5,6 +5,7 @@ import { performance } from "node:perf_hooks";
 import { Worker } from "node:worker_threads";
 
 const WAL_CHECKPOINT_INTERVAL_MS = 100;
+const WAL_CHECKPOINT_MAX_IDLE_INTERVAL_MS = 5_000;
 const WAL_CHECKPOINT_PENDING_FRAMES = 1_000;
 const WAL_CHECKPOINT_FRAME_THRESHOLD = 4_096;
 const WAL_CHECKPOINT_STARVED_FRAMES = 16_384;
@@ -18,6 +19,8 @@ const { parentPort, workerData } = require("node:worker_threads");
 const { performance } = require("node:perf_hooks");
 const Database = require(workerData.driverPath);
 const targets = new Map();
+let noopPolls = 0;
+let checkpoints = 0;
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
 }
@@ -28,24 +31,52 @@ function close(id) {
   targets.delete(id);
   target.database.close();
 }
-function pendingFrames(target) {
+function readWalState(target) {
   try {
+    noopPolls += 1;
     const row = target.database.pragma("wal_checkpoint(NOOP)")[0];
-    return row.log - row.checkpointed;
+    return {
+      log: row.log,
+      checkpointed: row.checkpointed,
+      pending: row.log - row.checkpointed,
+    };
   } catch {
     return null;
   }
 }
+function schedulePoll(id, target, delayMs) {
+  clearTimeout(target.timer);
+  target.timer = setTimeout(() => poll(id, target), delayMs);
+}
 function poll(id, target) {
-  const pending = pendingFrames(target);
-  if (pending !== null && pending < workerData.pendingFrames) {
-    clearTimeout(target.timer);
-    target.timer = setTimeout(() => poll(id, target), workerData.intervalMs);
+  if (target.paused) return;
+  const state = readWalState(target);
+  if (state === null || state.pending >= workerData.pendingFrames) {
+    target.pollIntervalMs = workerData.intervalMs;
+    if (state !== null) {
+      target.lastObservedLog = state.log;
+      target.lastObservedCheckpointed = state.checkpointed;
+    }
+    run(id, target);
     return;
   }
-  run(id, target);
+  const unchanged =
+    target.lastObservedLog === state.log &&
+    target.lastObservedCheckpointed === state.checkpointed;
+  target.lastObservedLog = state.log;
+  target.lastObservedCheckpointed = state.checkpointed;
+  if (unchanged) {
+    target.pollIntervalMs = Math.min(
+      workerData.maxIdleIntervalMs,
+      target.pollIntervalMs * 2,
+    );
+  } else {
+    target.pollIntervalMs = workerData.intervalMs;
+  }
+  schedulePoll(id, target, target.pollIntervalMs);
 }
 function checkpoint(id, target) {
+  checkpoints += 1;
   const startedAt = performance.now();
   const row = target.database.pragma("wal_checkpoint(PASSIVE)")[0];
   const result = {
@@ -78,6 +109,9 @@ function run(id, target) {
     growing && progressed && target.previousWalFrames >= workerData.starvedFrames;
   target.previousWalFrames = result.walFrames;
   target.previousCheckpointedFrames = result.checkpointedFrames;
+  target.lastObservedLog = result.walFrames;
+  target.lastObservedCheckpointed = result.checkpointedFrames;
+  target.pollIntervalMs = workerData.intervalMs;
   if (target.paused) return;
   if (starved) {
     target.paused = true;
@@ -90,7 +124,7 @@ function run(id, target) {
     (growing || result.checkpointedFrames < result.walFrames);
   target.timer = catchUp
     ? setTimeout(() => run(id, target), 0)
-    : setTimeout(() => poll(id, target), workerData.intervalMs);
+    : setTimeout(() => poll(id, target), target.pollIntervalMs);
 }
 parentPort.on("message", (message) => {
   switch (message.type) {
@@ -109,6 +143,9 @@ parentPort.on("message", (message) => {
         paused: false,
         previousWalFrames: 0,
         previousCheckpointedFrames: 0,
+        lastObservedLog: null,
+        lastObservedCheckpointed: null,
+        pollIntervalMs: workerData.intervalMs,
       };
       targets.set(message.id, target);
       parentPort.postMessage({ type: "attached", id: message.id });
@@ -121,10 +158,30 @@ parentPort.on("message", (message) => {
       parentPort.postMessage({ type: "checkpointed", requestId: message.requestId });
       return;
     }
+    case "wake": {
+      const target = targets.get(message.id);
+      if (target === undefined || target.paused) return;
+      const backedOff = target.pollIntervalMs > workerData.intervalMs;
+      target.pollIntervalMs = workerData.intervalMs;
+      if (backedOff) {
+        schedulePoll(message.id, target, workerData.intervalMs);
+      }
+      return;
+    }
+    case "stats": {
+      parentPort.postMessage({
+        type: "stats",
+        requestId: message.requestId,
+        noopPolls,
+        checkpoints,
+      });
+      return;
+    }
     case "resume": {
       const target = targets.get(message.id);
       if (target === undefined) return;
       target.paused = false;
+      target.pollIntervalMs = workerData.intervalMs;
       run(message.id, target);
       return;
     }
@@ -156,7 +213,28 @@ export interface WalCheckpointer {
   attach(database: Database.Database): void;
   checkpoint(database: Database.Database): Promise<void>;
   detach(database: Database.Database): Promise<void>;
+  notifyWrite(database: Database.Database): void;
   stop(): Promise<void>;
+}
+
+export interface WalCheckpointerStats {
+  noopPolls: number;
+  checkpoints: number;
+}
+
+const statsReaders = new WeakMap<
+  WalCheckpointer,
+  () => Promise<WalCheckpointerStats>
+>();
+
+export function readWalCheckpointerStats(
+  checkpointer: WalCheckpointer,
+): Promise<WalCheckpointerStats> {
+  const reader = statsReaders.get(checkpointer);
+  if (reader === undefined) {
+    return Promise.resolve({ noopPolls: 0, checkpoints: 0 });
+  }
+  return reader();
 }
 
 type WalCheckpointWorkerMessage =
@@ -164,6 +242,12 @@ type WalCheckpointWorkerMessage =
   | { type: "attached"; id: number }
   | { type: "failed"; id: number; message: string }
   | { type: "checkpointed"; requestId: number }
+  | {
+      type: "stats";
+      requestId: number;
+      noopPolls: number;
+      checkpoints: number;
+    }
   | { type: "detached"; id: number }
   | { type: "starved"; id: number; walFrames: number }
   | {
@@ -178,6 +262,7 @@ interface WalCheckpointTarget {
   id: number;
   database: Database.Database;
   automaticCheckpointPages: number;
+  lastWakeSentAt: number;
 }
 
 function hasNumber<TKey extends string>(
@@ -206,6 +291,17 @@ function parseWorkerMessage(value: unknown): WalCheckpointWorkerMessage | null {
     case "checkpointed":
       return hasNumber(value, "requestId")
         ? { type: "checkpointed", requestId: value.requestId }
+        : null;
+    case "stats":
+      return hasNumber(value, "requestId") &&
+        hasNumber(value, "noopPolls") &&
+        hasNumber(value, "checkpoints")
+        ? {
+            type: "stats",
+            requestId: value.requestId,
+            noopPolls: value.noopPolls,
+            checkpoints: value.checkpoints,
+          }
         : null;
     case "starved":
       return hasNumber(value, "id") && hasNumber(value, "walFrames")
@@ -248,6 +344,7 @@ export function startWalCheckpointer(args: {
   const targets = new Map<Database.Database, WalCheckpointTarget>();
   const targetsById = new Map<number, WalCheckpointTarget>();
   const pendingCheckpoints = new Map<number, () => void>();
+  const pendingStats = new Map<number, (stats: WalCheckpointerStats) => void>();
   const pendingDetaches = new Map<number, () => void>();
   let nextId = 0;
   let worker: Worker | null = null;
@@ -275,6 +372,10 @@ export function startWalCheckpointer(args: {
   const settlePending = () => {
     for (const settle of pendingCheckpoints.values()) settle();
     pendingCheckpoints.clear();
+    for (const settle of pendingStats.values()) {
+      settle({ noopPolls: 0, checkpoints: 0 });
+    }
+    pendingStats.clear();
     for (const settle of pendingDetaches.values()) settle();
     pendingDetaches.clear();
   };
@@ -306,6 +407,13 @@ export function startWalCheckpointer(args: {
       case "checkpointed":
         pendingCheckpoints.get(message.requestId)?.();
         pendingCheckpoints.delete(message.requestId);
+        return;
+      case "stats":
+        pendingStats.get(message.requestId)?.({
+          noopPolls: message.noopPolls,
+          checkpoints: message.checkpoints,
+        });
+        pendingStats.delete(message.requestId);
         return;
       case "detached":
         pendingDetaches.get(message.id)?.();
@@ -352,6 +460,7 @@ export function startWalCheckpointer(args: {
         driverPath,
         frameThreshold: WAL_CHECKPOINT_FRAME_THRESHOLD,
         intervalMs: WAL_CHECKPOINT_INTERVAL_MS,
+        maxIdleIntervalMs: WAL_CHECKPOINT_MAX_IDLE_INTERVAL_MS,
         pendingFrames: WAL_CHECKPOINT_PENDING_FRAMES,
         slowCheckpointMs: SLOW_WAL_CHECKPOINT_MS,
         starvedFrames: WAL_CHECKPOINT_STARVED_FRAMES,
@@ -401,7 +510,7 @@ export function startWalCheckpointer(args: {
     return current;
   };
 
-  return {
+  const checkpointer: WalCheckpointer = {
     attach(database) {
       if (stopping !== null || targets.has(database)) return;
       if (
@@ -420,6 +529,7 @@ export function startWalCheckpointer(args: {
           typeof automaticCheckpointPages === "number"
             ? automaticCheckpointPages
             : 1_000,
+        lastWakeSentAt: 0,
       };
       targets.set(database, target);
       targetsById.set(target.id, target);
@@ -451,6 +561,15 @@ export function startWalCheckpointer(args: {
         current.postMessage({ type: "detach", id: target.id });
       });
     },
+    notifyWrite(database) {
+      const target = targets.get(database);
+      const current = worker;
+      if (target === undefined || current === null || stopping !== null) return;
+      const now = performance.now();
+      if (now - target.lastWakeSentAt < WAL_CHECKPOINT_INTERVAL_MS) return;
+      target.lastWakeSentAt = now;
+      current.postMessage({ type: "wake", id: target.id });
+    },
     stop() {
       stopping ??= (async () => {
         if (restartTimer !== null) clearTimeout(restartTimer);
@@ -470,4 +589,18 @@ export function startWalCheckpointer(args: {
       return stopping;
     },
   };
+
+  statsReaders.set(checkpointer, () => {
+    const current = worker;
+    if (current === null || stopping !== null) {
+      return Promise.resolve({ noopPolls: 0, checkpoints: 0 });
+    }
+    const requestId = nextId++;
+    return new Promise<WalCheckpointerStats>((settle) => {
+      pendingStats.set(requestId, settle);
+      current.postMessage({ type: "stats", requestId });
+    });
+  });
+
+  return checkpointer;
 }
