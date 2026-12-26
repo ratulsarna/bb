@@ -70,7 +70,6 @@ const rpcQueryKey = (pluginId: string, method: string, input: JsonValue) => [
 const keyedQueryKey = (pluginId: string, method: string) =>
   rpcQueryKey(pluginId, method, { keyed: true });
 const keyListSchema = z.array(z.string());
-const jsonRecordSchema = z.record(z.string(), jsonValueSchema);
 const keyedCollections = new Map<string, KeyedCollection<unknown>>();
 function keyedCollection(pluginId: string, method: string) {
   const name = JSON.stringify([pluginId, method]);
@@ -330,9 +329,19 @@ export function createRpcQueryHooks(useHost: () => RpcQueryHost) {
             options.method,
             { keys: [...keys] },
           );
+          if (
+            typeof response.result !== "object" ||
+            response.result === null ||
+            Array.isArray(response.result)
+          ) {
+            throw new experimental_PluginRpcCallError({
+              code: "invalid_response",
+              message: `Invalid keyed RPC response for ${options.method}`,
+            });
+          }
           return {
             ...response,
-            result: jsonRecordSchema.parse(response.result),
+            result: response.result,
           };
         },
       });
