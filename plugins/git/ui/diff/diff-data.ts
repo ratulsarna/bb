@@ -87,22 +87,27 @@ export function useDiffViewedRevisions(args: {
   target: WorkspaceDiffTarget | undefined;
   paths: readonly string[];
   enabled: boolean;
+  prefetched?: readonly GitViewedFile[];
 }): {
   viewedRevisionByPath: ReadonlyMap<string, string>;
   isLoaded: boolean;
 } {
+  const hasPrefetched = args.prefetched !== undefined;
   const { data } = useGitViewed({
     environmentId: args.environmentId,
     target: args.target,
     paths: args.paths,
-    enabled: args.enabled && args.paths.length > 0,
+    enabled: !hasPrefetched && args.enabled && args.paths.length > 0,
   });
+  const source = hasPrefetched ? args.prefetched : data?.files;
   const viewedRevisionByPath = useMemo(
-    () =>
-      new Map((data?.files ?? []).map((file) => [file.path, file.revision])),
-    [data],
+    () => new Map((source ?? []).map((file) => [file.path, file.revision])),
+    [source],
   );
-  return { viewedRevisionByPath, isLoaded: data !== undefined };
+  return {
+    viewedRevisionByPath,
+    isLoaded: hasPrefetched || data !== undefined,
+  };
 }
 
 function withViewed(
@@ -117,14 +122,32 @@ function withViewed(
 export function useSetDiffFileViewed(args: {
   environmentId: string;
   target: WorkspaceDiffTarget;
+  ignoreWhitespace?: boolean;
   paths: readonly string[];
 }): (entry: DiffFileEntry, viewed: boolean) => void {
-  const { environmentId, target, paths } = args;
+  const { environmentId, target, ignoreWhitespace, paths } = args;
   const viewedInput = viewedQueryInput(environmentId, target, paths);
   const { mutate: markViewed } = useRpcMutation({
     contract: gitRpcContract,
     method: "markViewed",
     optimistic: (input, cache) => {
+      if (ignoreWhitespace !== undefined) {
+        cache.update(
+          "files",
+          { environmentId, target, ignoreWhitespace },
+          (current) =>
+            current.outcome !== "available"
+              ? current
+              : {
+                  ...current,
+                  viewedRevisions: withViewed(
+                    current.viewedRevisions ?? [],
+                    input.path,
+                    input.revision,
+                  ),
+                },
+        );
+      }
       cache.update("viewed", viewedInput, (current) => ({
         files: withViewed(current.files, input.path, input.revision),
       }));
@@ -136,6 +159,23 @@ export function useSetDiffFileViewed(args: {
     optimistic: (input, cache) => {
       const { path } = input;
       if (path === undefined) return;
+      if (ignoreWhitespace !== undefined) {
+        cache.update(
+          "files",
+          { environmentId, target, ignoreWhitespace },
+          (current) =>
+            current.outcome !== "available"
+              ? current
+              : {
+                  ...current,
+                  viewedRevisions: withViewed(
+                    current.viewedRevisions ?? [],
+                    path,
+                    null,
+                  ),
+                },
+        );
+      }
       cache.update("viewed", viewedInput, (current) => ({
         files: withViewed(current.files, path, null),
       }));
@@ -233,9 +273,9 @@ export function useDiffPatchStates(args: {
     [initialPatches],
   );
   const scope = JSON.stringify([environmentId, target, ignoreWhitespace]);
-  const [retained, setRetained] = useState<
-    ReadonlyMap<string, GitPatchResult>
-  >(() => new Map());
+  const [retained, setRetained] = useState<ReadonlyMap<string, GitPatchResult>>(
+    () => new Map(),
+  );
   const [manual, setManual] = useState<{
     scope: string;
     paths: ReadonlySet<string>;
@@ -258,17 +298,30 @@ export function useDiffPatchStates(args: {
     return ordered.slice(0, GIT_PATCHES_MAX_KEYS);
   }, [initialPatchByPath, keyByPath, manualPaths, requestedPaths, retained]);
   const keysSignature = keys.join("\n");
-  const [requestedSignature, setRequestedSignature] = useState(keysSignature);
+  const [requested, setRequested] = useState(() => ({
+    scope,
+    signature: keysSignature,
+  }));
+  const currentRequestedSignature =
+    requested.scope === scope ? requested.signature : "";
+  const effectiveSignature =
+    currentRequestedSignature === "" && keysSignature !== ""
+      ? keysSignature
+      : currentRequestedSignature;
+  if (requested.scope !== scope || requested.signature !== effectiveSignature) {
+    setRequested({ scope, signature: effectiveSignature });
+  }
   useEffect(() => {
+    if (effectiveSignature === keysSignature) return;
     const timer = setTimeout(
-      () => setRequestedSignature(keysSignature),
+      () => setRequested({ scope, signature: keysSignature }),
       PATCH_REQUEST_DEBOUNCE_MS,
     );
     return () => clearTimeout(timer);
-  }, [keysSignature]);
+  }, [effectiveSignature, keysSignature, scope]);
   const requestedKeys = useMemo(
-    () => (requestedSignature === "" ? [] : requestedSignature.split("\n")),
-    [requestedSignature],
+    () => (effectiveSignature === "" ? [] : effectiveSignature.split("\n")),
+    [effectiveSignature],
   );
   const query = useRpcKeyedQuery({
     contract: gitRpcContract,
@@ -280,9 +333,7 @@ export function useDiffPatchStates(args: {
   useEffect(() => {
     const liveKeys = new Set(keyByPath.values());
     setRetained((current) => {
-      const next = new Map(
-        [...current].filter(([key]) => liveKeys.has(key)),
-      );
+      const next = new Map([...current].filter(([key]) => liveKeys.has(key)));
       for (const [path, entry] of initialPatchByPath) {
         const key = keyByPath.get(path);
         if (key !== undefined && !next.has(key)) {

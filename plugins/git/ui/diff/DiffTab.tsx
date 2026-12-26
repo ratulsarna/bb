@@ -446,6 +446,10 @@ function EnvironmentDiffTab({
     diffFilesResponse?.outcome === "available"
       ? diffFilesResponse.files
       : EMPTY_DIFF_FILES;
+  const diffViewedRevisions =
+    diffFilesResponse?.outcome === "available"
+      ? diffFilesResponse.viewedRevisions
+      : undefined;
   const diffMergeBaseRef =
     diffFilesResponse?.outcome === "available"
       ? diffFilesResponse.mergeBaseRef
@@ -470,6 +474,7 @@ function EnvironmentDiffTab({
     target: shownTarget,
     paths: diffPaths,
     enabled: isLive,
+    prefetched: diffViewedRevisions,
   });
   const extensionCounts = useMemo(
     () => diffExtensionCounts(diffFiles),

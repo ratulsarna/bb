@@ -13,6 +13,7 @@ import {
   type DiffFileEntry,
   type DiffPatchEntry,
   type GitDiffRepo,
+  type GitViewedFile,
   type WorkspaceDiffTarget,
 } from "../../contract.js";
 import { type DiffFileFilters, filterDiffFiles } from "./diff-file-filters.js";
@@ -48,6 +49,7 @@ interface DiffFilesPanelProps {
   fileFilter: string;
   filters: DiffFileFilters;
   initialPatches: readonly DiffPatchEntry[];
+  viewedRevisions?: readonly GitViewedFile[];
   presentation: DiffPresentation;
   ignoreWhitespace: boolean;
   isPlaceholder: boolean;
@@ -70,6 +72,7 @@ export function DiffFilesPanel({
   fileFilter,
   filters,
   initialPatches,
+  viewedRevisions,
   presentation,
   ignoreWhitespace,
   isPlaceholder,
@@ -85,7 +88,13 @@ export function DiffFilesPanel({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const paths = useMemo(() => files.map((file) => file.path), [files]);
   const { viewedRevisionByPath, isLoaded: isViewedLoaded } =
-    useDiffViewedRevisions({ environmentId, target, paths, enabled: isLive });
+    useDiffViewedRevisions({
+      environmentId,
+      target,
+      paths,
+      enabled: isLive,
+      prefetched: viewedRevisions,
+    });
 
   useEffect(() => {
     if (!isViewedLoaded) return;
@@ -116,7 +125,12 @@ export function DiffFilesPanel({
     writeDiffFileCardStates(diffIdentity, updates);
   }, [diffIdentity, files, isViewedLoaded, viewedRevisionByPath]);
 
-  const setViewed = useSetDiffFileViewed({ environmentId, target, paths });
+  const setViewed = useSetDiffFileViewed({
+    environmentId,
+    target,
+    ignoreWhitespace,
+    paths,
+  });
 
   const visibleFiles = useMemo(
     () => filterDiffFiles(files, fileFilter, filters, viewedRevisionByPath),
@@ -134,6 +148,7 @@ export function DiffFilesPanel({
       cardStates.get(entry.path) ?? null,
       entry,
       files.length,
+      isViewedLoaded && viewedRevisionByPath.get(entry.path) === entry.revision,
     );
 
   const virtualizer = useVirtualizer({
@@ -203,7 +218,13 @@ export function DiffFilesPanel({
     }
     virtualizer.scrollToIndex(index, { align: "start" });
     onScrolledToPath?.();
-  }, [isPlaceholder, scrollToPath, visibleFiles, virtualizer, onScrolledToPath]);
+  }, [
+    isPlaceholder,
+    scrollToPath,
+    visibleFiles,
+    virtualizer,
+    onScrolledToPath,
+  ]);
 
   if (visibleFiles.length === 0) {
     return (
@@ -377,11 +398,11 @@ function DiffFileRow({
   const handleToggleCollapsed = useCallback(() => {
     const current =
       readDiffFileCardState(diffIdentity, entry.path) ??
-      resolveDiffFileCardInitialState({ entry, fileCount });
+      resolveDiffFileCardInitialState({ entry, fileCount, isViewed });
     writeDiffFileCardStates(diffIdentity, [
       [entry.path, { ...current, collapsed: !current.collapsed }],
     ]);
-  }, [diffIdentity, entry, fileCount]);
+  }, [diffIdentity, entry, fileCount, isViewed]);
 
   const handleLoadPatch = useCallback(() => {
     loadPath(entry.path);

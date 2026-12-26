@@ -970,6 +970,90 @@ describe("Git plugin Viewed marks", () => {
       ]),
     );
   });
+
+  it("includes viewedRevisions on the files RPC response and refreshes them on Viewed mutations without re-reading the host", async () => {
+    const fake = createFakePluginHost({
+      pluginId: "bb--git",
+      sdk: {
+        subscribe: () => () => {},
+        environments: {
+          get: async () => environment(),
+          experimental_repos: async () => reposOf(environment()),
+        },
+      },
+      experimental_callHostRpc: (call) => {
+        if (call.method !== "files") return hostResult(call);
+        return {
+          outcome: "available",
+          fingerprint: "files-fp",
+          value: {
+            files: [
+              {
+                path: "a.ts",
+                previousPath: null,
+                changeKind: "modified",
+                additions: 1,
+                deletions: 0,
+                binary: false,
+                origin: "tracked",
+                loadMode: "auto",
+                revision: "rev-a",
+              },
+            ],
+            truncated: false,
+            shortstat: "",
+            mergeBaseRef: null,
+            initialPatches: [],
+            reusedPatchPaths: [],
+          },
+        };
+      },
+    });
+    plugin(fake.bb);
+    const filesInput = {
+      environmentId: "env-1",
+      target: uncommitted,
+      ignoreWhitespace: false,
+    };
+    fake.harness.experimental_watchRpc("files", { input: filesInput });
+
+    await fake.harness.callRpc("markViewed", {
+      environmentId: "env-1",
+      target: uncommitted,
+      path: "a.ts",
+      revision: "rev-a",
+    });
+
+    await expect(
+      fake.harness.callRpc("files", filesInput),
+    ).resolves.toMatchObject({
+      outcome: "available",
+      viewedRevisions: [{ path: "a.ts", revision: "rev-a" }],
+    });
+
+    await fake.harness.callRpc("clearViewed", {
+      environmentId: "env-1",
+      target: uncommitted,
+      path: "a.ts",
+    });
+    await vi.waitFor(() =>
+      expect(fake.harness.experimental_rpcInvalidations).toContainEqual([
+        gitViewedTag("env-1"),
+      ]),
+    );
+
+    await expect(
+      fake.harness.callRpc("files", filesInput),
+    ).resolves.toMatchObject({
+      outcome: "available",
+      viewedRevisions: [],
+    });
+    expect(
+      fake.harness.experimental_hostRpcCalls.filter(
+        (call) => call.method === "files",
+      ),
+    ).toHaveLength(1);
+  });
 });
 
 describe("Git plugin server across several repos", () => {
