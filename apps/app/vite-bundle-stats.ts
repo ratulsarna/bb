@@ -51,6 +51,7 @@ const MEASURED_ROUTE_CLOSURES: Record<string, readonly string[]> = {
     "/src/views/PluginDetailPaneView.tsx",
   ],
   ToolsPage: ["/src/views/ToolsView.tsx"],
+  SidebarUpdatesBadge: ["/src/components/sidebar/SidebarUpdatesBadge.tsx"],
 };
 
 export interface BundleStatsChunkInput {

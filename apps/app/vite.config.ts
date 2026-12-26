@@ -52,6 +52,10 @@ const TOOLS_ENTRIES = [
   "src/components/plugin/PluginsOverview.tsx",
 ] as const;
 
+const SIDEBAR_UPDATES_ENTRIES = [
+  "src/components/sidebar/SidebarUpdatesBadge.tsx",
+] as const;
+
 export const sharedViteConfig = {
   plugins: [
     pluginZodRuntime(),
@@ -111,8 +115,25 @@ export const sharedViteConfig = {
                 sharedWith: TOOLS_ENTRIES,
               },
               {
+                name: "plugin-frontend-shared",
+                entries: ["src/lib/plugin-frontend.ts"],
+                sharedWith: SIDEBAR_UPDATES_ENTRIES,
+              },
+              {
                 name: "plugin-frontend",
                 entries: ["src/lib/plugin-frontend.ts"],
+              },
+              {
+                name: "sidebar-updates-shared",
+                entries: [
+                  "src/views/thread-detail/ThreadDetailView.tsx",
+                  "src/views/RootComposeView.tsx",
+                  "src/views/SettingsView.tsx",
+                  "src/views/ToolsView.tsx",
+                  "src/views/PluginDetailPaneView.tsx",
+                ],
+                unionEntries: true,
+                sharedWith: SIDEBAR_UPDATES_ENTRIES,
               },
               {
                 name: "shared-settings-and-thread",
@@ -197,6 +218,10 @@ export const sharedViteConfig = {
               {
                 name: "tools-view",
                 entries: ["src/views/ToolsView.tsx"],
+              },
+              {
+                name: "sidebar-updates",
+                entries: SIDEBAR_UPDATES_ENTRIES,
               },
             ]),
           ],

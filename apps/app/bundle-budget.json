@@ -476,7 +476,8 @@
       "PluginFrontend",
       "SettingsPage",
       "SettingsPluginDetailPage",
-      "ToolsPage"
+      "ToolsPage",
+      "SidebarUpdatesBadge"
     ],
     "src/components/plugin/PluginThreadChat.tsx": [
       "boot",
@@ -489,7 +490,8 @@
       "ThreadPage",
       "SettingsPage",
       "SettingsPluginDetailPage",
-      "ToolsPage"
+      "ToolsPage",
+      "SidebarUpdatesBadge"
     ],
     "src/components/ui/bottom-anchored-scroll-body.tsx": ["boot"],
     "src/lib/active-composer-handle.ts": ["boot"],
@@ -688,14 +690,30 @@
     "src/views/ToolsView.tsx": [
       "boot",
       "SettingsPage",
-      "SettingsPluginDetailPage"
+      "SettingsPluginDetailPage",
+      "SidebarUpdatesBadge"
     ],
-    "src/views/PluginDetailPaneView.tsx": ["boot", "SettingsPage", "ToolsPage"],
+    "src/views/PluginDetailPaneView.tsx": [
+      "boot",
+      "SettingsPage",
+      "ToolsPage",
+      "SidebarUpdatesBadge"
+    ],
+    "src/views/SettingsView.tsx": ["boot", "SidebarUpdatesBadge"],
+    "src/views/SplitWorkspaceRoute.tsx": ["boot", "SidebarUpdatesBadge"],
+    "src/lib/plugin-frontend.ts": [
+      "boot",
+      "SettingsPage",
+      "SettingsPluginDetailPage",
+      "ToolsPage",
+      "SidebarUpdatesBadge"
+    ],
     "src/components/plugin/management/AddPluginDialog.tsx": [
       "boot",
       "SettingsPage",
       "SettingsPluginDetailPage",
-      "ToolsPage"
+      "ToolsPage",
+      "SidebarUpdatesBadge"
     ],
     "src/components/settings/UpdatesSettingsSection.tsx": [
       "boot",
@@ -917,6 +935,49 @@
         "mermaid",
         "oniguruma-to-es",
         "react-markdown",
+        "rehype-katex",
+        "rehype-raw",
+        "rehype-sanitize",
+        "remark-gfm",
+        "shiki"
+      ]
+    },
+    "SidebarUpdatesBadge": {
+      "maxBytes": 327680,
+      "maxBrotliBytes": 92160,
+      "forbiddenPackages": [
+        "@dnd-kit/accessibility",
+        "@dnd-kit/core",
+        "@dnd-kit/sortable",
+        "@dnd-kit/utilities",
+        "@pierre/diffs",
+        "@pierre/theming",
+        "@pierre/trees",
+        "@radix-ui/react-scroll-area",
+        "@shikijs/core",
+        "@shikijs/engine-javascript",
+        "@shikijs/engine-oniguruma",
+        "@shikijs/langs",
+        "@shikijs/vscode-textmate",
+        "@tanstack/react-virtual",
+        "@tanstack/virtual-core",
+        "@tiptap/core",
+        "@tiptap/pm",
+        "@tiptap/react",
+        "@tiptap/starter-kit",
+        "@xterm/xterm",
+        "ansi-to-html",
+        "embla-carousel",
+        "katex",
+        "mermaid",
+        "oniguruma-to-es",
+        "prosemirror-dropcursor",
+        "prosemirror-gapcursor",
+        "prosemirror-model",
+        "prosemirror-state",
+        "prosemirror-view",
+        "react-markdown",
+        "react-resizable-panels",
         "rehype-katex",
         "rehype-raw",
         "rehype-sanitize",
