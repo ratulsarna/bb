@@ -23,6 +23,7 @@ import type { LoggedWorkSessionDeps } from "../../types.js";
 import { throwEnvironmentNotReady } from "../lib/lifecycle-api-errors.js";
 import { requireLiveThreadStoragePath } from "./thread-storage.js";
 import {
+  getPluginContributionsRevision,
   listPluginAgentTools,
   listPluginInstructionContributions,
   getPluginSkillRootContributions,
@@ -31,7 +32,10 @@ import {
   resolvePluginProviderEnv,
 } from "../plugins/plugin-agent-contributions.js";
 import { resolveSkillCatalog } from "../skills/skill-catalog.js";
-import { discoverPluginSkillIds } from "../skills/injected-skills.js";
+import {
+  discoverPluginSkillIds,
+  discoverPluginSkills,
+} from "../skills/injected-skills.js";
 import { UPDATE_ENVIRONMENT_DIRECTORY_TOOL } from "./thread-environment-directory.js";
 import {
   DATA_DIR_AGENT_INSTRUCTIONS_RELATIVE_PATH,
@@ -198,6 +202,7 @@ export async function resolveServerPlacedRuntimeConfig(
       },
     },
     skillIdsByPlugin: await discoverPluginSkillIds(deps.logger, {
+      cacheRevision: getPluginContributionsRevision(),
       pluginSkillRoots: getPluginSkillRootContributions(),
       skillTreeRegistry: deps.skillTreeRegistry,
     }),
@@ -269,30 +274,8 @@ export async function resolveThreadRuntimeCommandConfig(
     mainPath: workspacePath,
     projectId: project.id,
   });
-  const workspaceAgentContext = await readWorkspaceAgentContext(deps, {
-    includeAgentInstructions: true,
-    hostId: args.environment.hostId,
-    workspacePath,
-    folderPaths:
-      candidateFolders.length > 0 ? [workspacePath, ...candidateFolders] : [],
-  });
-  markTurnTraceSpan("runtimeConfig.workspaceRead");
-  const [, ...additionalFolderStatuses] = workspaceAgentContext.folders;
-  const additionalWorkspaceFolders = additionalFolderStatuses
-    .filter((folder) => folder.exists)
-    .map((folder) => folder.path);
-  reportMissingWorkspaceFolders(deps, {
-    environmentId: environment.id,
-    missingPaths: additionalFolderStatuses
-      .filter((folder) => !folder.exists)
-      .map((folder) => folder.path),
-    threadId: args.thread.id,
-  });
   const pluginSkillRoots = getPluginSkillRootContributions();
-  const skillIdsByPlugin = await discoverPluginSkillIds(deps.logger, {
-    pluginSkillRoots,
-    skillTreeRegistry: deps.skillTreeRegistry,
-  });
+  const pluginCacheRevision = getPluginContributionsRevision();
   const pluginContext = {
     thread: {
       id: args.thread.id,
@@ -330,27 +313,84 @@ export async function resolveThreadRuntimeCommandConfig(
       pluginId: args.thread.originPluginId,
     },
   };
-  const conditionalConfiguration = await resolvePluginAgentConfiguration({
-    context: pluginContext,
-    skillIdsByPlugin,
+  const workspaceContextPromise = readWorkspaceAgentContext(deps, {
+    includeAgentInstructions: true,
+    hostId: args.environment.hostId,
+    workspacePath,
+    folderPaths:
+      candidateFolders.length > 0 ? [workspacePath, ...candidateFolders] : [],
+  }).then((context) => {
+    markTurnTraceSpan("runtimeConfig.workspaceRead");
+    return context;
   });
-  const mcpServers = await resolvePluginMcpServers({ context: pluginContext });
-  markTurnTraceSpan("runtimeConfig.pluginConfig");
-  const contributedEnv = mergeHostAndProviderEnvironment(
-    mergeHostAndProviderEnvironment(
-      await resolveHostEnvironment(deps, {
-        hostId: host.id,
+  const pluginConfigPromise = discoverPluginSkills(deps.logger, {
+    cacheRevision: pluginCacheRevision,
+    pluginSkillRoots,
+    skillTreeRegistry: deps.skillTreeRegistry,
+  }).then(async (discoveredPluginSkills) => {
+    const conditionalConfiguration = await resolvePluginAgentConfiguration({
+      context: pluginContext,
+      skillIdsByPlugin: discoveredPluginSkills.skillIdsByPlugin,
+    });
+    return { discoveredPluginSkills, conditionalConfiguration };
+  });
+  const mcpServersPromise = resolvePluginMcpServers({ context: pluginContext });
+  const envPromise = Promise.all([
+    resolveHostEnvironment(deps, {
+      hostId: host.id,
+      projectId: project.id,
+    }),
+    resolvePluginProviderEnv({
+      providerId: args.thread.providerId,
+      context: {
+        threadId: args.thread.id,
         projectId: project.id,
-      }),
-      await resolvePluginProviderEnv({
-        providerId: args.thread.providerId,
-        context: {
-          threadId: args.thread.id,
+        hostId: host.id,
+      },
+    }),
+  ]).then(([hostEnv, providerEnv]) => {
+    markTurnTraceSpan("runtimeConfig.env");
+    return [hostEnv, providerEnv] as const;
+  });
+  const reposInsideFoldersPromise =
+    candidateFolders.length > 0 || environment.isGitRepo !== true
+      ? findReposInsideWorkspaceFolders(deps, {
+          additionalPaths: environment.additionalPaths,
+          hostId: args.environment.hostId,
+          id: environment.id,
+          path: workspacePath,
           projectId: project.id,
-          hostId: host.id,
-        },
-      }),
-    ),
+        })
+      : Promise.resolve<string[]>([]);
+
+  const [
+    workspaceAgentContext,
+    { discoveredPluginSkills, conditionalConfiguration },
+    mcpServers,
+    [hostEnv, providerEnv],
+    reposInsideFolders,
+  ] = await Promise.all([
+    workspaceContextPromise,
+    pluginConfigPromise,
+    mcpServersPromise,
+    envPromise,
+    reposInsideFoldersPromise,
+  ]);
+  markTurnTraceSpan("runtimeConfig.pluginConfig");
+
+  const [, ...additionalFolderStatuses] = workspaceAgentContext.folders;
+  const additionalWorkspaceFolders = additionalFolderStatuses
+    .filter((folder) => folder.exists)
+    .map((folder) => folder.path);
+  reportMissingWorkspaceFolders(deps, {
+    environmentId: environment.id,
+    missingPaths: additionalFolderStatuses
+      .filter((folder) => !folder.exists)
+      .map((folder) => folder.path),
+    threadId: args.thread.id,
+  });
+  const contributedEnv = mergeHostAndProviderEnvironment(
+    mergeHostAndProviderEnvironment(hostEnv, providerEnv),
     [
       {
         name: THREAD_TOKEN_ENV_NAME,
@@ -361,9 +401,9 @@ export async function resolveThreadRuntimeCommandConfig(
       },
     ],
   );
-  markTurnTraceSpan("runtimeConfig.env");
   const injectedSkillSources = (
     await resolveSkillCatalog(deps, {
+      discoveredPluginSkillRoots: discoveredPluginSkills.roots,
       projectSkillSources: workspaceAgentContext.projectSkillSources,
       sharedSkillSources: workspaceAgentContext.sharedSkills.runtimeSources,
       pluginSkillSelections: conditionalConfiguration.selectedSkillIdsByPlugin,
@@ -380,16 +420,6 @@ export async function resolveThreadRuntimeCommandConfig(
     (contribution) => contribution.tool,
   );
   const instructionSections: string[] = [];
-  const reposInsideFolders =
-    candidateFolders.length > 0 || environment.isGitRepo !== true
-      ? await findReposInsideWorkspaceFolders(deps, {
-          additionalPaths: environment.additionalPaths,
-          hostId: args.environment.hostId,
-          id: environment.id,
-          path: workspacePath,
-          projectId: project.id,
-        })
-      : [];
   const workspaceFolderInstructions = renderWorkspaceFolderInstructions(
     workspaceAgentContext.folders.length > 0
       ? workspaceAgentContext.folders

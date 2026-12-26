@@ -36,11 +36,17 @@ type PluginAgentContributions = Pick<
   >;
 
 let contributions: PluginAgentContributions | undefined;
+let contributionsRevision = 0;
 
 export function setPluginAgentContributions(
   next: PluginAgentContributions | undefined,
 ): void {
   contributions = next;
+  contributionsRevision += 1;
+}
+
+export function getPluginContributionsRevision(): number {
+  return contributionsRevision;
 }
 
 export function getPluginSkillRootContributions(): PluginSkillRootContribution[] {

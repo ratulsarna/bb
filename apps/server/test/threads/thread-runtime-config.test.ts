@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createProjectSource,
   createProjectSourceFolder,
@@ -21,6 +21,7 @@ import { buildPluginProviderRegistration } from "../../src/services/providers/pl
 import type { DiscoveredSkill } from "@bb/host-daemon-contract";
 import { skillFrontmatterBlock } from "@bb/skill-index/metadata";
 import { setPluginAgentContributions } from "../../src/services/plugins/plugin-agent-contributions.js";
+import { requestHostDerivedStateRefreshForPluginChange } from "../../src/services/hosts/host-derived-state.js";
 import { SkillTreeRegistry } from "../../src/services/skills/injected-skills.js";
 import type { PluginAgentToolContribution } from "../../src/services/plugins/plugin-service.js";
 import { resolveThreadRuntimeCommandConfig } from "../../src/services/threads/thread-runtime-config.js";
@@ -1898,6 +1899,371 @@ describe("thread runtime config", () => {
         expect(runtimeConfig.instructions).not.toMatch(/[\uD800-\uDFFF]/u);
         expect(runtimeConfig.instructions).toContain("x".repeat(32_767));
         expect(runtimeConfig.instructions).not.toContain("beyond the cap");
+      });
+    });
+
+    it("scans plugin skill roots once per turn and invalidates on plugin change", async () => {
+      await withTestHarness(async (harness) => {
+        const hostId = "host-runtime-plugin-skills-cache";
+        seedHostSession(harness.deps, { id: hostId });
+        const workspacePath = path.join(
+          harness.config.dataDir,
+          "plugin-skills-cache-workspace",
+        );
+        const pluginRootPath = path.join(
+          harness.config.dataDir,
+          "plugin-skills",
+          "demo",
+        );
+        const validSkillDir = await writeRuntimeSkill({
+          name: "plugin-helper",
+          rootPath: pluginRootPath,
+        });
+        const invalidSkillDir = path.join(pluginRootPath, "broken-skill");
+        await mkdir(invalidSkillDir, { recursive: true });
+        await writeFile(
+          path.join(invalidSkillDir, "SKILL.md"),
+          "---\nname: wrong-name\ndescription: Broken\n---\n",
+          "utf8",
+        );
+        const { project } = seedProjectWithSource(harness.deps, {
+          hostId,
+          path: workspacePath,
+        });
+        const environment = seedEnvironment(harness.deps, {
+          hostId,
+          projectId: project.id,
+          path: workspacePath,
+        });
+        const thread = seedThread(harness.deps, {
+          projectId: project.id,
+          environmentId: environment.id,
+        });
+        setPluginAgentContributions({
+          listSkillRootContributions: () => [
+            { pluginId: "demo", rootPath: pluginRootPath },
+          ],
+          listAgentTools: () => [],
+          listInstructionContributions: () => [],
+          findAgentTool: () => undefined,
+          invokeAgentTool: async () => ({
+            success: false,
+            contentItems: [{ type: "inputText", text: "unused" }],
+          }),
+          resolveMention: async () => ({
+            ok: false,
+            error: "unused",
+          }),
+        });
+
+        const readTreeSpy = vi.spyOn(
+          harness.deps.skillTreeRegistry,
+          "readTreeWithDirectories",
+        );
+        const warnSpy = vi.spyOn(harness.deps.logger, "warn");
+        try {
+          const first = await resolveThreadRuntimeCommandConfig(harness.deps, {
+            thread,
+            model: "test-model",
+            environment: {
+              hostId: environment.hostId,
+              id: environment.id,
+              path: environment.path,
+              status: environment.status,
+            },
+          });
+          expect(readTreeSpy).toHaveBeenCalledTimes(1);
+          expect(
+            warnSpy.mock.calls.filter(
+              (call) => call[1] === "Skipping invalid injected skill",
+            ),
+          ).toHaveLength(1);
+          expect(first.injectedSkillSources).toContainEqual(
+            expect.objectContaining({
+              name: "plugin-helper",
+              description: "Use plugin-helper when server runtime tests run.",
+            }),
+          );
+
+          readTreeSpy.mockClear();
+          warnSpy.mockClear();
+
+          const second = await resolveThreadRuntimeCommandConfig(harness.deps, {
+            thread,
+            model: "test-model",
+            environment: {
+              hostId: environment.hostId,
+              id: environment.id,
+              path: environment.path,
+              status: environment.status,
+            },
+          });
+          expect(readTreeSpy).not.toHaveBeenCalled();
+          expect(warnSpy).not.toHaveBeenCalled();
+          expect(second.injectedSkillSources).toEqual(
+            first.injectedSkillSources,
+          );
+
+          await writeFile(
+            path.join(validSkillDir, "SKILL.md"),
+            "---\nname: plugin-helper\ndescription: Updated plugin helper.\n---\n# Updated\n",
+            "utf8",
+          );
+          requestHostDerivedStateRefreshForPluginChange(harness.deps);
+
+          const third = await resolveThreadRuntimeCommandConfig(harness.deps, {
+            thread,
+            model: "test-model",
+            environment: {
+              hostId: environment.hostId,
+              id: environment.id,
+              path: environment.path,
+              status: environment.status,
+            },
+          });
+          expect(readTreeSpy).toHaveBeenCalledTimes(1);
+          expect(third.injectedSkillSources).toContainEqual(
+            expect.objectContaining({
+              name: "plugin-helper",
+              description: "Updated plugin helper.",
+            }),
+          );
+        } finally {
+          readTreeSpy.mockRestore();
+          warnSpy.mockRestore();
+        }
+      });
+    });
+
+    it("runs independent runtime config steps concurrently with identical output and error semantics", async () => {
+      await withTestHarness(async (harness) => {
+        const { host, session } = seedHostSession(harness.deps, {
+          id: "host-runtime-parallel",
+        });
+        seedPrimaryHost(harness.deps, host.id);
+        const workspacePath = "/remote/parallel-app";
+        const extraFolderPath = "/remote/parallel-docs";
+        const { project, source } = seedProjectWithSource(harness.deps, {
+          hostId: host.id,
+          path: workspacePath,
+        });
+        createProjectSourceFolder(harness.db, harness.hub, {
+          projectId: project.id,
+          projectSourceId: source.id,
+          path: extraFolderPath,
+        });
+        const environment = seedEnvironment(harness.deps, {
+          hostId: host.id,
+          projectId: project.id,
+          path: workspacePath,
+        });
+        const thread = seedThread(harness.deps, {
+          projectId: project.id,
+          environmentId: environment.id,
+        });
+        const pluginRootPath = path.join(
+          harness.config.dataDir,
+          "parallel-plugin-skills",
+        );
+        await writeRuntimeSkill({
+          name: "kept-skill",
+          rootPath: pluginRootPath,
+        });
+        await writeRuntimeSkill({
+          name: "filtered-skill",
+          rootPath: pluginRootPath,
+        });
+
+        let active = 0;
+        let maxConcurrent = 0;
+        const trackConcurrency = async <T>(work: () => Promise<T>) => {
+          active += 1;
+          maxConcurrent = Math.max(maxConcurrent, active);
+          try {
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            return await work();
+          } finally {
+            active -= 1;
+          }
+        };
+
+        registerHostRpcResponder(harness, {
+          hostId: host.id,
+          sessionId: session.id,
+          handle: async ({ command }) =>
+            trackConcurrency(async () => {
+              if (command.type === "host.read_workspace_agent_context") {
+                return {
+                  ok: true,
+                  result: {
+                    agentInstructions: "Workspace rule.",
+                    projectSkills: [],
+                    projectSkillsTruncated: false,
+                    sharedSkills: [],
+                    folders: [
+                      { path: workspacePath, exists: true, isGitRepo: true },
+                      { path: extraFolderPath, exists: true, isGitRepo: false },
+                    ],
+                  },
+                };
+              }
+              if (command.type === "host.find_git_repos") {
+                return {
+                  ok: true,
+                  result: {
+                    folders: [
+                      {
+                        path: workspacePath,
+                        exists: true,
+                        gitRoot: workspacePath,
+                        repos: [],
+                        truncated: false,
+                      },
+                      {
+                        path: extraFolderPath,
+                        exists: true,
+                        gitRoot: null,
+                        repos: [
+                          {
+                            path: `${extraFolderPath}/nested`,
+                            gitRoot: `${extraFolderPath}/nested`,
+                          },
+                        ],
+                        truncated: false,
+                      },
+                    ],
+                  },
+                };
+              }
+              throw new Error(`Unexpected RPC ${command.type}`);
+            }),
+        });
+
+        setPluginAgentContributions({
+          listSkillRootContributions: () => [
+            { pluginId: "parallel", rootPath: pluginRootPath },
+          ],
+          listAgentTools: () => [],
+          listInstructionContributions: () => [
+            {
+              pluginId: "parallel",
+              provider: () => "Static plugin note.",
+            },
+          ],
+          findAgentTool: () => undefined,
+          invokeAgentTool: async () => ({
+            success: false,
+            contentItems: [{ type: "inputText", text: "unused" }],
+          }),
+          resolveMention: async () => ({ ok: false, error: "unused" }),
+          resolveAgentConfiguration: async () =>
+            trackConcurrency(async () => ({
+              tools: [
+                {
+                  pluginId: "parallel",
+                  tool: {
+                    name: "parallel_tool",
+                    description: "Parallel tool",
+                    inputSchema: { type: "object" },
+                  },
+                  instructions: "Use parallel_tool.",
+                },
+              ],
+              selectedSkillIdsByPlugin: new Map([
+                ["parallel", new Set(["kept-skill"])],
+              ]),
+              dynamicInstructions: [
+                { pluginId: "parallel", text: "Dynamic plugin note." },
+              ],
+            })),
+          resolveAgentMcpServers: async () =>
+            trackConcurrency(async () => [
+              {
+                name: "parallel-mcp",
+                url: "http://127.0.0.1:9999/mcp",
+                headers: {},
+                source: { plugin: "parallel" },
+              },
+            ]),
+          resolveProviderEnv: async () =>
+            trackConcurrency(async () => ({
+              entries: [
+                {
+                  name: "PARALLEL_TOKEN",
+                  value: "ok",
+                  source: { plugin: "parallel" },
+                  reason: "test",
+                  recordValue: false,
+                },
+              ],
+            })),
+        });
+
+        const resolved = await resolveThreadRuntimeCommandConfig(harness.deps, {
+          thread,
+          model: "test-model",
+          environment: {
+            hostId: environment.hostId,
+            id: environment.id,
+            path: environment.path,
+            status: environment.status,
+          },
+        });
+
+        expect(maxConcurrent).toBeGreaterThanOrEqual(4);
+        expect(resolved.additionalWorkspaceFolders).toEqual([extraFolderPath]);
+        expect(resolved.dynamicTools.map((tool) => tool.name)).toEqual([
+          "update_environment_directory",
+          "parallel_tool",
+        ]);
+        expect(
+          resolved.injectedSkillSources.map((source) => source.name),
+        ).toEqual(["kept-skill"]);
+        expect(resolved.mcpServers).toEqual([
+          expect.objectContaining({ name: "parallel-mcp" }),
+        ]);
+        expect(resolved.contributedEnv).toContainEqual(
+          expect.objectContaining({ name: "PARALLEL_TOKEN", value: "ok" }),
+        );
+        expect(resolved.instructions).toContain(
+          `Git repository inside it: ${extraFolderPath}/nested`,
+        );
+        expect(
+          resolved.instructions.indexOf("Use parallel_tool."),
+        ).toBeLessThan(resolved.instructions.indexOf("Static plugin note."));
+        expect(
+          resolved.instructions.indexOf("Static plugin note."),
+        ).toBeLessThan(resolved.instructions.indexOf("Dynamic plugin note."));
+        expect(
+          resolved.instructions.indexOf("Dynamic plugin note."),
+        ).toBeLessThan(resolved.instructions.indexOf("Workspace rule."));
+
+        setPluginAgentContributions({
+          listSkillRootContributions: () => [],
+          listAgentTools: () => [],
+          listInstructionContributions: () => [],
+          findAgentTool: () => undefined,
+          invokeAgentTool: async () => ({
+            success: false,
+            contentItems: [{ type: "inputText", text: "unused" }],
+          }),
+          resolveMention: async () => ({ ok: false, error: "unused" }),
+          resolveAgentMcpServers: async () => {
+            throw new Error("mcp boom");
+          },
+        });
+        await expect(
+          resolveThreadRuntimeCommandConfig(harness.deps, {
+            thread,
+            model: "test-model",
+            environment: {
+              hostId: environment.hostId,
+              id: environment.id,
+              path: environment.path,
+              status: environment.status,
+            },
+          }),
+        ).rejects.toThrow("mcp boom");
       });
     });
   });

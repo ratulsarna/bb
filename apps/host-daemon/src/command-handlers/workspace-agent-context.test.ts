@@ -6,9 +6,12 @@ import {
   EMPTY_PROVIDER_NATIVE_ROOTS,
   normalizeProviderNativeRoots,
 } from "@bb/domain";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { promisify } from "node:util";
-import { readWorkspaceAgentContext } from "./workspace-agent-context.js";
+import {
+  clearWorkspaceAgentContextCache,
+  readWorkspaceAgentContext,
+} from "./workspace-agent-context.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -25,6 +28,7 @@ const readOptions = {
 };
 
 afterEach(async () => {
+  clearWorkspaceAgentContextCache();
   await Promise.all(
     tempDirs
       .splice(0)
@@ -306,5 +310,116 @@ describe("readWorkspaceAgentContext", () => {
       { kind: "file", directoryName: "b", frontmatter: skillFrontmatter("b") },
     ]);
     expect(result.projectSkillsTruncated).toBe(true);
+  });
+
+  it("caches unchanged workspace context and invalidates immediately on AGENTS.md, skill, and git changes", async () => {
+    const root = await makeWorkspace();
+    const repo = await makeWorkspace();
+    const agentsPath = path.join(root, ".bb", "AGENTS.md");
+    const skillPath = path.join(root, ".bb", "skills", "alpha", "SKILL.md");
+    const sharedSkillPath = path.join(
+      root,
+      ".agents",
+      "skills",
+      "shared-lint",
+      "SKILL.md",
+    );
+    await writeFile(agentsPath, "First instructions");
+    await writeFile(skillPath, skillMarkdown("alpha"));
+    await writeFile(sharedSkillPath, skillMarkdown("shared-lint"));
+
+    const command = {
+      type: "host.read_workspace_agent_context" as const,
+      ...readOptions,
+      folderPaths: [root, repo],
+      rootPath: root,
+      sharedSkillRoots: normalizeProviderNativeRoots({
+        project: [".agents/skills"],
+      }),
+    };
+
+    const first = await readWorkspaceAgentContext(command);
+    expect(first.agentInstructions).toBe("First instructions");
+    expect(first.projectSkills).toEqual([
+      {
+        kind: "file",
+        directoryName: "alpha",
+        frontmatter: skillFrontmatter("alpha"),
+      },
+    ]);
+    expect(first.sharedSkills).toEqual([
+      expect.objectContaining({
+        name: "shared-lint",
+        description: "shared-lint skill",
+      }),
+    ]);
+    expect(first.folders).toEqual([
+      { path: root, exists: true, isGitRepo: false },
+      { path: repo, exists: true, isGitRepo: false },
+    ]);
+
+    const openSpy = vi.spyOn(fs, "open");
+    const readFileSpy = vi.spyOn(fs, "readFile");
+    try {
+      const cached = await readWorkspaceAgentContext(command);
+      expect(cached).toEqual(first);
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(readFileSpy).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+      readFileSpy.mockRestore();
+    }
+
+    await writeFile(agentsPath, "Updated instructions");
+    const afterAgentsEdit = await readWorkspaceAgentContext(command);
+    expect(afterAgentsEdit.agentInstructions).toBe("Updated instructions");
+
+    await writeFile(
+      skillPath,
+      "---\nname: alpha\ndescription: alpha v2\n---\n\nBody\n",
+    );
+    await writeFile(
+      path.join(root, ".bb", "skills", "beta", "SKILL.md"),
+      skillMarkdown("beta"),
+    );
+    const afterSkillEdit = await readWorkspaceAgentContext(command);
+    expect(afterSkillEdit.projectSkills).toEqual([
+      {
+        kind: "file",
+        directoryName: "alpha",
+        frontmatter: "---\nname: alpha\ndescription: alpha v2\n---",
+      },
+      {
+        kind: "file",
+        directoryName: "beta",
+        frontmatter: skillFrontmatter("beta"),
+      },
+    ]);
+
+    await writeFile(
+      sharedSkillPath,
+      "---\nname: shared-lint\ndescription: shared-lint v2\n---\n\nBody\n",
+    );
+    const afterSharedEdit = await readWorkspaceAgentContext(command);
+    expect(afterSharedEdit.sharedSkills).toEqual([
+      expect.objectContaining({
+        name: "shared-lint",
+        description: "shared-lint v2",
+      }),
+    ]);
+
+    await execFileAsync("git", ["init", "-q"], { cwd: repo });
+    const afterGitInit = await readWorkspaceAgentContext(command);
+    expect(afterGitInit.folders).toEqual([
+      { path: root, exists: true, isGitRepo: false },
+      { path: repo, exists: true, isGitRepo: true },
+    ]);
+
+    await fs.rm(path.join(repo, ".git"), { recursive: true, force: true });
+    const afterGitRemove = await readWorkspaceAgentContext(command);
+    expect(afterGitRemove.folders).toEqual([
+      { path: root, exists: true, isGitRepo: false },
+      { path: repo, exists: true, isGitRepo: false },
+    ]);
   });
 });

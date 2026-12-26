@@ -136,6 +136,7 @@ function recordContributedEnv(
 export function requestHostDerivedStateRefreshForPluginChange(
   deps: LoggedWorkSessionDeps,
 ): void {
+  deps.skillTreeRegistry.invalidateAllSkillRoots();
   for (const hostId of deps.hub.listConnectedHostIds()) {
     recordContributedEnv(deps, hostId, true);
   }
