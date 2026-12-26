@@ -59,6 +59,26 @@ export function forgetTimelineProjectionFolds(
   }
 }
 
+export function isTimelineProjectionFoldKept(
+  db: DbConnection,
+  key: string,
+  fold: EventProjectionFold,
+): boolean {
+  return keptFolds.get(db)?.get(key)?.fold === fold;
+}
+
+export function syncTimelineProjectionFoldRows(
+  db: DbConnection,
+  key: string,
+  fold: EventProjectionFold,
+  rows: readonly StoredEventRow[],
+): void {
+  const kept = keptFolds.get(db)?.get(key);
+  if (kept !== undefined && kept.fold === fold) {
+    kept.rows = rows;
+  }
+}
+
 export function keepTimelineProjectionFold(
   db: DbConnection,
   stats: { foldedEventCount: number },

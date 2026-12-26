@@ -801,20 +801,22 @@ function MarkdownCodeBlock({
   imagePolicy,
   language,
   preferredTheme,
+  streaming = false,
 }: {
   codeProps: ComponentPropsWithoutRef<"code">;
   codeText: string;
   imagePolicy: MarkdownImagePolicy;
   language: string | null;
   preferredTheme: Theme;
+  streaming?: boolean;
 }) {
   const [softWrap, setSoftWrap] = useState(false);
   const highlightedHtml = useMemo(
     () =>
       language !== "mermaid"
-        ? highlightMarkdownCode({ code: codeText, language })
+        ? highlightMarkdownCode({ code: codeText, language, streaming })
         : null,
-    [language, codeText],
+    [language, codeText, streaming],
   );
   const highlightedMarkup = useMemo(
     () => (highlightedHtml === null ? null : { __html: highlightedHtml }),
@@ -918,6 +920,7 @@ function MarkdownCode({
         imagePolicy={imagePolicy}
         language={language}
         preferredTheme={preferredTheme}
+        streaming={codeFenceClosed === "false"}
       />
     );
     return codeFenceOffset === undefined || language === null ? (

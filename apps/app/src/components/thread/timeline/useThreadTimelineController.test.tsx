@@ -1692,4 +1692,41 @@ describe("useThreadTimelineController commits", () => {
     });
     expect(view.latest().isCatchingUpTimeline).toBe(true);
   });
+
+  it("commits once per streaming delta with zero render-phase double-commits", async () => {
+    vi.mocked(sdk.threads.timeline).mockResolvedValueOnce(
+      makeTimelineResponse({ maxSeq: 1, rows: [newestLoadedRow] }),
+    );
+    const { queryClient, wrapper } = createQueryClientTestHarness();
+    const view = await renderSettledController(wrapper, [newestLoadedRow.id]);
+    const settledCommits = view.profilerCommitCount();
+
+    const deltaCount = 20;
+    for (let i = 1; i <= deltaCount; i += 1) {
+      await act(async () => {
+        queryClient.setQueryData(
+          TIMELINE_QUERY_KEY,
+          makeTimelineResponse({
+            maxSeq: i + 1,
+            rows: [
+              newestLoadedRow,
+              {
+                ...realtimeRow,
+                sourceSeqEnd: i + 1,
+                messageSeq: i + 1,
+                text: `Streaming token ${i}\n`,
+              },
+            ],
+          }),
+        );
+      });
+      await flushQueryNotifications();
+    }
+
+    expect(view.profilerCommitCount() - settledCommits).toBe(deltaCount);
+    expect(view.latest().timelineRows.at(-1)).toMatchObject({
+      id: realtimeRow.id,
+      text: `Streaming token ${deltaCount}\n`,
+    });
+  });
 });

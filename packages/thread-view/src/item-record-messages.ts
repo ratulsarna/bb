@@ -235,7 +235,7 @@ export function selectItemRecordActiveThinking(
   };
 }
 
-function formatItemRecord(
+export function formatItemRecord(
   record: ItemRecord,
   settled: boolean,
 ): EventProjectionMessage[] {

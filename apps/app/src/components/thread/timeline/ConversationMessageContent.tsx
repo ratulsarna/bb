@@ -542,6 +542,7 @@ function AssistantConversationMessage({
           mobileActionDisplay={mobileActionDisplay}
           actions={actions}
           metadata={actionMetadata}
+          streaming={streaming}
         />
       ) : null}
     </div>

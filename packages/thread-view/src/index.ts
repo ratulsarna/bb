@@ -49,7 +49,16 @@ export {
   projectThreadTimelineEvents,
   startThreadTimelineProjectionFold,
   buildThreadTimelineTurnDetailsFromEvents,
+  type ThreadTimelineFromEventsOptions,
+  type ThreadTimelineFromEventsResult,
 } from "./build-thread-timeline.js";
+export {
+  advanceIncrementalStreamingTimeline,
+  createIncrementalStreamingTimelineState,
+  isIncrementalStreamingDeltaEvent,
+  type IncrementalStreamingDeltaEvent,
+  type IncrementalStreamingTimelineState,
+} from "./incremental-streaming-timeline.js";
 export { extractThreadTimelineActivePlanTurn } from "./active-prompt-mode-extraction.js";
 export {
   extractThreadExtensionStates,

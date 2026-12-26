@@ -49,30 +49,67 @@ function sameJsonValue(left: unknown, right: unknown): boolean {
   return true;
 }
 
+function reuseSingleChangedRow(
+  row: TimelineRow,
+  previous: TimelineRow,
+): TimelineRow | null {
+  if (previous === row) return previous;
+  if (sameJsonValue(previous, row)) return previous;
+  const children = timelineRowChildren(row);
+  const previousChildren = timelineRowChildren(previous);
+  if (children === null || previousChildren === null) return null;
+  const reusedChildren = reuseUnchangedTimelineRows(children, previousChildren);
+  return reusedChildren === children
+    ? null
+    : withTimelineRowChildren(row, reusedChildren);
+}
+
 export function reuseUnchangedTimelineRows(
   rows: TimelineRow[],
   previousRows: readonly TimelineRow[],
 ): TimelineRow[] {
-  if (previousRows.length === 0) return rows;
+  if (previousRows.length === 0 || rows === previousRows) return rows;
+
+  const lengthDiff = rows.length - previousRows.length;
+  if (lengthDiff === 0 || lengthDiff === 1) {
+    let firstDiff = -1;
+    let multipleDiffs = false;
+    for (let index = 0; index < previousRows.length; index += 1) {
+      if (rows[index] !== previousRows[index]) {
+        if (firstDiff !== -1) {
+          multipleDiffs = true;
+          break;
+        }
+        firstDiff = index;
+      }
+    }
+    if (!multipleDiffs) {
+      if (firstDiff === -1) {
+        return rows;
+      }
+      if (lengthDiff === 0) {
+        const current = rows[firstDiff]!;
+        const previous = previousRows[firstDiff]!;
+        if (current.id === previous.id) {
+          const replacement = reuseSingleChangedRow(current, previous);
+          if (replacement === null) return rows;
+          const next = rows.slice();
+          next[firstDiff] = replacement;
+          return next;
+        }
+      }
+    }
+  }
+
   const previousById = new Map(previousRows.map((row) => [row.id, row]));
   let reused = false;
   const next = rows.map((row) => {
     const previous = previousById.get(row.id);
     if (previous === undefined || previous === row) return row;
-    if (sameJsonValue(previous, row)) {
-      reused = true;
-      return previous;
-    }
-    const children = timelineRowChildren(row);
-    const previousChildren = timelineRowChildren(previous);
-    if (children === null || previousChildren === null) return row;
-    const reusedChildren = reuseUnchangedTimelineRows(
-      children,
-      previousChildren,
-    );
-    if (reusedChildren === children) return row;
+    const replacement = reuseSingleChangedRow(row, previous);
+    if (replacement === null) return row;
     reused = true;
-    return withTimelineRowChildren(row, reusedChildren);
+    return replacement;
   });
   return reused ? next : rows;
 }

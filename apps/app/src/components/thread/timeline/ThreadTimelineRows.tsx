@@ -473,23 +473,57 @@ function areReadonlySetsEqual(
   return true;
 }
 
+const stableReadonlySetCache = new WeakMap<object, ReadonlySet<string>>();
+const accumulatedTerminalRowIdsCache = new WeakMap<
+  object,
+  ReadonlySet<string>
+>();
+
 function useStableReadonlySet(
   values: ReadonlySet<string>,
 ): ReadonlySet<string> {
-  const [stable, setStable] = useState(values);
-  if (!areReadonlySetsEqual(stable, values)) {
-    setStable(values);
-    return values;
-  }
+  const [cacheKey] = useState(() => ({}));
+  const previous = stableReadonlySetCache.get(cacheKey);
+  const stable =
+    previous !== undefined && areReadonlySetsEqual(previous, values)
+      ? previous
+      : values;
+  useLayoutEffect(() => {
+    stableReadonlySetCache.set(cacheKey, stable);
+  }, [cacheKey, stable]);
   return stable;
+}
+
+function hasTrailingRowIds(
+  previous: ReadonlySet<string>,
+  frontier: readonly string[],
+): boolean {
+  if (frontier.length === 0) return true;
+  if (frontier.length > previous.size) return false;
+  let index = 0;
+  const start = previous.size - frontier.length;
+  for (const id of previous) {
+    if (index >= start && id !== frontier[index - start]) {
+      return false;
+    }
+    index += 1;
+  }
+  return true;
 }
 
 function accumulateTerminalRowIds(
   previous: ReadonlySet<string>,
-  frontierRowIds: Iterable<string>,
+  frontierRowIds: ReadonlySet<string>,
 ): ReadonlySet<string> {
+  if (frontierRowIds.size === 0) {
+    return previous;
+  }
+  const frontierList = [...frontierRowIds];
+  if (hasTrailingRowIds(previous, frontierList)) {
+    return previous;
+  }
   const accumulated = new Set(previous);
-  for (const id of frontierRowIds) {
+  for (const id of frontierList) {
     accumulated.delete(id);
     accumulated.add(id);
   }
@@ -504,24 +538,19 @@ function accumulateTerminalRowIds(
 }
 
 function useAccumulatedTerminalRowIds(
-  frontierRowIds: Iterable<string>,
+  frontierRowIds: ReadonlySet<string>,
 ): ReadonlySet<string> {
-  const [accumulation, setAccumulation] = useState(() => ({
-    frontierRowIds,
-    accumulated: accumulateTerminalRowIds(EMPTY_ROW_ID_SET, frontierRowIds),
-  }));
-  if (accumulation.frontierRowIds !== frontierRowIds) {
-    const next = {
-      frontierRowIds,
-      accumulated: accumulateTerminalRowIds(
-        accumulation.accumulated,
-        frontierRowIds,
-      ),
-    };
-    setAccumulation(next);
-    return next.accumulated;
-  }
-  return accumulation.accumulated;
+  const [cacheKey] = useState(() => ({}));
+  const previous =
+    accumulatedTerminalRowIdsCache.get(cacheKey) ?? EMPTY_ROW_ID_SET;
+  const accumulated = useMemo(
+    () => accumulateTerminalRowIds(previous, frontierRowIds),
+    [frontierRowIds, previous],
+  );
+  useLayoutEffect(() => {
+    accumulatedTerminalRowIdsCache.set(cacheKey, accumulated);
+  }, [accumulated, cacheKey]);
+  return accumulated;
 }
 
 function useTimelineSearchExpansionRowIds(
@@ -2400,10 +2429,11 @@ function ThreadTimelineRowsForTimelineView(props: ThreadTimelineRowsProps) {
   const liveAutoExpandedRowIds = useStableReadonlySet(
     computedAutoExpansionRowIds.liveExpandedRowIds,
   );
+  const stableTerminalFrontierRowIds = useStableReadonlySet(
+    computedAutoExpansionRowIds.terminalFrontierRowIds,
+  );
   const terminalAutoExpandedRowIds = useStableReadonlySet(
-    useAccumulatedTerminalRowIds(
-      computedAutoExpansionRowIds.terminalFrontierRowIds,
-    ),
+    useAccumulatedTerminalRowIds(stableTerminalFrontierRowIds),
   );
   const initialAutoExpandedRowIds = useStableReadonlySet(
     props.initialExpanded ?? EMPTY_ROW_ID_SET,

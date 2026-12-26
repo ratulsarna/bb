@@ -36,6 +36,7 @@ import {
   MIN_AGENT_MESSAGE_DELTAS_FOR_SUMMARY_COMPACTION,
   type AcceptedClientRequestContext,
   type EventProjection,
+  type EventProjectionFold,
   type ThreadEventWithMeta,
 } from "@bb/thread-view";
 import { sliceUtf16Head } from "@bb/text-utils";
@@ -136,6 +137,10 @@ import {
   forgetTimelineProjectionFolds,
   keepTimelineProjectionFold,
 } from "./timeline-projection-fold.js";
+import {
+  rememberIncrementalStreamingTimeline,
+  tryAdvanceIncrementalStreamingTimeline,
+} from "./timeline-incremental-streaming.js";
 import {
   selectTimelineWindowStart,
   keepLatestTimelinePageableRows,
@@ -1641,41 +1646,94 @@ function buildThreadTimelineInternal(
     includeNestedRows,
     omitSettledDelegationChildRows: deferContent,
   };
-  const project = (
-    cachedEventProjection: EventProjection | null,
-  ): BuiltTimelineProjection => {
-    const decodedEvents = measureThreadTimelineStage(
-      profile,
-      "summary-compaction",
-      () => compactThreadTimelineSummaryEvents(decodedRawEvents),
-    );
-    const acceptedClientRequestContext: AcceptedClientRequestContext = {
-      acceptedClientRequestEvents: [],
-      rejectedClientRequestEvents: [],
-    };
-    const eventProjection =
-      cachedEventProjection ??
-      measureThreadTimelineStage(profile, "thread-view-projection", () =>
-        projectThreadTimelineEvents({
-          acceptedClientRequestContext,
-          events: decodedEvents,
-          fold:
-            memoArgs === null || !active
+  const inlineOutput =
+    maxInlineOutputChars === null
+      ? null
+      : { maxInlineOutputChars, preview: !includeNestedRows };
+  const mapTimelineRow = (
+    row: TimelineRow,
+    previews: RetainedOutputPreviews,
+  ): TimelineRow => {
+    const previewed = withRetainedOutputPreview(row, previews.byCallId);
+    const deferred = deferContent
+      ? deferSettledTimelineRow(previewed)
+      : previewed;
+    return inlineOutput === null
+      ? deferred
+      : shortenTimelineRowOutput(deferred, inlineOutput);
+  };
+  const foldKey =
+    memoArgs === null || !active
+      ? null
+      : JSON.stringify([
+          thread.id,
+          memoArgs.epochSequenceStart,
+          memoArgs.eventBudget,
+          memoArgs.excludeDiagnosticEvents,
+          memoArgs.maxInlineOutputChars,
+          memoArgs.page.segmentLimit,
+          includeDiagnosticOperations,
+          options.providerDisplayName ?? null,
+          snapshot.status,
+          surface.threadName,
+        ]);
+  const streamingKey =
+    foldKey === null
+      ? null
+      : JSON.stringify([
+          foldKey,
+          projectionOptions,
+          includeNestedRows,
+          deferContent,
+          [...eventSelection.contextOnlyInterruptionSequences],
+        ]);
+  const now = Date.now();
+  const incrementalHit =
+    streamingKey === null
+      ? null
+      : tryAdvanceIncrementalStreamingTimeline({
+          db,
+          decodedRows: decodedRawEvents,
+          key: streamingKey,
+          mapTailRow: mapTimelineRow,
+          now,
+          rows: rawEventRows,
+          stats: profile,
+          threadId: thread.id,
+        });
+
+  let timeline: TimelineProjection["summary"];
+  let retainedOutputPreviews: RetainedOutputPreviews;
+  let mappedTimelineRows: TimelineRow[];
+  if (incrementalHit !== null) {
+    timeline = incrementalHit.summary;
+    profile.compactedEventCount = incrementalHit.compactedEventCount;
+    profile.projectedRowCount = incrementalHit.projectedRowCount;
+    retainedOutputPreviews = incrementalHit.retainedOutputPreviews;
+    mappedTimelineRows = incrementalHit.mappedRows;
+  } else {
+    let usedFold: EventProjectionFold | null = null;
+    const project = (
+      cachedEventProjection: EventProjection | null,
+    ): BuiltTimelineProjection => {
+      const decodedEvents = measureThreadTimelineStage(
+        profile,
+        "summary-compaction",
+        () => compactThreadTimelineSummaryEvents(decodedRawEvents),
+      );
+      const acceptedClientRequestContext: AcceptedClientRequestContext = {
+        acceptedClientRequestEvents: [],
+        rejectedClientRequestEvents: [],
+      };
+      const eventProjection =
+        cachedEventProjection ??
+        measureThreadTimelineStage(profile, "thread-view-projection", () => {
+          const fold =
+            foldKey === null
               ? undefined
               : keepTimelineProjectionFold(db, profile, {
                   decodedRows: decodedRawEvents,
-                  key: JSON.stringify([
-                    thread.id,
-                    memoArgs.epochSequenceStart,
-                    memoArgs.eventBudget,
-                    memoArgs.excludeDiagnosticEvents,
-                    memoArgs.maxInlineOutputChars,
-                    memoArgs.page.segmentLimit,
-                    includeDiagnosticOperations,
-                    options.providerDisplayName ?? null,
-                    snapshot.status,
-                    surface.threadName,
-                  ]),
+                  key: foldKey,
                   rows: rawEventRows,
                   start: () =>
                     startThreadTimelineProjectionFold({
@@ -1684,82 +1742,87 @@ function buildThreadTimelineInternal(
                       options: timelineOptions,
                     }),
                   threadId: thread.id,
-                }),
-          options: timelineOptions,
-        }),
+                });
+          usedFold = fold ?? null;
+          return projectThreadTimelineEvents({
+            acceptedClientRequestContext,
+            events: decodedEvents,
+            fold,
+            options: timelineOptions,
+          });
+        });
+      const { rows: timelineRows, ...summary } = measureThreadTimelineStage(
+        profile,
+        "thread-view-rows",
+        () =>
+          buildThreadTimelineFromProjection({
+            acceptedClientRequestContext,
+            contextWindowEvents: [],
+            events: decodedEvents,
+            options: timelineOptions,
+            projection: eventProjection,
+          }),
       );
-    const { rows: timelineRows, ...summary } = measureThreadTimelineStage(
-      profile,
-      "thread-view-rows",
-      () =>
-        buildThreadTimelineFromProjection({
-          acceptedClientRequestContext,
-          contextWindowEvents: [],
-          events: decodedEvents,
-          options: timelineOptions,
-          projection: eventProjection,
-        }),
-    );
-    const projection: TimelineProjection = {
-      compactedEventCount: decodedEvents.length,
-      rows: timelineRows.filter(
-        (row) =>
-          !(
-            row.kind === "system" &&
-            row.systemKind === "operation" &&
-            row.operationKind === "thread-interrupted" &&
-            eventSelection.contextOnlyInterruptionSequences.has(
-              row.sourceSeqStart,
-            )
-          ),
-      ),
-      summary,
+      const projection: TimelineProjection = {
+        compactedEventCount: decodedEvents.length,
+        rows: timelineRows.filter(
+          (row) =>
+            !(
+              row.kind === "system" &&
+              row.systemKind === "operation" &&
+              row.operationKind === "thread-interrupted" &&
+              eventSelection.contextOnlyInterruptionSequences.has(
+                row.sourceSeqStart,
+              )
+            ),
+        ),
+        summary,
+      };
+      return { eventProjection, projection };
     };
-    return { eventProjection, projection };
-  };
-  const projection =
-    memoArgs === null
-      ? project(null).projection
-      : keepTimelineProjection(
-          {
-            includeNestedRows,
-            omitSettledDelegationChildRows: deferContent,
-            projectionKey: JSON.stringify([
-              projectionOptions,
-              [...eventSelection.contextOnlyInterruptionSequences],
-            ]),
-            rows: rawEventRows,
-          },
-          project,
-        );
-  const timeline = projection.summary;
-  const projectedTimelineRows = projection.rows;
-  profile.compactedEventCount = projection.compactedEventCount;
-  profile.projectedRowCount = projectedTimelineRows.length;
-  const retainedOutputPreviews = readRetainedOutputPreviews(
-    decodedRawEvents,
-    "available",
-    Date.now(),
-  );
-  const inlineOutput =
-    maxInlineOutputChars === null
-      ? null
-      : { maxInlineOutputChars, preview: !includeNestedRows };
-  const mappedTimelineRows = mapTimelineRowTree(
-    projectedTimelineRows,
-    (row) => {
-      const previewed = withRetainedOutputPreview(
-        row,
-        retainedOutputPreviews.byCallId,
-      );
-      const deferred = deferContent
-        ? deferSettledTimelineRow(previewed)
-        : previewed;
-      return inlineOutput === null
-        ? deferred
-        : shortenTimelineRowOutput(deferred, inlineOutput);
-    },
-  );
+    const projection =
+      memoArgs === null
+        ? project(null).projection
+        : keepTimelineProjection(
+            {
+              includeNestedRows,
+              omitSettledDelegationChildRows: deferContent,
+              projectionKey: JSON.stringify([
+                projectionOptions,
+                [...eventSelection.contextOnlyInterruptionSequences],
+              ]),
+              rows: rawEventRows,
+            },
+            project,
+          );
+    timeline = projection.summary;
+    const projectedTimelineRows = projection.rows;
+    profile.compactedEventCount = projection.compactedEventCount;
+    profile.projectedRowCount = projectedTimelineRows.length;
+    retainedOutputPreviews = readRetainedOutputPreviews(
+      decodedRawEvents,
+      "available",
+      now,
+    );
+    mappedTimelineRows = mapTimelineRowTree(projectedTimelineRows, (row) =>
+      mapTimelineRow(row, retainedOutputPreviews),
+    );
+    if (foldKey !== null && streamingKey !== null && usedFold !== null) {
+      rememberIncrementalStreamingTimeline({
+        compactedEventCount: projection.compactedEventCount,
+        db,
+        fold: usedFold,
+        foldKey,
+        key: streamingKey,
+        mappedRows: mappedTimelineRows,
+        options: timelineOptions,
+        result: { ...timeline, rows: projectedTimelineRows },
+        retainedOutputPreviews,
+        rows: rawEventRows,
+        threadId: thread.id,
+      });
+    }
+  }
   const pageableRowsVariant = JSON.stringify([deferContent, includeNestedRows]);
   const pageableTimelineRows =
     memoArgs === null

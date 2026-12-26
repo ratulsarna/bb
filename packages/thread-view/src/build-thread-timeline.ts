@@ -93,7 +93,7 @@ interface ThreadTimelineFromEventsBaseOptions {
   workspaceRoot: string | null;
 }
 
-interface ThreadTimelineFromEventsOptions extends ThreadTimelineFromEventsBaseOptions {
+export interface ThreadTimelineFromEventsOptions extends ThreadTimelineFromEventsBaseOptions {
   includeNestedRows: boolean;
   omitSettledDelegationChildRows: boolean;
 }
@@ -184,7 +184,7 @@ type ThreadTimelineTurnDetailsFromEventsResult =
       rows: TimelineRow[];
     };
 
-interface BuildTimelineRowsOptions {
+export interface BuildTimelineRowsOptions {
   completedTurnDisplay: CompletedTurnDisplay;
   includeNestedRows: boolean;
   omitSettledDelegationChildRows: boolean;
@@ -205,7 +205,7 @@ interface BuildParentChangeSystemRowArgs {
   message: TimelineOperationMessage;
 }
 
-const ROOT_TIMELINE_ROW_ID_PREFIX = "";
+export const ROOT_TIMELINE_ROW_ID_PREFIX = "";
 
 type TimelineOperationMessage = Extract<
   EventProjectionMessage,
@@ -378,11 +378,6 @@ function isDelegationLifecycleChildRow(row: TimelineRow): boolean {
   );
 }
 
-/**
- * The background script a call went on as: the script's task hangs under
- * the call, and the call's row stands for it, so the task has no row of
- * its own there.
- */
 function findBackgroundScriptOfCall(
   projection: EventProjection,
 ): TimelineWorkflowMessage | null {
@@ -568,6 +563,13 @@ function buildTimelineOperationDetail(
     }
   }
   return lines.length > 0 ? lines.join("\n") : null;
+}
+
+export function convertProjectionMessageToTimelineRows(
+  message: EventProjectionMessage,
+  options: BuildTimelineRowsOptions,
+): TimelineSourceRow[] {
+  return convertMessage(message, options);
 }
 
 function convertMessage(
