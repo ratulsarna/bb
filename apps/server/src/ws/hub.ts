@@ -53,9 +53,15 @@ const LIST_RELEVANT_THREAD_EVENT_TYPES: ReadonlySet<ThreadEventType> =
 
 interface HubSocket {
   close(code?: number, reason?: string): void;
+  isAttached?(): boolean;
   raw?: { bufferedAmount: number };
   send(data: string, options?: { compress: boolean }): void;
 }
+
+export type DaemonConnectionState =
+  | "connected"
+  | "reconnecting"
+  | "disconnected";
 
 interface TerminalSocketSendQueue {
   bytes: number;
@@ -218,6 +224,7 @@ interface ThreadEventWaiter {
 }
 
 interface DaemonRegistrationWaiter {
+  detachAbortListener: () => void;
   resolve: (registered: boolean) => void;
   timeout: ReturnType<typeof setTimeout>;
 }
@@ -294,6 +301,7 @@ export class NotificationHub implements DbNotifier {
     string,
     {
       connectedAt: number;
+      detachedAt: number | null;
       heardSinceLivenessCheck: boolean;
       hostId: string;
       leaseRenewedAt: number;
@@ -312,6 +320,10 @@ export class NotificationHub implements DbNotifier {
     HostPlatform
   >();
   private readonly daemonRegistrationWaiters = new Map<
+    string,
+    Set<DaemonRegistrationWaiter>
+  >();
+  private readonly daemonAttachWaiters = new Map<
     string,
     Set<DaemonRegistrationWaiter>
   >();
@@ -785,6 +797,7 @@ export class NotificationHub implements DbNotifier {
     const connectedAt = Date.now();
     this.daemonSessions.set(sessionId, {
       connectedAt,
+      detachedAt: null,
       heardSinceLivenessCheck: true,
       hostId,
       leaseRenewedAt: connectedAt,
@@ -797,6 +810,9 @@ export class NotificationHub implements DbNotifier {
     });
     this.daemonSessionIdsByHost.set(hostId, sessionId);
     this.resolveDaemonRegistrationWaiters(hostId);
+    if (socket.isAttached?.() !== false) {
+      this.resolveDaemonAttachWaiters(hostId);
+    }
     this.notifyHost(hostId, ["host-connected"]);
   }
 
@@ -869,9 +885,67 @@ export class NotificationHub implements DbNotifier {
     return silentSessionIds;
   }
 
+  private isDaemonSessionAttached(session: {
+    detachedAt: number | null;
+    socket: HubSocket;
+  }): boolean {
+    if (session.detachedAt !== null) {
+      return false;
+    }
+    return session.socket.isAttached?.() !== false;
+  }
+
   hasDaemonForHost(hostId: string): boolean {
     const sessionId = this.daemonSessionIdsByHost.get(hostId);
     return sessionId !== undefined && this.daemonSessions.has(sessionId);
+  }
+
+  hasAttachedDaemonForHost(hostId: string): boolean {
+    const sessionId = this.daemonSessionIdsByHost.get(hostId);
+    if (sessionId === undefined) {
+      return false;
+    }
+    const session = this.daemonSessions.get(sessionId);
+    return session !== undefined && this.isDaemonSessionAttached(session);
+  }
+
+  getDaemonConnectionState(hostId: string): DaemonConnectionState {
+    const sessionId = this.daemonSessionIdsByHost.get(hostId);
+    if (sessionId === undefined) {
+      return "disconnected";
+    }
+    const session = this.daemonSessions.get(sessionId);
+    if (session === undefined) {
+      return "disconnected";
+    }
+    return this.isDaemonSessionAttached(session) ? "connected" : "reconnecting";
+  }
+
+  getDaemonDetachedAtForHost(hostId: string): number | null {
+    const sessionId = this.daemonSessionIdsByHost.get(hostId);
+    if (sessionId === undefined) {
+      return null;
+    }
+    return this.daemonSessions.get(sessionId)?.detachedAt ?? null;
+  }
+
+  markDaemonDetached(sessionId: string, detachedAt = Date.now()): void {
+    const session = this.daemonSessions.get(sessionId);
+    if (session === undefined) {
+      return;
+    }
+    session.detachedAt = detachedAt;
+  }
+
+  markDaemonResumed(sessionId: string): void {
+    const session = this.daemonSessions.get(sessionId);
+    if (session === undefined) {
+      return;
+    }
+    session.detachedAt = null;
+    if (this.daemonSessionIdsByHost.get(session.hostId) === sessionId) {
+      this.resolveDaemonAttachWaiters(session.hostId);
+    }
   }
 
   getDaemonConnectedAtForHost(hostId: string): number | null {
@@ -915,24 +989,69 @@ export class NotificationHub implements DbNotifier {
   async waitForDaemonForHost(
     hostId: string,
     timeoutMs: number,
+    signal?: AbortSignal,
   ): Promise<boolean> {
     if (this.hasDaemonForHost(hostId)) {
       return true;
     }
+    if (timeoutMs <= 0 || signal?.aborted) {
+      return false;
+    }
 
+    return this.waitForDaemonHostWaiters(
+      this.daemonRegistrationWaiters,
+      hostId,
+      timeoutMs,
+      signal,
+    );
+  }
+
+  async waitForAttachedDaemonForHost(
+    hostId: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (this.hasAttachedDaemonForHost(hostId)) {
+      return true;
+    }
+    if (timeoutMs <= 0 || signal?.aborted) {
+      return false;
+    }
+
+    return this.waitForDaemonHostWaiters(
+      this.daemonAttachWaiters,
+      hostId,
+      timeoutMs,
+      signal,
+    );
+  }
+
+  private waitForDaemonHostWaiters(
+    waitersByHost: Map<string, Set<DaemonRegistrationWaiter>>,
+    hostId: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
+      const onAbort = (): void => {
+        this.deleteDaemonWaiter(waitersByHost, hostId, waiter);
+        resolve(false);
+      };
       const waiter: DaemonRegistrationWaiter = {
+        detachAbortListener: () => {
+          signal?.removeEventListener("abort", onAbort);
+        },
         resolve,
         timeout: setTimeout(() => {
-          this.deleteDaemonRegistrationWaiter(hostId, waiter);
+          this.deleteDaemonWaiter(waitersByHost, hostId, waiter);
           resolve(false);
         }, timeoutMs),
       };
+      signal?.addEventListener("abort", onAbort, { once: true });
       const waiters =
-        this.daemonRegistrationWaiters.get(hostId) ??
-        new Set<DaemonRegistrationWaiter>();
+        waitersByHost.get(hostId) ?? new Set<DaemonRegistrationWaiter>();
       waiters.add(waiter);
-      this.daemonRegistrationWaiters.set(hostId, waiters);
+      waitersByHost.set(hostId, waiters);
     });
   }
 
@@ -1011,6 +1130,7 @@ export class NotificationHub implements DbNotifier {
   requestHostOnlineRpc(args: {
     hostId: string;
     message: HostDaemonOnlineRpcRequestMessage;
+    requireAttached?: boolean;
     signal?: AbortSignal;
     timeoutMs: number;
   }): Promise<HostDaemonOnlineRpcResponseMessage> {
@@ -1020,6 +1140,9 @@ export class NotificationHub implements DbNotifier {
     }
     const session = this.daemonSessions.get(sessionId);
     if (!session) {
+      return Promise.reject(new HostOnlineRpcUnavailableError());
+    }
+    if (args.requireAttached && !this.isDaemonSessionAttached(session)) {
       return Promise.reject(new HostOnlineRpcUnavailableError());
     }
     const signal = args.signal;
@@ -1297,31 +1420,45 @@ export class NotificationHub implements DbNotifier {
     }
   }
 
-  private deleteDaemonRegistrationWaiter(
+  private deleteDaemonWaiter(
+    waitersByHost: Map<string, Set<DaemonRegistrationWaiter>>,
     hostId: string,
     waiter: DaemonRegistrationWaiter,
   ): void {
     clearTimeout(waiter.timeout);
-    const waiters = this.daemonRegistrationWaiters.get(hostId);
+    waiter.detachAbortListener();
+    const waiters = waitersByHost.get(hostId);
     if (!waiters) {
       return;
     }
     waiters.delete(waiter);
     if (waiters.size === 0) {
-      this.daemonRegistrationWaiters.delete(hostId);
+      waitersByHost.delete(hostId);
     }
   }
 
-  private resolveDaemonRegistrationWaiters(hostId: string): void {
-    const waiters = this.daemonRegistrationWaiters.get(hostId);
+  private resolveDaemonWaiters(
+    waitersByHost: Map<string, Set<DaemonRegistrationWaiter>>,
+    hostId: string,
+  ): void {
+    const waiters = waitersByHost.get(hostId);
     if (!waiters) {
       return;
     }
     for (const waiter of waiters) {
       clearTimeout(waiter.timeout);
+      waiter.detachAbortListener();
       waiter.resolve(true);
     }
-    this.daemonRegistrationWaiters.delete(hostId);
+    waitersByHost.delete(hostId);
+  }
+
+  private resolveDaemonRegistrationWaiters(hostId: string): void {
+    this.resolveDaemonWaiters(this.daemonRegistrationWaiters, hostId);
+  }
+
+  private resolveDaemonAttachWaiters(hostId: string): void {
+    this.resolveDaemonWaiters(this.daemonAttachWaiters, hostId);
   }
 
   private notifyThreadDetailSubscribers(

@@ -10,6 +10,10 @@ import WebSocket from "ws";
 import { z } from "zod";
 import { HOST_RECONNECT_GRACE_MS } from "../../src/constants.js";
 import {
+  callHostOnlineRpc,
+  HOST_DAEMON_RECONNECT_WAIT_MS,
+} from "../../src/services/hosts/online-rpc.js";
+import {
   createDaemonSocketEvents,
   startDaemonLivenessChecks,
   validateDaemonWebSocket,
@@ -200,6 +204,66 @@ describe("daemon session resume", () => {
     expect(running.hub.getDaemonSessionIdForHost(HOST_ID)).toBe(sessionId);
   });
 
+  it("succeeds seamlessly for an online RPC arriving during a brief 100ms flap and preserves the session", async () => {
+    server = await startTestServer();
+    const running = server;
+    const sessionId = await openSession(running.baseUrl);
+    const first = await connect(running.baseUrl, sessionId, null);
+    await vi.waitFor(() =>
+      expect(running.hub.hasAttachedDaemonForHost(HOST_ID)).toBe(true),
+    );
+
+    sendFrame(first, 1, 0, { type: "heartbeat" });
+    await vi.waitFor(() =>
+      expect(first.frames.map((frame) => frame.message?.type)).toContain(
+        "heartbeat-ack",
+      ),
+    );
+    const receivedSeq = Math.max(
+      ...first.frames.map((frame) => frame.seq ?? 0),
+    );
+
+    first.socket.terminate();
+    await first.closed;
+    await vi.waitFor(() =>
+      expect(running.hub.getDaemonConnectionState(HOST_ID)).toBe(
+        "reconnecting",
+      ),
+    );
+    expect(running.hub.hasDaemonForHost(HOST_ID)).toBe(true);
+    expect(running.hub.hasAttachedDaemonForHost(HOST_ID)).toBe(false);
+
+    const rpc = callHostOnlineRpc(running.deps, {
+      hostId: HOST_ID,
+      timeoutMs: 10_000,
+      command: listFilesRequest("ignored").command,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const resumed = await connect(running.baseUrl, sessionId, receivedSeq);
+    await vi.waitFor(() =>
+      expect(resumed.frames.map((frame) => frame.message?.type)).toContain(
+        "host-rpc.request",
+      ),
+    );
+    const requestFrame = resumed.frames.find(
+      (frame) => frame.message?.type === "host-rpc.request",
+    );
+    const requestId = String(requestFrame?.message?.requestId);
+
+    sendFrame(resumed, 2, requestFrame?.seq ?? receivedSeq, {
+      type: "host-rpc.response",
+      requestId,
+      commandType: "host.list_files",
+      ok: true,
+      result: { files: [], truncated: false },
+    });
+
+    await expect(rpc).resolves.toEqual({ files: [], truncated: false });
+    expect(running.hub.getDaemonConnectionState(HOST_ID)).toBe("connected");
+    expect(running.hub.getDaemonSessionIdForHost(HOST_ID)).toBe(sessionId);
+  });
+
   it("refuses to resume from a sequence the server never sent so the daemon opens a new session", async () => {
     server = await startTestServer();
     const sessionId = await openSession(server.baseUrl);
@@ -283,6 +347,48 @@ describe("detached daemon sessions", () => {
       } finally {
         stopLiveness();
       }
+    });
+  });
+
+  it("fails fast on online RPCs while a detached session stays in reconnect grace without queuing frames", async () => {
+    await withTestHarness(async (harness) => {
+      vi.useFakeTimers({
+        toFake: ["Date", "setTimeout", "clearTimeout"],
+      });
+      const daemon = await openMockDaemon(harness);
+      daemon.events.onClose(daemon.socket, "");
+      expect(harness.hub.hasDaemonForHost(HOST_ID)).toBe(true);
+      expect(harness.hub.hasAttachedDaemonForHost(HOST_ID)).toBe(false);
+      expect(harness.hub.getDaemonConnectionState(HOST_ID)).toBe(
+        "reconnecting",
+      );
+
+      const freshRpc = callHostOnlineRpc(harness.deps, {
+        hostId: HOST_ID,
+        timeoutMs: 30_000,
+        command: listFilesRequest("detached-fresh").command,
+      });
+      const freshRejected = expect(freshRpc).rejects.toMatchObject({
+        status: 502,
+        body: { code: "host_unavailable" },
+      });
+      await vi.advanceTimersByTimeAsync(HOST_DAEMON_RECONNECT_WAIT_MS);
+      await freshRejected;
+
+      const waitSpy = vi.spyOn(harness.hub, "waitForAttachedDaemonForHost");
+      await expect(
+        callHostOnlineRpc(harness.deps, {
+          hostId: HOST_ID,
+          timeoutMs: 30_000,
+          command: listFilesRequest("detached-mid-grace").command,
+        }),
+      ).rejects.toMatchObject({
+        status: 502,
+        body: { code: "host_unavailable" },
+      });
+      expect(waitSpy).not.toHaveBeenCalled();
+      expect(harness.hub.hasDaemonForHost(HOST_ID)).toBe(true);
+      harness.hub.cancelPendingDaemonDisconnect(daemon.sessionId);
     });
   });
 

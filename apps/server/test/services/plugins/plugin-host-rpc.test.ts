@@ -2,7 +2,12 @@ import { createDeferredPromise } from "@bb/test-helpers";
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { callPluginHostRpc } from "../../../src/services/plugins/plugin-host-rpc.js";
+import {
+  callPluginHostRpc,
+  disposePluginHostWorkers,
+} from "../../../src/services/plugins/plugin-host-rpc.js";
+import { HOST_DAEMON_RECONNECT_WAIT_MS } from "../../../src/services/hosts/online-rpc.js";
+import { DaemonChannel } from "../../../src/ws/daemon-channel.js";
 import { registerHostRpcResponder } from "../../helpers/host-rpc.js";
 import { stubHostArtifact } from "../../helpers/provider-registry.js";
 import { seedHostSession } from "../../helpers/seed.js";
@@ -240,6 +245,141 @@ describe("callPluginHostRpc", () => {
       releaseCall?.();
       await expect(result).rejects.toMatchObject({ name: "AbortError" });
       expect(settled).toBe(true);
+    });
+  });
+
+  it("completes a 5-host Promise.allSettled fanout without stalling on a detached host or sending cancels to it", async () => {
+    await withTestHarness(async (harness) => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      try {
+        const healthyIds: string[] = [];
+        for (let index = 1; index <= 4; index += 1) {
+          const { host, session } = seedHostSession(harness.deps, {
+            id: `host-healthy-${index}`,
+          });
+          healthyIds.push(host.id);
+          registerHostRpcResponder(harness, {
+            hostId: host.id,
+            sessionId: session.id,
+            handle: (request) => {
+              if (request.command.type !== "plugin.host.call") {
+                throw new Error(`Unexpected RPC ${request.command.type}`);
+              }
+              return {
+                ok: true,
+                result: { output: { path: `/ok/${host.id}` } },
+              };
+            },
+          });
+        }
+
+        const detached = seedHostSession(harness.deps, {
+          id: "host-detached-laptop",
+        });
+        const rawSocket = { close: vi.fn(), send: vi.fn() };
+        const channel = new DaemonChannel(rawSocket);
+        harness.hub.unregisterDaemon(detached.session.id);
+        harness.hub.registerDaemon(
+          detached.session.id,
+          detached.host.id,
+          channel,
+        );
+        channel.detach(rawSocket);
+        harness.hub.markDaemonDetached(detached.session.id);
+        const channelSend = vi.spyOn(channel, "send");
+
+        const artifact = stubHostArtifact("environment-test");
+        const fanout = Promise.allSettled(
+          [...healthyIds, detached.host.id].map((hostId) =>
+            callPluginHostRpc(harness.deps, {
+              pluginId: "environment-test",
+              contract: readContract,
+              method: "read",
+              input: { id: "env-1" },
+              hostId,
+              artifact,
+            }),
+          ),
+        );
+
+        await vi.advanceTimersByTimeAsync(HOST_DAEMON_RECONNECT_WAIT_MS);
+        const settled = await fanout;
+
+        expect(
+          settled
+            .slice(0, 4)
+            .map((entry) =>
+              entry.status === "fulfilled" ? entry.value : null,
+            ),
+        ).toEqual(healthyIds.map((hostId) => ({ path: `/ok/${hostId}` })));
+        expect(settled[4]).toMatchObject({
+          status: "rejected",
+          reason: { status: 502, body: { code: "host_unavailable" } },
+        });
+        expect(
+          channelSend.mock.calls.filter(([data]) =>
+            String(data).includes('"host-rpc.'),
+          ),
+        ).toEqual([]);
+
+        const waitSpy = vi.spyOn(harness.hub, "waitForAttachedDaemonForHost");
+        const second = await Promise.allSettled(
+          [...healthyIds, detached.host.id].map((hostId) =>
+            callPluginHostRpc(harness.deps, {
+              pluginId: "environment-test",
+              contract: readContract,
+              method: "read",
+              input: { id: "env-1" },
+              hostId,
+              artifact,
+            }),
+          ),
+        );
+        expect(second[4]).toMatchObject({
+          status: "rejected",
+          reason: { status: 502, body: { code: "host_unavailable" } },
+        });
+        expect(waitSpy).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it("skips detached hosts in disposePluginHostWorkers without stalling", async () => {
+    await withTestHarness(async (harness) => {
+      const healthy = seedHostSession(harness.deps, { id: "host-healthy" });
+      const responder = registerHostRpcResponder(harness, {
+        hostId: healthy.host.id,
+        sessionId: healthy.session.id,
+        handle: () => ({ ok: true, result: { disposed: true } }),
+      });
+      const detached = seedHostSession(harness.deps, { id: "host-detached" });
+      const rawSocket = { close: vi.fn(), send: vi.fn() };
+      const channel = new DaemonChannel(rawSocket);
+      harness.hub.unregisterDaemon(detached.session.id);
+      harness.hub.registerDaemon(
+        detached.session.id,
+        detached.host.id,
+        channel,
+      );
+      channel.detach(rawSocket);
+      harness.hub.markDaemonDetached(detached.session.id);
+      const channelSend = vi.spyOn(channel, "send");
+
+      await disposePluginHostWorkers(harness.deps, {
+        pluginId: "environment-test",
+        generation: "gen-1",
+      });
+
+      expect(responder.requests.map((r) => r.command.type)).toEqual([
+        "plugin.host.dispose",
+      ]);
+      expect(
+        channelSend.mock.calls.filter(([data]) =>
+          String(data).includes('"host-rpc.'),
+        ),
+      ).toEqual([]);
     });
   });
 });

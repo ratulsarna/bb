@@ -578,6 +578,7 @@ function onDaemonSocketDetached(
   deps: LoggedPendingInteractionWorkSessionDeps & Pick<AppDeps, "sharedPorts">,
   target: DaemonSocketSessionTarget,
 ): void {
+  deps.hub.markDaemonDetached(target.sessionId);
   deps.logger.info(
     { ...target, reconnectGraceMs: HOST_RECONNECT_GRACE_MS },
     "Daemon WebSocket closed; holding its session for a reconnect",
@@ -596,6 +597,7 @@ function onDaemonSocketResumed(
   target: DaemonSocketSessionTarget,
 ): void {
   deps.hub.cancelPendingDaemonDisconnect(target.sessionId);
+  deps.hub.markDaemonResumed(target.sessionId);
   deps.hub.recordDaemonActivity(target.sessionId);
   deps.logger.info(target, "Daemon WebSocket resumed its session");
 }

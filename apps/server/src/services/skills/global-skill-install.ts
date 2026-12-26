@@ -147,12 +147,13 @@ export async function readGlobalCliSkillStatus(
   const machines = await Promise.all(
     hosts.map(async (host) => {
       const base = { hostId: host.id, hostName: host.name };
-      if (skills.length === 0 || !deps.hub.hasDaemonForHost(host.id)) {
+      if (skills.length === 0 || !deps.hub.hasAttachedDaemonForHost(host.id)) {
         return { ...base, status: "unknown" as const };
       }
       try {
         const result = await callHostOnlineRpc(deps, {
           hostId: host.id,
+          reconnectWaitMs: 0,
           timeoutMs: STATUS_TIMEOUT_MS,
           command: {
             type: "host.global_skills_status",

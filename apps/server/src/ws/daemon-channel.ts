@@ -33,6 +33,10 @@ export class DaemonChannel {
     this.socket = socket;
   }
 
+  isAttached(): boolean {
+    return !this.ended && this.socket !== null;
+  }
+
   send(data: string): void {
     if (this.ended) {
       return;
