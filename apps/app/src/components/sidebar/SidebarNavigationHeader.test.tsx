@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 
 import { useState } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { createStore, Provider } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -118,5 +124,61 @@ describe("SidebarNavigationHeader", () => {
           "Garden icons (garden) stopped working, so bb drew the Rail header instead.",
       }),
     ]);
+  });
+
+  it("defers width measurement to ResizeObserver without synchronous forced layout on mount", () => {
+    const observers: {
+      callback: ResizeObserverCallback;
+      instance: ResizeObserver;
+      targets: Set<Element>;
+    }[] = [];
+    class StubResizeObserver {
+      private readonly targets = new Set<Element>();
+      constructor(callback: ResizeObserverCallback) {
+        observers.push({
+          callback,
+          instance: this as unknown as ResizeObserver,
+          targets: this.targets,
+        });
+      }
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
+    }
+    vi.stubGlobal("ResizeObserver", StubResizeObserver);
+    const clientWidthSpy = vi
+      .spyOn(Element.prototype, "clientWidth", "get")
+      .mockReturnValue(220);
+
+    renderHeader(navigationSlot(HeaderFixture));
+    const slot = screen.getByTestId("sidebar-header-slot");
+    expect(clientWidthSpy).not.toHaveBeenCalled();
+
+    act(() => {
+      for (const { callback, instance, targets } of observers) {
+        if (targets.has(slot)) {
+          callback(
+            [
+              {
+                target: slot,
+                contentRect: { width: 184 } as DOMRectReadOnly,
+                borderBoxSize: [],
+                contentBoxSize: [],
+                devicePixelContentBoxSize: [],
+              },
+            ],
+            instance,
+          );
+        }
+      }
+    });
+
+    expect(screen.getByTestId("header-size").textContent).toBe("184/28");
   });
 });

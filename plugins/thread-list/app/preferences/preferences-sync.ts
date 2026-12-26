@@ -13,6 +13,29 @@ import {
 } from "../../shared/preferences.js";
 
 const WRITE_DEBOUNCE_MS = 150;
+const THREAD_LIST_PREFS_PREFETCH_SYMBOL = Symbol.for(
+  "bb.thread-list.preferencesPrefetch",
+);
+
+interface PrefetchedPreferencesEntry {
+  pluginId: string;
+  promise: Promise<unknown>;
+}
+
+type PrefetchHost = typeof globalThis & {
+  [THREAD_LIST_PREFS_PREFETCH_SYMBOL]?: PrefetchedPreferencesEntry;
+};
+
+function consumePrefetchedListPreferences(
+  pluginId: string | null,
+): Promise<unknown> | null {
+  if (pluginId === null) return null;
+  const host = globalThis as PrefetchHost;
+  const entry = host[THREAD_LIST_PREFS_PREFETCH_SYMBOL];
+  if (entry === undefined || entry.pluginId !== pluginId) return null;
+  delete host[THREAD_LIST_PREFS_PREFETCH_SYMBOL];
+  return entry.promise;
+}
 
 export function preferencesMirrorStorageKey(pluginId: string): string {
   return `bb.${pluginId}.preferences.v1`;
@@ -124,17 +147,21 @@ function readMirror(storage: Storage | null): Partial<PreferenceValues> | null {
   } catch {
     return null;
   }
-  if (typeof parsed !== "object" || parsed === null) return null;
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return null;
+  }
   const values: Partial<PreferenceValues> = {};
+  let validCount = 0;
   for (const key of PREFERENCE_KEYS) {
     const candidate = (parsed as Record<string, unknown>)[key];
     if (candidate === undefined) continue;
     const result = parseStoredPreferenceValue(key, candidate);
     if (result.success) {
       (values as Record<PreferenceKey, unknown>)[key] = result.value;
+      validCount += 1;
     }
   }
-  return values;
+  return validCount > 0 ? values : null;
 }
 
 function writeMirror(storage: Storage | null): void {
@@ -182,14 +209,27 @@ function applyValues(values: Partial<PreferenceValues>): void {
 export function hydratePreferencesFromMirror(): boolean {
   const mirrored = readMirror(mirrorStorage());
   if (mirrored === null) return false;
-  applyValues(mirrored);
+  applyValues({ ...defaultPreferences(), ...mirrored });
+  activeStore().set(state.readyAtom, true);
   return true;
 }
 
 export async function hydratePreferences(rpc: PreferencesRpc): Promise<void> {
   state.rpc = rpc;
   const generation = ++state.hydrateGeneration;
-  const response = await rpc.call("listPreferences", null);
+  const prefetched = consumePrefetchedListPreferences(state.pluginId);
+  let response: unknown = null;
+  if (prefetched !== null) {
+    try {
+      response = await prefetched;
+    } catch {
+      response = null;
+    }
+    if (generation !== state.hydrateGeneration) return;
+  }
+  if (typeof response !== "object" || response === null) {
+    response = await rpc.call("listPreferences", null);
+  }
   if (generation !== state.hydrateGeneration) return;
   const preferences =
     typeof response === "object" && response !== null

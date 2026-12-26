@@ -107,4 +107,74 @@ describe("moveStylesheetPropertiesToRegistry", () => {
 
     expect(readable.cssRules).toEqual([]);
   });
+
+  it("does not rescan already-processed sheets while still scanning new sheets", () => {
+    const registry = registryRejecting(new Set());
+    const firstRules = [propertyRule("--tw-shadow", "*", "0 0 #0000")];
+    let firstReads = 0;
+    const first = {
+      get cssRules(): CSSRule[] {
+        firstReads += 1;
+        return firstRules;
+      },
+      deleteRule(index: number) {
+        firstRules.splice(index, 1);
+      },
+    };
+
+    moveStylesheetPropertiesToRegistry([first], registry);
+    expect(firstReads).toBe(1);
+    expect(firstRules).toEqual([]);
+
+    const secondRules = [
+      propertyRule("--tw-shadow", "*", "0 0 #0000"),
+      propertyRule("--tw-ring-color", "*", null),
+    ];
+    let secondReads = 0;
+    const second = {
+      get cssRules(): CSSRule[] {
+        secondReads += 1;
+        return secondRules;
+      },
+      deleteRule(index: number) {
+        secondRules.splice(index, 1);
+      },
+    };
+
+    moveStylesheetPropertiesToRegistry([first, second], registry);
+    expect(firstReads).toBe(1);
+    expect(secondReads).toBe(1);
+    expect(secondRules).toEqual([]);
+    expect(registry.definitions).toEqual([
+      {
+        name: "--tw-shadow",
+        syntax: "*",
+        inherits: false,
+        initialValue: "0 0 #0000",
+      },
+      { name: "--tw-ring-color", syntax: "*", inherits: false },
+    ]);
+  });
+
+  it("retries a sheet that was initially unreadable once it becomes readable", () => {
+    const registry = registryRejecting(new Set());
+    let readable = false;
+    const rules = [propertyRule("--tw-blur", "*", null)];
+    const sheet = {
+      get cssRules(): CSSRule[] {
+        if (!readable) throw new DOMException("cross-origin", "SecurityError");
+        return rules;
+      },
+      deleteRule(index: number) {
+        rules.splice(index, 1);
+      },
+    };
+
+    moveStylesheetPropertiesToRegistry([sheet], registry);
+    expect(rules).toHaveLength(1);
+
+    readable = true;
+    moveStylesheetPropertiesToRegistry([sheet], registry);
+    expect(rules).toEqual([]);
+  });
 });

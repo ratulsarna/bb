@@ -86,7 +86,18 @@ function PluginNavigationHeader({
     };
     const measureClientWidth = () =>
       measure(Math.floor(element.clientWidth - paddingOf(element)));
-    apply(measureClientWidth());
+    if (typeof ResizeObserver === "undefined") {
+      if (
+        typeof window === "undefined" ||
+        typeof window.requestAnimationFrame !== "function"
+      ) {
+        return;
+      }
+      const frame = window.requestAnimationFrame(() =>
+        apply(measureClientWidth()),
+      );
+      return () => window.cancelAnimationFrame(frame);
+    }
     return observeSharedResize(element, {
       read: (entry) =>
         entry === undefined

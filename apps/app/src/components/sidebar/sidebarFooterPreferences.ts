@@ -37,7 +37,16 @@ export function useMeasureSidebarFooterCapacity(
     const apply = (capacity: number | null) => {
       if (capacity !== null) setCapacity(capacity);
     };
-    apply(measure());
+    if (typeof ResizeObserver === "undefined") {
+      if (
+        typeof window === "undefined" ||
+        typeof window.requestAnimationFrame !== "function"
+      ) {
+        return;
+      }
+      const frame = window.requestAnimationFrame(() => apply(measure()));
+      return () => window.cancelAnimationFrame(frame);
+    }
     return observeSharedResize([row, more], { read: measure, write: apply });
   }, [rowRef, moreRef, setCapacity]);
 }
