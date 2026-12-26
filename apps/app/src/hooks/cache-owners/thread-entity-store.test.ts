@@ -485,6 +485,167 @@ describe("thread entity store", () => {
     s.queryClient.removeQueries({ queryKey: s.listKey });
     expect(getThreadEntity(s.queryClient, "t1")).toBeUndefined();
   });
+
+  it("preserves exact response identity on clean cold sidebar ingest and propagates warm changes to thread detail", async () => {
+    const { queryClient } = createQueryClientTestHarness();
+    const cold = makeSidebarBootstrapResponse({
+      projects: [
+        makeProjectWithThreadsResponse({
+          id: "project-1",
+          threads: [entry("t1", { title: "Initial" }), entry("t2")],
+        }),
+      ],
+    });
+    await queryClient.fetchQuery({
+      queryKey: sidebarNavigationQueryKey(),
+      queryFn: async () => cold,
+      staleTime: 0,
+    });
+    expect(queryClient.getQueryData(sidebarNavigationQueryKey())).toBe(cold);
+    expect(getThreadEntity(queryClient, "t1")?.thread.title).toBe("Initial");
+
+    await queryClient.fetchQuery({
+      queryKey: threadQueryKey("t1"),
+      queryFn: async () => ({
+        ...entry("t1", { title: "Initial" }),
+        queuedMessageCount: 0,
+      }),
+      staleTime: 0,
+    });
+
+    await queryClient.fetchQuery({
+      queryKey: sidebarNavigationQueryKey(),
+      queryFn: async () =>
+        makeSidebarBootstrapResponse({
+          projects: [
+            makeProjectWithThreadsResponse({
+              id: "project-1",
+              threads: [
+                entry("t1", { title: "Updated from sidebar", updatedAt: 20 }),
+                entry("t2"),
+              ],
+            }),
+          ],
+        }),
+      staleTime: 0,
+    });
+    expect(
+      queryClient.getQueryData<ThreadListEntry>(threadQueryKey("t1"))?.title,
+    ).toBe("Updated from sidebar");
+
+    await queryClient.fetchQuery({
+      queryKey: threadQueryKey("t1"),
+      queryFn: async () => ({
+        ...entry("t1", { title: "Newer detail", updatedAt: 30 }),
+        queuedMessageCount: 1,
+      }),
+      staleTime: 0,
+    });
+    expect(
+      queryClient.getQueryData<SidebarBootstrapResponse>(
+        sidebarNavigationQueryKey(),
+      )?.projects[0]?.threads[0]?.title,
+    ).toBe("Newer detail");
+
+    await queryClient.fetchQuery({
+      queryKey: sidebarNavigationQueryKey(),
+      queryFn: async () =>
+        makeSidebarBootstrapResponse({
+          projects: [
+            makeProjectWithThreadsResponse({
+              id: "project-1",
+              threads: [
+                entry("t1", { title: "Stale sidebar", updatedAt: 25 }),
+                entry("t2"),
+              ],
+            }),
+          ],
+        }),
+      staleTime: 0,
+    });
+    expect(
+      queryClient.getQueryData<SidebarBootstrapResponse>(
+        sidebarNavigationQueryKey(),
+      )?.projects[0]?.threads[0]?.title,
+    ).toBe("Newer detail");
+  });
+
+  it("never lets a stale sidebar refetch clobber a newer detail entity that had a null list facet", async () => {
+    const { queryClient } = createQueryClientTestHarness();
+    await queryClient.fetchQuery({
+      queryKey: threadQueryKey("t1"),
+      queryFn: async () => ({
+        ...entry("t1", {
+          title: "Fresh detail",
+          status: "active",
+          updatedAt: 50,
+        }),
+        queuedMessageCount: 2,
+      }),
+      staleTime: 0,
+    });
+
+    await queryClient.fetchQuery({
+      queryKey: sidebarNavigationQueryKey(),
+      queryFn: async () =>
+        makeSidebarBootstrapResponse({
+          projects: [
+            makeProjectWithThreadsResponse({
+              id: "project-1",
+              threads: [
+                entry("t1", {
+                  title: "Older sidebar",
+                  status: "idle",
+                  updatedAt: 10,
+                }),
+              ],
+            }),
+          ],
+        }),
+      staleTime: 0,
+    });
+
+    const sidebarThread = queryClient.getQueryData<SidebarBootstrapResponse>(
+      sidebarNavigationQueryKey(),
+    )?.projects[0]?.threads[0];
+    expect(sidebarThread?.title).toBe("Fresh detail");
+    expect(sidebarThread?.status).toBe("active");
+    expect(sidebarThread?.updatedAt).toBe(50);
+  });
+
+  it("rematerializes the writer view when an incoming partial thread omits a field stored on the entity", async () => {
+    const { queryClient } = createQueryClientTestHarness();
+    const listKey = threadListQueryKey({
+      projectId: "project-1",
+      archived: false,
+    });
+    await queryClient.fetchQuery({
+      queryKey: listKey,
+      queryFn: async () => [
+        entry("t1", { title: "Stored title", updatedAt: 10 }),
+      ],
+      staleTime: 0,
+    });
+
+    const partialIncoming = { ...entry("t1", { updatedAt: 20 }) } as Record<
+      string,
+      unknown
+    >;
+    delete partialIncoming.title;
+
+    await queryClient.fetchQuery({
+      queryKey: listKey,
+      queryFn: async () => [partialIncoming as unknown as ThreadListEntry],
+      staleTime: 0,
+    });
+
+    expect(
+      queryClient.getQueryData<ThreadListEntry[]>(listKey)?.[0]?.title,
+    ).toBe("Stored title");
+    expect(
+      queryClient.getQueryData<ThreadListEntry[]>(listKey)?.[0]?.updatedAt,
+    ).toBe(20);
+  });
 });
 
 function threadSubject(): KeyedStoreSubject {

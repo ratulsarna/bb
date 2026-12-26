@@ -95,6 +95,7 @@ const pluginSidebarThreadByEntry = new WeakMap<
   {
     hostName: string | null;
     hostIcon: string | null;
+    titleResources: ThreadTitleMentionResources;
     displayTitle: string;
     thread: PluginSidebarThread;
   }
@@ -114,24 +115,39 @@ function toPluginSidebarThreadCached(
       ? null
       : (host?.name ?? entry.environmentHostId);
   const hostIcon = host?.icon ?? null;
-  const displayTitle = resolveThreadTitleDisplayText(
-    getThreadDisplayTitle(entry),
-    titleResources,
-  );
   const cached = pluginSidebarThreadByEntry.get(entry);
   if (
     cached !== undefined &&
     cached.hostName === hostName &&
-    cached.hostIcon === hostIcon &&
-    cached.displayTitle === displayTitle
+    cached.hostIcon === hostIcon
   ) {
-    return cached.thread;
+    if (cached.titleResources === titleResources) {
+      return cached.thread;
+    }
+    const displayTitle = resolveThreadTitleDisplayText(
+      getThreadDisplayTitle(entry),
+      titleResources,
+    );
+    if (cached.displayTitle === displayTitle) {
+      cached.titleResources = titleResources;
+      return cached.thread;
+    }
+    const thread: PluginSidebarThread = { ...cached.thread, displayTitle };
+    pluginSidebarThreadByEntry.set(entry, {
+      hostName,
+      hostIcon,
+      titleResources,
+      displayTitle,
+      thread,
+    });
+    return thread;
   }
   const thread = toPluginSidebarThread(entry, hostsById, titleResources);
   pluginSidebarThreadByEntry.set(entry, {
     hostName,
     hostIcon,
-    displayTitle,
+    titleResources,
+    displayTitle: thread.displayTitle,
     thread,
   });
   return thread;

@@ -18,6 +18,8 @@ import {
   useSidebarThreadRowStatuses,
   useSidebarThreads,
 } from "./plugin-sidebar-hooks";
+import { toPluginSidebarThread } from "./plugin-sidebar-threads";
+import * as ThreadTitleMentions from "@/components/thread/ThreadTitleMentions";
 import {
   clearPluginThreadRowStatuses,
   setPluginThreadRowStatus,
@@ -209,6 +211,93 @@ describe("useSidebarThreads", () => {
     expect(after[0]).toBe(before[0]);
     expect(after[1]).not.toBe(before[1]);
     expect(after[1]?.title).toBe("Two");
+  });
+
+  it("resolves thread display titles once on cold load, skips redundant work on unchanged rerenders, and matches toPluginSidebarThread", () => {
+    const resolveSpy = vi.spyOn(
+      ThreadTitleMentions,
+      "resolveThreadTitleDisplayText",
+    );
+    const first = makeThreadListEntry({
+      id: "thr_once_1",
+      title: "Check @section:sec_1",
+    });
+    const second = makeThreadListEntry({
+      id: "thr_once_2",
+      title: "Plain title",
+    });
+    state.data = payload([first, second]);
+
+    const { result, rerender } = renderHook(() => useSidebarThreads());
+    expect(resolveSpy).toHaveBeenCalledTimes(2);
+    expect(result.current.threads).toEqual([
+      toPluginSidebarThread(first),
+      toPluginSidebarThread(second),
+    ]);
+
+    resolveSpy.mockClear();
+    const changed = makeThreadListEntry({
+      id: "thr_once_2",
+      title: "Updated plain title",
+    });
+    state.data = payload([first, changed]);
+    rerender();
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+    expect(result.current.threads[1]).toEqual(toPluginSidebarThread(changed));
+  });
+
+  it("updates displayTitle once when titleResources change while preserving DTO identity for unaffected entries", () => {
+    const initialResources: ThreadTitleMentions.ThreadTitleMentionResources = {
+      sectionNamesById: new Map([["sec_1", "Alpha"]]),
+      projectNamesById: new Map(),
+      threadById: new Map(),
+    };
+    const updatedResources: ThreadTitleMentions.ThreadTitleMentionResources = {
+      sectionNamesById: new Map([["sec_1", "Beta"]]),
+      projectNamesById: new Map(),
+      threadById: new Map(),
+    };
+    let currentResources = initialResources;
+    vi.spyOn(
+      ThreadTitleMentions,
+      "useThreadTitleMentionResources",
+    ).mockImplementation(() => currentResources);
+    const resolveSpy = vi.spyOn(
+      ThreadTitleMentions,
+      "resolveThreadTitleDisplayText",
+    );
+
+    const mention = makeThreadListEntry({
+      id: "thr_mention_parity",
+      title: "Work on @section:sec_1",
+    });
+    const plain = makeThreadListEntry({
+      id: "thr_plain_parity",
+      title: "No mention here",
+    });
+    state.data = payload([mention, plain]);
+
+    const { result, rerender } = renderHook(() => useSidebarThreads());
+    const before = result.current.threads;
+    expect(before[0]?.displayTitle).toBe("Work on Alpha");
+    expect(before[0]).toEqual(
+      toPluginSidebarThread(mention, new Map(), initialResources),
+    );
+    expect(before[1]).toEqual(
+      toPluginSidebarThread(plain, new Map(), initialResources),
+    );
+
+    resolveSpy.mockClear();
+    currentResources = updatedResources;
+    rerender();
+    const after = result.current.threads;
+    expect(resolveSpy).toHaveBeenCalledTimes(2);
+    expect(after[0]).not.toBe(before[0]);
+    expect(after[0]?.displayTitle).toBe("Work on Beta");
+    expect(after[0]).toEqual(
+      toPluginSidebarThread(mention, new Map(), updatedResources),
+    );
+    expect(after[1]).toBe(before[1]);
   });
 });
 

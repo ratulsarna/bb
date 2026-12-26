@@ -69,10 +69,20 @@ const DETAIL_FACET: Record<DetailFacetKey, true> = {
   queuedMessageCount: true,
   workEnvironmentIds: true,
 };
-const THREAD_KEYS = new Set(Object.keys(threadWithRuntimeSchema.shape));
+const THREAD_KEY_LIST = Object.keys(threadWithRuntimeSchema.shape);
+const THREAD_KEYS = new Set(THREAD_KEY_LIST);
+const FACET_KEY_LISTS: Record<Facet, readonly string[]> = {
+  list: Object.keys(LIST_FACET),
+  detail: Object.keys(DETAIL_FACET),
+};
 const FACET_KEYS: Record<Facet, ReadonlySet<string>> = {
-  list: new Set(Object.keys(LIST_FACET)),
-  detail: new Set(Object.keys(DETAIL_FACET)),
+  list: new Set(FACET_KEY_LISTS.list),
+  detail: new Set(FACET_KEY_LISTS.detail),
+};
+
+const entitySourceByFacet: Record<Facet, WeakMap<ThreadEntity, object>> = {
+  list: new WeakMap(),
+  detail: new WeakMap(),
 };
 
 type Membership = "active" | "archived" | "any";
@@ -264,18 +274,171 @@ function pick(source: Fields, keys: ReadonlySet<string>): Fields {
   return picked;
 }
 
+function pickFromList(source: Fields, keys: readonly string[]): Fields {
+  const picked: Fields = {};
+  for (let index = 0; index < keys.length; index += 1) {
+    const key = keys[index]!;
+    if (Object.hasOwn(source, key)) picked[key] = source[key];
+  }
+  return picked;
+}
+
+function pickThreadFields(source: Fields): Partial<ThreadWithRuntime> {
+  if (
+    source.id !== undefined &&
+    source.projectId !== undefined &&
+    source.environmentId !== undefined &&
+    source.providerId !== undefined &&
+    source.title !== undefined &&
+    source.titleFallback !== undefined &&
+    source.sectionId !== undefined &&
+    source.status !== undefined &&
+    source.parentThreadId !== undefined &&
+    source.lifecycleOwnerThreadId !== undefined &&
+    source.sourceThreadId !== undefined &&
+    source.originKind !== undefined &&
+    source.originPluginId !== undefined &&
+    source.visibility !== undefined &&
+    source.parentNotifications !== undefined &&
+    source.archivedAt !== undefined &&
+    source.pinnedAt !== undefined &&
+    source.deletedAt !== undefined &&
+    source.lastReadAt !== undefined &&
+    source.latestAttentionAt !== undefined &&
+    source.createdAt !== undefined &&
+    source.updatedAt !== undefined &&
+    source.runtime !== undefined &&
+    THREAD_KEY_LIST.length === 23
+  ) {
+    const full = source as unknown as ThreadWithRuntime;
+    const picked: ThreadWithRuntime = {
+      id: full.id,
+      projectId: full.projectId,
+      environmentId: full.environmentId,
+      providerId: full.providerId,
+      title: full.title,
+      titleFallback: full.titleFallback,
+      sectionId: full.sectionId,
+      status: full.status,
+      parentThreadId: full.parentThreadId,
+      lifecycleOwnerThreadId: full.lifecycleOwnerThreadId,
+      sourceThreadId: full.sourceThreadId,
+      originKind: full.originKind,
+      originPluginId: full.originPluginId,
+      visibility: full.visibility,
+      parentNotifications: full.parentNotifications,
+      archivedAt: full.archivedAt,
+      pinnedAt: full.pinnedAt,
+      deletedAt: full.deletedAt,
+      lastReadAt: full.lastReadAt,
+      latestAttentionAt: full.latestAttentionAt,
+      createdAt: full.createdAt,
+      updatedAt: full.updatedAt,
+      runtime: full.runtime,
+    };
+    return picked;
+  }
+  return pickFromList(source, THREAD_KEY_LIST);
+}
+
+function pickListFacetFields(
+  source: Fields,
+): Partial<Pick<ThreadListEntry, ListFacetKey>> {
+  if (
+    source.statusChangedAt !== undefined &&
+    source.activity !== undefined &&
+    source.queuedWork !== undefined &&
+    source.pinSortKey !== undefined &&
+    source.hasPendingInteraction !== undefined &&
+    source.environmentHostId !== undefined &&
+    source.environmentName !== undefined &&
+    source.environmentBranchName !== undefined &&
+    source.environmentPath !== undefined &&
+    source.environmentStatus !== undefined &&
+    source.environmentHostLifecycle !== undefined &&
+    source.environmentProviderId !== undefined &&
+    source.environmentIsWorktree !== undefined &&
+    source.environmentWorkspaceDisplayKind !== undefined &&
+    source.workEnvironmentIds !== undefined
+  ) {
+    const full = source as unknown as Pick<ThreadListEntry, ListFacetKey>;
+    const picked: Pick<ThreadListEntry, ListFacetKey> = {
+      statusChangedAt: full.statusChangedAt,
+      activity: full.activity,
+      queuedWork: full.queuedWork,
+      pinSortKey: full.pinSortKey,
+      hasPendingInteraction: full.hasPendingInteraction,
+      environmentHostId: full.environmentHostId,
+      environmentName: full.environmentName,
+      environmentBranchName: full.environmentBranchName,
+      environmentPath: full.environmentPath,
+      environmentStatus: full.environmentStatus,
+      environmentHostLifecycle: full.environmentHostLifecycle,
+      environmentProviderId: full.environmentProviderId,
+      environmentIsWorktree: full.environmentIsWorktree,
+      environmentWorkspaceDisplayKind: full.environmentWorkspaceDisplayKind,
+      workEnvironmentIds: full.workEnvironmentIds,
+    };
+    return picked;
+  }
+  return pickFromList(source, FACET_KEY_LISTS.list);
+}
+
+function mergeFromList<T extends object>(
+  current: T | null,
+  source: Fields,
+  keys: readonly string[],
+): { value: T | null; matchedSource: boolean } {
+  if (current === null) {
+    let picked: Fields | null = null;
+    for (let index = 0; index < keys.length; index += 1) {
+      const key = keys[index]!;
+      if (Object.hasOwn(source, key)) {
+        if (picked === null) picked = {};
+        picked[key] = source[key];
+      }
+    }
+    return { value: picked as T | null, matchedSource: true };
+  }
+  const currentFields = current as Fields;
+  let next: Fields | null = null;
+  let matchedSource = true;
+  for (let index = 0; index < keys.length; index += 1) {
+    const key = keys[index]!;
+    if (Object.hasOwn(source, key)) {
+      const value = source[key];
+      if (!Object.is(currentFields[key], value)) {
+        if (next === null) next = { ...currentFields };
+        next[key] = value;
+      }
+    } else if (Object.hasOwn(currentFields, key)) {
+      matchedSource = false;
+    }
+  }
+  return { value: (next ?? current) as T, matchedSource };
+}
+
+function fieldsMatch(source: Fields, fields: Fields): boolean {
+  for (const key in fields) {
+    if (!Object.hasOwn(source, key) || !Object.is(source[key], fields[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function withFields<T extends object>(
   current: T | null,
   fields: Fields,
 ): T | null {
   const keys = Object.keys(fields);
   if (keys.length === 0) return current;
-  const base: Fields = current === null ? {} : { ...current };
   if (
     current !== null &&
     keys.every((key) => Object.is(Reflect.get(current, key), fields[key]))
   )
     return current;
+  const base: Fields = current === null ? {} : { ...current };
   for (const key of keys) base[key] = fields[key];
   return base as T;
 }
@@ -310,6 +473,9 @@ export const THREAD_ENTITIES = new KeyedCollection<ThreadEntity>("threads");
 
 function threadView(family: ViewFamily): KeyedView<ThreadEntity> {
   const { facet } = family;
+  const facetKeyList = FACET_KEY_LISTS[facet];
+  const facetKeySet = FACET_KEYS[facet];
+  const sourceCache = entitySourceByFacet[facet];
   return {
     collection: THREAD_ENTITIES,
     slots: (data) => family.slots(data),
@@ -319,42 +485,86 @@ function threadView(family: ViewFamily): KeyedView<ThreadEntity> {
       return thread === undefined ? undefined : String(thread.id);
     },
     read(item, current, fresh) {
-      const source = family.threadOf(item) ?? {};
-      const threadFields = pick(source, THREAD_KEYS);
-      const facetFields = pick(source, FACET_KEYS[facet]);
-      if (current === undefined)
+      const source = family.threadOf(item);
+      if (source === undefined) {
+        if (current !== undefined) return current;
         return {
-          thread: threadFields,
-          list: facet === "list" ? facetFields : null,
-          detail: facet === "detail" ? facetFields : null,
+          thread: {},
+          list: facet === "list" ? {} : null,
+          detail: facet === "detail" ? {} : null,
         };
-      if (isNewer(threadFields.updatedAt, current.thread.updatedAt, fresh))
-        return mergeEntity(current, threadFields, facet, facetFields);
-      return current[facet] === null
-        ? mergeEntity(current, {}, facet, facetFields)
-        : current;
+      }
+      if (current === undefined) {
+        const entity: ThreadEntity = {
+          thread: pickThreadFields(source),
+          list: facet === "list" ? pickListFacetFields(source) : null,
+          detail:
+            facet === "detail" ? pickFromList(source, facetKeyList) : null,
+        };
+        sourceCache.set(entity, source);
+        return entity;
+      }
+      if (sourceCache.get(current) === source) return current;
+      if (isNewer(source.updatedAt, current.thread.updatedAt, fresh)) {
+        const threadResult = mergeFromList(
+          current.thread,
+          source,
+          THREAD_KEY_LIST,
+        );
+        const facetResult = mergeFromList(current[facet], source, facetKeyList);
+        const next =
+          threadResult.value === current.thread &&
+          facetResult.value === current[facet]
+            ? current
+            : {
+                ...current,
+                thread: threadResult.value ?? current.thread,
+                [facet]: facetResult.value,
+              };
+        if (threadResult.matchedSource && facetResult.matchedSource) {
+          sourceCache.set(next, source);
+        }
+        return next;
+      }
+      if (current[facet] === null) {
+        const facetResult = mergeFromList(null, source, facetKeyList);
+        if (facetResult.value === null) return current;
+        return { ...current, [facet]: facetResult.value };
+      }
+      return current;
     },
     write(item, prior, current) {
       const next = family.threadOf(item) ?? {};
       const previous = family.threadOf(prior) ?? {};
-      const changed: Fields = {};
-      for (const key of Object.keys(next))
-        if (!Object.is(next[key], previous[key])) changed[key] = next[key];
-      return mergeEntity(
-        current,
-        pick(changed, THREAD_KEYS),
-        facet,
-        pick(changed, FACET_KEYS[facet]),
-      );
+      const threadFields: Fields = {};
+      const facetFields: Fields = {};
+      for (const key of Object.keys(next)) {
+        if (Object.is(next[key], previous[key])) continue;
+        if (THREAD_KEYS.has(key)) threadFields[key] = next[key];
+        else if (facetKeySet.has(key)) facetFields[key] = next[key];
+      }
+      return mergeEntity(current, threadFields, facet, facetFields);
     },
     render(item, entity) {
       const source = family.threadOf(item);
       if (source === undefined || !isRecord(item)) return item;
+      if (sourceCache.get(entity) === source) return item;
       return family.withThread(item, {
         ...source,
         ...entity.thread,
         ...entity[facet],
       });
+    },
+    matches(item, entity) {
+      const source = family.threadOf(item);
+      if (source === undefined || !isRecord(item)) return true;
+      if (sourceCache.get(entity) === source) return true;
+      if (!fieldsMatch(source, entity.thread)) return false;
+      const facetFields = entity[facet];
+      if (facetFields !== null && !fieldsMatch(source, facetFields)) {
+        return false;
+      }
+      return true;
     },
     shows: (entity, queryKey) => isMember(entity, family.membership(queryKey)),
   };
