@@ -258,3 +258,69 @@ it("unions entries and merges duplicate chunk names when unionEntries is set", a
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("selectively follows pure import-and-export barrels even when unused barrel entries are pruned", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "bb-journey-")));
+  try {
+    await Promise.all(
+      Object.entries({
+        "index.html": '<script type="module" src="/main.js"></script>',
+        "main.js":
+          'window.route = () => import("./route.js"); window.badge = () => import("./badge.js");',
+        "route.js":
+          'import { usedInRoute } from "./barrel.js"; export default usedInRoute;',
+        "badge.js":
+          'import { usedInBadge } from "./barrel.js"; export default usedInBadge;',
+        "barrel.js":
+          'import { usedInRoute } from "./z-route-only.js"; import { usedInBadge } from "./a-badge-only.js"; import { unused } from "./m-unused.js"; export { usedInRoute, usedInBadge, unused };',
+        "z-route-only.js": "export const usedInRoute = Math.random();",
+        "a-badge-only.js": "export const usedInBadge = Math.random();",
+        "m-unused.js": "export const unused = Math.random();",
+      }).map(([name, source]) => writeFile(join(root, name), source)),
+    );
+    const output = await build({
+      root,
+      configFile: false,
+      logLevel: "silent",
+      build: {
+        minify: false,
+        write: false,
+        rolldownOptions: {
+          output: {
+            advancedChunks: {
+              groups: journeyChunkGroups(root, [
+                {
+                  name: "route-shared",
+                  entries: ["route.js"],
+                  sharedWith: ["badge.js"],
+                },
+                { name: "route-chunk", entries: ["route.js"] },
+                { name: "badge-chunk", entries: ["badge.js"] },
+              ]),
+            },
+          },
+        },
+      },
+    });
+    const [result] = Array.isArray(output) ? output : [output];
+    if (result === undefined || !("output" in result)) {
+      throw new Error("expected a build result");
+    }
+    const chunks = result.output.filter(
+      (item): item is Rolldown.OutputChunk => item.type === "chunk",
+    );
+
+    const routeChunk = chunkWith(chunks, "route.js");
+    const badgeChunk = chunkWith(chunks, "badge.js");
+    expect(chunkWith(chunks, "z-route-only.js")).toBe(routeChunk);
+    expect(chunkWith(chunks, "a-badge-only.js")).toBe(badgeChunk);
+    expect(staticClosure(chunks, routeChunk.fileName)).not.toContain(
+      badgeChunk.fileName,
+    );
+    expect(staticClosure(chunks, badgeChunk.fileName)).not.toContain(
+      routeChunk.fileName,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

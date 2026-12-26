@@ -97,12 +97,8 @@ export const sharedViteConfig = {
             },
             ...journeyChunkGroups(appDir, [
               {
-                name: "shared-app-ui",
-                entries: [
-                  "src/views/SplitWorkspaceRoute.tsx",
-                  "src/lib/plugin-frontend.ts",
-                ],
-                unionEntries: true,
+                name: "workspace-route-shared",
+                entries: ["src/views/SplitWorkspaceRoute.tsx"],
                 sharedWith: SETTINGS_AND_DETAIL_ENTRIES,
               },
               {
@@ -110,14 +106,17 @@ export const sharedViteConfig = {
                 entries: ["src/views/SplitWorkspaceRoute.tsx"],
               },
               {
-                name: "workspace-route",
-                entries: ["src/lib/plugin-frontend.ts"],
-                sharedWith: TOOLS_ENTRIES,
-              },
-              {
                 name: "plugin-frontend-shared",
                 entries: ["src/lib/plugin-frontend.ts"],
-                sharedWith: SIDEBAR_UPDATES_ENTRIES,
+                sharedWith: [
+                  ...SETTINGS_AND_DETAIL_ENTRIES,
+                  ...SIDEBAR_UPDATES_ENTRIES,
+                ],
+              },
+              {
+                name: "plugin-frontend-tools-shared",
+                entries: ["src/lib/plugin-frontend.ts"],
+                sharedWith: TOOLS_ENTRIES,
               },
               {
                 name: "plugin-frontend",

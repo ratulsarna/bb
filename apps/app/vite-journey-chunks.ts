@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { basename, extname, resolve } from "node:path";
 import { normalizePath, parseAst } from "vite";
 
@@ -24,7 +25,6 @@ export interface JourneyChunkGroup {
 }
 
 const EVERY_NAME = "*";
-const PRELOAD_HELPER_ID = "\0vite/preload-helper.js";
 const ALL_NAMES: ReadonlySet<string> = new Set([EVERY_NAME]);
 
 type SourceEdge =
@@ -60,8 +60,44 @@ function sourceEdges(code: string): Map<string, SourceEdge[]> | null {
     if (edges === undefined) bySource.set(source, [edge]);
     else edges.push(edge);
   };
+  const isPureBarrel =
+    program.body.length > 0 &&
+    program.body.every(
+      (node) =>
+        node.type === "ImportDeclaration" ||
+        node.type === "ExportAllDeclaration" ||
+        (node.type === "ExportNamedDeclaration" && node.declaration === null),
+    );
+  const importedBindings = new Map<
+    string,
+    { source: string; imported: string }
+  >();
   for (const node of program.body) {
     if (node.type === "ImportDeclaration") {
+      if (isPureBarrel && node.specifiers.length > 0) {
+        if (!bySource.has(node.source.value)) {
+          bySource.set(node.source.value, []);
+        }
+        for (const specifier of node.specifiers) {
+          if (specifier.type === "ImportSpecifier") {
+            importedBindings.set(specifier.local.name, {
+              source: node.source.value,
+              imported: exportNameOf(specifier.imported),
+            });
+          } else if (specifier.type === "ImportDefaultSpecifier") {
+            importedBindings.set(specifier.local.name, {
+              source: node.source.value,
+              imported: "default",
+            });
+          } else {
+            importedBindings.set(specifier.local.name, {
+              source: node.source.value,
+              imported: EVERY_NAME,
+            });
+          }
+        }
+        continue;
+      }
       const names = new Set<string>();
       for (const specifier of node.specifiers) {
         if (specifier.type === "ImportSpecifier") {
@@ -85,6 +121,30 @@ function sourceEdges(code: string): Map<string, SourceEdge[]> | null {
         );
       }
       add(node.source.value, { kind: "reexport", locals });
+    } else if (
+      isPureBarrel &&
+      node.type === "ExportNamedDeclaration" &&
+      node.source === null
+    ) {
+      const localsBySource = new Map<string, Map<string, string>>();
+      for (const specifier of node.specifiers) {
+        const binding = importedBindings.get(exportNameOf(specifier.local));
+        if (binding === undefined) continue;
+        const exportedName = exportNameOf(specifier.exported);
+        if (binding.imported === EVERY_NAME) {
+          add(binding.source, { kind: "namespace", name: exportedName });
+        } else {
+          let locals = localsBySource.get(binding.source);
+          if (locals === undefined) {
+            locals = new Map<string, string>();
+            localsBySource.set(binding.source, locals);
+          }
+          locals.set(exportedName, binding.imported);
+        }
+      }
+      for (const [source, locals] of localsBySource) {
+        add(source, { kind: "reexport", locals });
+      }
     } else if (node.type === "ExportAllDeclaration") {
       add(
         node.source.value,
@@ -98,6 +158,15 @@ function sourceEdges(code: string): Map<string, SourceEdge[]> | null {
 }
 
 function specifierNamesModule(specifier: string, moduleId: string): boolean {
+  if (
+    !specifier.startsWith(".") &&
+    !specifier.startsWith("/") &&
+    !specifier.startsWith("@/") &&
+    !specifier.startsWith("@bb/") &&
+    moduleId.includes("/node_modules/")
+  ) {
+    return true;
+  }
   const segments = specifier.split("/").filter((segment) => segment !== "");
   const last = segments.at(-1);
   if (last === undefined || last === "." || last === "..") return true;
@@ -105,27 +174,111 @@ function specifierNamesModule(specifier: string, moduleId: string): boolean {
   return stem === "" || moduleId.includes(stem);
 }
 
-function moduleEdges(info: ModuleGraphInfo): Edge[] {
-  const importedIds = info.importedIds.filter((id) => id !== PRELOAD_HELPER_ID);
+function readSourceFile(moduleId: string): string | null {
+  const filePath = moduleId.split(/[?#]/, 1)[0];
+  if (filePath === undefined || filePath === "" || filePath.startsWith("\0")) {
+    return null;
+  }
+  try {
+    return readFileSync(filePath, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+function specifierMatchesTarget(specifier: string, moduleId: string): boolean {
+  if (specifier.startsWith(".")) {
+    const cleaned = specifier.replace(/^\.+(?:\/\.+)*/, "");
+    const stem = cleaned.replace(/\.[^./]+$/, "");
+    if (stem === "" || stem === "/") return false;
+    return (
+      moduleId.endsWith(cleaned) ||
+      moduleId.includes(`${stem}.`) ||
+      moduleId.includes(`${stem}/index.`)
+    );
+  }
+  if (specifier.startsWith("@/")) {
+    const cleaned = specifier.slice(2);
+    const stem = cleaned.replace(/\.[^./]+$/, "");
+    return (
+      moduleId.includes(`/src/${stem}.`) ||
+      moduleId.includes(`/src/${stem}/index.`) ||
+      moduleId.endsWith(`/src/${cleaned}`)
+    );
+  }
+  if (specifier.startsWith("@bb/")) {
+    const [, pkg, ...rest] = specifier.split("/");
+    if (pkg === undefined) return false;
+    if (
+      !moduleId.includes(`/packages/${pkg}/`) &&
+      !moduleId.includes(`/@bb/${pkg}/`)
+    ) {
+      return false;
+    }
+    if (rest.length === 0) return true;
+    const tail = rest.join("/").replace(/\.[^./]+$/, "");
+    return moduleId.includes(`/${tail}.`) || moduleId.includes(`/${tail}/`);
+  }
+  if (!specifier.startsWith("/")) {
+    const pkgParts = specifier.split("/");
+    const pkgName = specifier.startsWith("@")
+      ? pkgParts.slice(0, 2).join("/")
+      : (pkgParts[0] ?? "");
+    if (pkgName !== "" && moduleId.includes(`/node_modules/${pkgName}/`)) {
+      const rest = pkgParts.slice(specifier.startsWith("@") ? 2 : 1).join("/");
+      if (rest === "") return true;
+      const tail = rest.replace(/\.[^./]+$/, "");
+      return moduleId.includes(`/${tail}.`) || moduleId.includes(`/${tail}/`);
+    }
+  }
+  return false;
+}
+
+function matchSourcesToImportedIds(
+  sources: readonly string[],
+  importedIds: readonly string[],
+): Map<string, string> | null {
+  if (
+    sources.length === importedIds.length &&
+    sources.every((source, index) =>
+      specifierNamesModule(source, importedIds[index] ?? ""),
+    )
+  ) {
+    return new Map(
+      importedIds.map((target, index) => [target, sources[index]!] as const),
+    );
+  }
+  const matched = new Map<string, string>();
+  for (const target of importedIds) {
+    const hits = sources.filter((source) =>
+      specifierMatchesTarget(source, target),
+    );
+    if (hits.length === 1) {
+      matched.set(target, hits[0]!);
+    }
+  }
+  return matched.size > 0 ? matched : null;
+}
+
+function moduleEdges(moduleId: string, info: ModuleGraphInfo): Edge[] {
+  const importedIds = info.importedIds.filter((id) => !id.startsWith("\0"));
   const conservative = importedIds.map((target): Edge => ({
     kind: "import",
     target,
     names: ALL_NAMES,
   }));
-  if (info.code === null) return conservative;
-  const bySource = sourceEdges(info.code);
+  const code = info.code ?? readSourceFile(moduleId);
+  if (code === null) return conservative;
+  const bySource = sourceEdges(code);
   if (bySource === null) return conservative;
   const sources = [...bySource.keys()];
-  if (
-    sources.length !== importedIds.length ||
-    !sources.every((source, index) =>
-      specifierNamesModule(source, importedIds[index] ?? ""),
-    )
-  ) {
-    return conservative;
-  }
-  return sources.flatMap((source, index) => {
-    const target = importedIds[index] ?? "";
+  const matched = matchSourcesToImportedIds(sources, importedIds);
+  if (matched === null) return conservative;
+  return importedIds.flatMap((target) => {
+    const source = matched.get(target);
+    if (source === undefined) {
+      return [{ kind: "import", target, names: ALL_NAMES } satisfies Edge];
+    }
     return (bySource.get(source) ?? []).map((edge): Edge => ({
       ...edge,
       target,
@@ -204,7 +357,7 @@ export function assignJourneyChunks(
   const edgesOf = (moduleId: string, info: ModuleGraphInfo) => {
     let moduleEdgeList = edges.get(moduleId);
     if (moduleEdgeList === undefined) {
-      moduleEdgeList = moduleEdges(info);
+      moduleEdgeList = moduleEdges(moduleId, info);
       edges.set(moduleId, moduleEdgeList);
     }
     return moduleEdgeList;
