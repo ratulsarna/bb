@@ -1,4 +1,4 @@
-import { pluginIdSchema } from "@bb/domain";
+import { pluginIdSchema } from "@bb/domain/plugin-id";
 import type { NavigateFunction } from "react-router-dom";
 import { getPluginDetailRoutePath } from "@/lib/route-paths";
 

@@ -5,7 +5,7 @@ import type {
   ExperimentalThreadChatMessageAction,
   ThreadChatProps,
 } from "@get-bb/plugin-sdk";
-import { CORE_PLUGIN_ID } from "@bb/domain";
+import { CORE_PLUGIN_ID } from "@bb/domain/plugin-ids";
 import {
   collectThreadChatMessageActions,
   type RetiredThreadChatMessageAction,

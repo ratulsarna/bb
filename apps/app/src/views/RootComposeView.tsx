@@ -18,13 +18,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useImmediateRouteNavigate } from "@/components/ui/app-route-anchor";
 import { useProviderDirectory } from "@/hooks/queries/system-queries";
-import {
-  findLocalPathProjectSourceForHost,
-  isAbsoluteHostPath,
-  type EnvironmentStatus,
-  type Host,
-  type ProviderInfo,
-  type ThreadListEntry,
+import { isAbsoluteHostPath } from "@bb/domain/host-path";
+import { findLocalPathProjectSourceForHost } from "@bb/domain/project-constants";
+import type {
+  EnvironmentStatus,
+  Host,
+  ProviderInfo,
+  ThreadListEntry,
 } from "@bb/domain";
 import type {
   SidebarBootstrapResponse,

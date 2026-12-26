@@ -1,8 +1,8 @@
-import {
-  RESTART_RESUME_RETRY_REASON,
-  type QueuedMessagePayload,
-  type QueuedMessageWaitingOn,
-  type ThreadStatus,
+import { RESTART_RESUME_RETRY_REASON } from "@bb/domain/queued-message-constants";
+import type {
+  QueuedMessagePayload,
+  QueuedMessageWaitingOn,
+  ThreadStatus,
 } from "@bb/domain";
 import type { IconName } from "@bb/shared-ui/icon";
 import { formatScheduledTime } from "@/lib/relative-time";

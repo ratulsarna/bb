@@ -4,10 +4,12 @@ import {
   isMacKeyboardPlatform,
   keyboardPlatform,
   matchesAppShortcut,
-  type AppDefaultKeybindings,
-  type AppKeybindingOverrides,
-  type AppShortcut,
-  type KeyboardCommandId,
+} from "@bb/domain/app-keybindings-helpers";
+import type {
+  AppDefaultKeybindings,
+  AppKeybindingOverrides,
+  AppShortcut,
+  KeyboardCommandId,
 } from "@bb/domain";
 import { canAppKeybindingsFireTogether } from "./app-keybindings";
 

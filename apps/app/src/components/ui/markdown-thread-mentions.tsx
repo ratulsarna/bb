@@ -2,15 +2,14 @@ import { createContext, useContext, type ReactNode } from "react";
 import type { InlineCode, Nodes, Parent, PhrasingContent, Text } from "mdast";
 import type {} from "mdast-util-to-hast";
 import { visit } from "unist-util-visit";
+import { PERSONAL_PROJECT_ID } from "@bb/domain/project-constants";
 import {
   GENERATED_ID_ALPHABET,
   GENERATED_ID_SUFFIX_LENGTH,
-  PERSONAL_PROJECT_ID,
   isRawThreadId,
   RAW_THREAD_ID_PATTERN_SOURCE,
-  type PromptMentionResource,
-  type PromptTextMention,
-} from "@bb/domain";
+} from "@bb/domain/thread-ids";
+import type { PromptMentionResource, PromptTextMention } from "@bb/domain";
 import {
   MessageMentionPill,
   PromptMentionPill,

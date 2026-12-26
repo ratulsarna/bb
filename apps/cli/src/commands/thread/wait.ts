@@ -1,6 +1,9 @@
 import { outputJson } from "../../command-result.js";
 import { Command } from "commander";
-import { threadStatusSchema, threadStatusValues } from "@bb/domain";
+import {
+  threadStatusSchema,
+  threadStatusValues,
+} from "@bb/domain/thread-status";
 import {
   type ThreadWaitTarget,
   ThreadWaitTimeoutError,

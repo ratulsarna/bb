@@ -61,7 +61,7 @@ import {
   useAppCommandHandler,
   useAppCommandShortcut,
 } from "@/components/commands/AppCommandProvider";
-import { isMacKeyboardPlatform } from "@bb/domain";
+import { isMacKeyboardPlatform } from "@bb/domain/app-keybindings-helpers";
 import {
   browserPlatform,
   type AppShortcutPresentation,

@@ -1,4 +1,4 @@
-import { isWindowsHostPath, isWindowsUncHostPath } from "@bb/domain";
+import { isWindowsHostPath, isWindowsUncHostPath } from "@bb/domain/host-path";
 import {
   isAbsoluteFilePathWithinRoot,
   normalizeAbsoluteFilePath,

@@ -1,5 +1,19 @@
 import { z } from "zod";
-import { CORE_PLUGIN_ID, GIT_PLUGIN_ID } from "./plugin-id.js";
+import { CORE_PLUGIN_ID, GIT_PLUGIN_ID } from "./plugin-ids.js";
+import {
+  UI_PREFERENCE_LIST_MAX_LENGTH,
+  UI_PREFERENCE_MAP_MAX_ENTRIES,
+  UI_PREFERENCE_STRING_MAX_LENGTH,
+  type UiPreferenceKey,
+} from "./ui-preferences-defaults.js";
+
+export {
+  UI_PREFERENCE_KEYS,
+  defaultUiPreferences,
+  getUiPreferenceDefault,
+  isUiPreferenceKey,
+  type UiPreferenceKey,
+} from "./ui-preferences-defaults.js";
 
 const LEGACY_INFO_SECTION_KEYS: Readonly<Record<string, string>> = {
   childThreads: `${CORE_PLUGIN_ID}/childThreads`,
@@ -8,9 +22,6 @@ const LEGACY_INFO_SECTION_KEYS: Readonly<Record<string, string>> = {
   commits: `${GIT_PLUGIN_ID}/commits`,
   uncommittedChanges: `${GIT_PLUGIN_ID}/uncommitted-changes`,
 };
-
-const UI_PREFERENCE_STRING_MAX_LENGTH = 1_024;
-const UI_PREFERENCE_LIST_MAX_LENGTH = 10_000;
 
 const sidebarOrganizationModeSchema = z.enum([
   "project",
@@ -37,7 +48,6 @@ const uiPreferenceStringSchema = z
 const uiPreferenceStringListSchema = z
   .array(uiPreferenceStringSchema)
   .max(UI_PREFERENCE_LIST_MAX_LENGTH);
-const UI_PREFERENCE_MAP_MAX_ENTRIES = 1_000;
 const pickMapSchema = z
   .record(uiPreferenceStringSchema, uiPreferenceStringSchema)
   .refine(
@@ -50,43 +60,6 @@ const sidebarHiddenGroupsSchema = z
   .array(uiPreferenceStringSchema.regex(/^(project|section|machine):\S+$/))
   .max(UI_PREFERENCE_LIST_MAX_LENGTH)
   .transform((value) => [...new Set(value)]);
-
-export const UI_PREFERENCE_KEYS = [
-  "sidebar.organizationMode",
-  "sidebar.threadGrouping.environment",
-  "sidebar.chronologicalSort",
-  "sidebar.sortDirection",
-  "sidebar.sectionOrder",
-  "sidebar.manualSectionOrder",
-  "sidebar.machineSectionOrder",
-  "sidebar.hiddenGroups",
-  "sidebar.footerOrder",
-  "sidebar.hiddenFooterItems",
-  "sidebar.pluginPanelOrder",
-  "sidebar.visiblePluginPanels",
-  "sidebar.navigationProvider",
-  "sidebar.threadListProvider",
-  "sidebar.updates.providerCli",
-  "sidebar.updates.skipped",
-  "composer.provider",
-  "diff.provider",
-  "sourceCode.provider",
-  "threadHeader.titleProvider",
-  "threadRail.outlineProvider",
-  "fileOpener.byExtension",
-  "fileOpener.byFilename",
-  "codeFence.byLanguage",
-  "messageDirective.byName",
-  "infoPanel.collapsedSections",
-  "threadContextCard.pinned",
-  "threadContextCard.collapsedSections",
-] as const;
-export type UiPreferenceKey = (typeof UI_PREFERENCE_KEYS)[number];
-const uiPreferenceKeySchema = z.enum(UI_PREFERENCE_KEYS);
-
-export function isUiPreferenceKey(value: string): value is UiPreferenceKey {
-  return uiPreferenceKeySchema.safeParse(value).success;
-}
 
 interface UiPreferenceDefinition<Schema extends z.ZodTypeAny = z.ZodTypeAny> {
   schema: Schema;
@@ -259,16 +232,6 @@ export type UiPreferenceValue<Key extends UiPreferenceKey> = z.infer<
 export type UiPreferenceValues = {
   [Key in UiPreferenceKey]: UiPreferenceValue<Key>;
 };
-
-export function getUiPreferenceDefault<Key extends UiPreferenceKey>(
-  key: Key,
-): UiPreferenceValue<Key> {
-  return uiPreferenceDefinitions[key].defaultValue as UiPreferenceValue<Key>;
-}
-
-export const defaultUiPreferences: UiPreferenceValues = Object.fromEntries(
-  UI_PREFERENCE_KEYS.map((key) => [key, getUiPreferenceDefault(key)]),
-) as UiPreferenceValues;
 
 export type UiPreferenceParseResult<Key extends UiPreferenceKey> =
   | { success: true; value: UiPreferenceValue<Key> }

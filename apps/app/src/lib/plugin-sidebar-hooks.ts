@@ -1,10 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { useStore } from "jotai";
-import {
-  PERSONAL_PROJECT_ID,
-  type Host,
-  type ThreadListEntry,
-} from "@bb/domain";
+import { PERSONAL_PROJECT_ID } from "@bb/domain/project-constants";
+import type { Host, ThreadListEntry } from "@bb/domain";
 import type { PullRequest } from "bb-plugin-bb--github-pr-status/contract";
 import { useIsCompactViewport } from "@bb/shared-ui/hooks/use-compact-viewport";
 import type {

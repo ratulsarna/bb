@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
-import { formatServerDataSize, type Host } from "@bb/domain";
+import { formatServerDataSize } from "@bb/domain/server-move-helpers";
+import type { Host } from "@bb/domain";
 import type {
   ServerMoveCheckItem,
   ServerMoveCheckResponse,

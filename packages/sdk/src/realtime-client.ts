@@ -1,8 +1,8 @@
-import {
-  type ChangedMessage,
-  type ClientMessage,
-  type RealtimeSubscriptionTarget,
-  realtimeSubscriptionTargetKey,
+import { realtimeSubscriptionTargetKey } from "@bb/domain/realtime-target-key";
+import type {
+  ChangedMessage,
+  ClientMessage,
+  RealtimeSubscriptionTarget,
 } from "@bb/domain";
 import { serverMessageLenientSchema } from "@bb/server-contract";
 import { resolveRealtimeUrl } from "./realtime-url.js";

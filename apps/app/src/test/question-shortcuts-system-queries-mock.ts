@@ -1,4 +1,5 @@
-import { defaultAppSettings, type AppKeybindings } from "@bb/domain";
+import { defaultAppSettings } from "@bb/domain/app-settings-defaults";
+import type { AppKeybindings } from "@bb/domain";
 
 const NO_MODIFIERS = {
   mod: false,

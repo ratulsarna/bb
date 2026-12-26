@@ -1,11 +1,11 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { SetStateAction, WritableAtom } from "jotai";
 import { getDefaultStore } from "jotai";
-import {
-  getUiPreferenceDefault,
-  type UiPreferenceEntry,
-  type UiPreferenceKey,
-  type UiPreferenceValue,
+import { getUiPreferenceDefault } from "@bb/domain/ui-preferences-defaults";
+import type {
+  UiPreferenceEntry,
+  UiPreferenceKey,
+  UiPreferenceValue,
 } from "@bb/domain";
 import type { UiPreferencesResponse } from "@bb/server-contract";
 import { appToast } from "@/components/ui/app-toast";

@@ -1,8 +1,8 @@
 import { outputJson, printJsonResult } from "../../command-result.js";
 import { Command } from "commander";
 import { updateThreadTabsRequestSchema } from "@bb/server-contract";
+import { RESTART_RESUME_RETRY_REASON } from "@bb/domain/queued-message-constants";
 import {
-  RESTART_RESUME_RETRY_REASON,
   queuedMessageWaitHolderSchema,
   type PromptInput,
   type QueuedMessageWaitHolder,

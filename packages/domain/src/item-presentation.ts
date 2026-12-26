@@ -1,6 +1,14 @@
 import { z } from "zod";
+import {
+  THREAD_EVENT_ITEM_PRESENTATION_BADGE_LABEL_MAX_LENGTH,
+  THREAD_EVENT_ITEM_PRESENTATION_DETAIL_MAX_LENGTH,
+} from "./item-presentation-helpers.js";
 
-export const THREAD_EVENT_ITEM_PRESENTATION_DETAIL_MAX_LENGTH = 280;
+export {
+  THREAD_EVENT_ITEM_PRESENTATION_BADGE_LABEL_MAX_LENGTH,
+  THREAD_EVENT_ITEM_PRESENTATION_DETAIL_MAX_LENGTH,
+  isPresentationTintColor,
+} from "./item-presentation-helpers.js";
 
 export const threadEventItemPresentationLabelSchema = z.object({
   pending: z.string().min(1),
@@ -24,15 +32,6 @@ export const threadEventItemPresentationTintSchema = z.object({
 export type ThreadEventItemPresentationTint = z.infer<
   typeof threadEventItemPresentationTintSchema
 >;
-
-const PRESENTATION_TINT_COLOR_PATTERN =
-  /^(#[0-9a-f]{3,8}|(rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color)\([-+.%\w\s,/]*\)|[a-z]{3,20})$/iu;
-
-export function isPresentationTintColor(value: string): boolean {
-  return PRESENTATION_TINT_COLOR_PATTERN.test(value.trim());
-}
-
-export const THREAD_EVENT_ITEM_PRESENTATION_BADGE_LABEL_MAX_LENGTH = 80;
 
 export const threadEventItemPresentationBadgeSchema = z.object({
   glyph: z.string().min(1),

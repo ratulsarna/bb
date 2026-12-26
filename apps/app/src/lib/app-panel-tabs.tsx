@@ -8,7 +8,7 @@ import type {
 import { parsePluginDetailKey } from "@/components/plugin/plugin-detail-key";
 import type { SecondaryPanelFixedTab } from "@/components/secondary-panel/ThreadSecondaryPanel";
 import type { SecondaryPanelRenderableTab } from "@/components/secondary-panel/secondaryPanelTab";
-import { CORE_PLUGIN_ID } from "@bb/domain";
+import { CORE_PLUGIN_ID } from "@bb/domain/plugin-ids";
 import type { FixedPanelTab } from "@/lib/fixed-panel-tabs-state";
 
 export interface AppPanelTabEntry {

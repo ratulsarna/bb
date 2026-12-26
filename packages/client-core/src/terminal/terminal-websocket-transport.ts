@@ -1,4 +1,4 @@
-import { getTerminalBase64DecodedByteLength } from "@bb/domain";
+import { getTerminalBase64DecodedByteLength } from "@bb/domain/terminal-helpers";
 import {
   terminalServerMessageSchema,
   type TerminalServerMessage,

@@ -1,4 +1,4 @@
-import { pluginCommandId } from "@bb/domain";
+import { pluginCommandId } from "@bb/domain/app-keybindings-helpers";
 import type { ExperimentalComposerActionContext } from "@get-bb/plugin-sdk";
 import { useAppNavigationHost } from "@/lib/app-navigation-host";
 import { useBindPluginActionContext } from "@/lib/plugin-action-context-provider";

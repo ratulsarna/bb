@@ -11,8 +11,8 @@ import {
   getHostPathDirname,
   joinHostPath,
   normalizeHostPath,
-  normalizeProjectPathInput,
-} from "@bb/domain";
+} from "@bb/domain/host-path";
+import { normalizeProjectPathInput } from "@bb/domain/project-path";
 import type { HostDirectoryListing } from "@bb/server-contract";
 import { Button } from "@bb/shared-ui/button";
 import {

@@ -1,5 +1,6 @@
 import { fuzzyMatchText } from "@bb/fuzzy-match";
-import { PERSONAL_PROJECT_ID, type Thread } from "@bb/domain";
+import { PERSONAL_PROJECT_ID } from "@bb/domain/project-constants";
+import type { Thread } from "@bb/domain";
 import type {
   PromptMentionSuggestion,
   ThreadMentionRelation,

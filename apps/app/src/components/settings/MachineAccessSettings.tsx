@@ -1,5 +1,6 @@
 import type { ServerAccessStatus } from "@bb/server-contract";
-import { MANUAL_SERVER_ACCESS_PROVIDER_ID, type AppSettings } from "@bb/domain";
+import { MANUAL_SERVER_ACCESS_PROVIDER_ID } from "@bb/domain/app-settings-defaults";
+import type { AppSettings } from "@bb/domain";
 import { isLocalOnlyUrl } from "@/lib/loopback-hostname";
 import { Fragment, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";

@@ -1,7 +1,7 @@
 import { PluginMobileSettingsSections } from "@/components/plugin/PluginSettingsSections";
 import { MobilePlatformIcon } from "@bb/shared-ui/mobile-platform-icon";
 import { MobileServerAccess } from "./MachineAccessSettings";
-import { mobileAppDownloads } from "@bb/domain";
+import { mobileAppDownloads } from "@bb/domain/mobile-app";
 import { buttonVariants } from "@bb/shared-ui/button";
 import { SettingsSection } from "@bb/shared-ui/settings-section";
 import { useMobileAppReleases } from "@/hooks/queries/system-settings-queries";

@@ -3,7 +3,7 @@ import {
   collectPluginAppRegistrations,
   type CollectedPluginAppRegistrations,
 } from "@get-bb/plugin-sdk/internal/plugin-app-collector";
-import { CORE_PLUGIN_ID } from "@bb/domain";
+import { CORE_PLUGIN_ID } from "@bb/domain/plugin-ids";
 
 type CoreContributionKind =
   | "tabs"

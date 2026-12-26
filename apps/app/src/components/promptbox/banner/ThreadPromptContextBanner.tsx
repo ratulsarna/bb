@@ -26,11 +26,11 @@ import {
   type RefObject,
 } from "react";
 import { NavLink } from "react-router-dom";
-import {
-  CORE_PLUGIN_ID,
-  type EnvironmentStatus,
-  type PendingInteraction,
-  type ThreadRuntimeDisplayStatus,
+import { CORE_PLUGIN_ID } from "@bb/domain/plugin-ids";
+import type {
+  EnvironmentStatus,
+  PendingInteraction,
+  ThreadRuntimeDisplayStatus,
 } from "@bb/domain";
 import {
   PromptStackCard,

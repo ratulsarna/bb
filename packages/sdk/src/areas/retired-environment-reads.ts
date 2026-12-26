@@ -1,12 +1,9 @@
 import { z } from "zod";
-import {
-  jsonValueSchema,
-  type JsonValue,
-  BRANCH_LIST_LIMIT_MAX,
-  workspaceDiffTargetSchema,
-  type WorkspaceDiffTarget,
-  GIT_PLUGIN_ID,
-} from "@bb/domain";
+import { BRANCH_LIST_LIMIT_MAX } from "@bb/domain/host-list-limits";
+import { jsonValueSchema } from "@bb/domain/json-value";
+import { GIT_PLUGIN_ID } from "@bb/domain/plugin-ids";
+import { workspaceDiffTargetSchema } from "@bb/domain/thread-git-diff";
+import type { JsonValue, WorkspaceDiffTarget } from "@bb/domain";
 import { BbHttpError } from "../http-error.js";
 import type { PluginsArea } from "./plugins.js";
 

@@ -1,11 +1,9 @@
 import { useMemo } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { z } from "zod";
-import {
-  isRawThreadId,
-  promptTextMentionSchema,
-  type PromptTextMention,
-} from "@bb/domain";
+import { promptTextMentionSchema } from "@bb/domain/shared-types";
+import { isRawThreadId } from "@bb/domain/thread-ids";
+import type { PromptTextMention } from "@bb/domain";
 import type { PromptDraftState } from "@bb/client-core";
 import {
   resolveSerializedPromptMentions,

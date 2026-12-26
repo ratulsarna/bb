@@ -1,5 +1,5 @@
 import { useIndexedAppCommandHandlers } from "@/components/commands/AppCommandProvider";
-import { CORE_PLUGIN_ID } from "@bb/domain";
+import { CORE_PLUGIN_ID } from "@bb/domain/plugin-ids";
 import { useThreadActionEntries } from "@/lib/thread-actions/thread-action-registry";
 import { usePaneContext } from "./PaneContext";
 

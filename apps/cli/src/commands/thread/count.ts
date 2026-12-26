@@ -3,8 +3,8 @@ import { Command } from "commander";
 import {
   threadStatusSchema,
   threadStatusValues,
-  type ThreadStatus,
-} from "@bb/domain";
+} from "@bb/domain/thread-status";
+import type { ThreadStatus } from "@bb/domain";
 import {
   threadCountGroupBySchema,
   THREAD_COUNT_ROOT_PARENT,

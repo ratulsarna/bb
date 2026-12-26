@@ -1,4 +1,4 @@
-import { isAbsoluteHostPath, isWindowsUncHostPath } from "@bb/domain";
+import { isAbsoluteHostPath, isWindowsUncHostPath } from "@bb/domain/host-path";
 import {
   getEnvironmentFilePreviewSourceRef,
   type EnvironmentFilePreviewSource,

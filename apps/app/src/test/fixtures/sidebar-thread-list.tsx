@@ -5,13 +5,12 @@ import { MemoryRouter } from "react-router-dom";
 import { TooltipProvider } from "@bb/shared-ui/tooltip";
 import { createStore, Provider as JotaiProvider } from "jotai";
 import { vi } from "vitest";
+import { PERSONAL_PROJECT_ID } from "@bb/domain/project-constants";
 import {
   defaultUiPreferences,
-  PERSONAL_PROJECT_ID,
   UI_PREFERENCE_KEYS,
-  type ThreadListEntry,
-  type ThreadStatus,
-} from "@bb/domain";
+} from "@bb/domain/ui-preferences-defaults";
+import type { ThreadListEntry, ThreadStatus } from "@bb/domain";
 import type { SidebarBootstrapResponse } from "@bb/server-contract";
 import {
   makeHost,

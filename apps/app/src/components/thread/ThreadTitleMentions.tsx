@@ -15,13 +15,15 @@ import {
   type Ref,
   type SetStateAction,
 } from "react";
+import { PERSONAL_PROJECT_ID } from "@bb/domain/project-constants";
 import {
   isRawThreadId,
-  PERSONAL_PROJECT_ID,
   RAW_THREAD_ID_PATTERN_SOURCE,
-  type PromptMentionResource,
-  type PromptTextMention,
-  type ThreadListEntry,
+} from "@bb/domain/thread-ids";
+import type {
+  PromptMentionResource,
+  PromptTextMention,
+  ThreadListEntry,
 } from "@bb/domain";
 import {
   hashKey,

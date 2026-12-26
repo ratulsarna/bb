@@ -1,19 +1,25 @@
 import { Command } from "commander";
 import {
+  keyboardCommandIdSchema,
+  keyboardPlatformSchema,
+  appShortcutSchema,
+} from "@bb/domain/app-keybindings";
+import { appSettingsSchema } from "@bb/domain/app-settings";
+import { completedTurnDisplaySchema } from "@bb/domain/completed-turn-display";
+import { experimentKeySchema } from "@bb/domain/experiments";
+import {
+  describeUiPreference,
+  parseUiPreferenceValue,
+} from "@bb/domain/ui-preferences";
+import {
+  isUiPreferenceKey,
+  UI_PREFERENCE_KEYS,
+} from "@bb/domain/ui-preferences-defaults";
+import {
   AI_TASKS,
   AI_TEXT_TASKS,
   aiTaskSchema,
   aiTextTaskSchema,
-  keyboardCommandIdSchema,
-  keyboardPlatformSchema,
-  appShortcutSchema,
-  appSettingsSchema,
-  completedTurnDisplaySchema,
-  describeUiPreference,
-  experimentKeySchema,
-  isUiPreferenceKey,
-  parseUiPreferenceValue,
-  UI_PREFERENCE_KEYS,
   type AiServiceSelection,
   type AiTask,
   type AppSettings,

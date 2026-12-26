@@ -4,19 +4,21 @@ import {
   isPageScopedAppKeybinding,
 } from "./app-keybindings";
 import {
+  KEYBOARD_PLATFORMS,
   QUESTION_ACTION_APP_COMMAND_IDS,
   QUESTION_SELECT_APP_COMMAND_IDS,
   isAppKeybindingAvailableForClient,
   keyboardPlatform,
-  keyboardPlatformSchema,
   findAppKeybindingOverride,
   isMacKeyboardPlatform,
   normalizeAppShortcutInputKey,
-  type KeyboardCommandId,
-  type AppDefaultKeybindings,
-  type AppKeybindingOverrides,
-  type AppShortcut,
   type AppShortcutInput,
+} from "@bb/domain/app-keybindings-helpers";
+import type {
+  KeyboardCommandId,
+  AppDefaultKeybindings,
+  AppKeybindingOverrides,
+  AppShortcut,
 } from "@bb/domain";
 
 const MODIFIER_KEYS = new Set(["Alt", "Control", "Meta", "OS", "Shift"]);
@@ -169,16 +171,14 @@ export function resetCommandShortcutOverride(
   if (general === undefined) return remaining;
   return [
     ...remaining,
-    ...keyboardPlatformSchema.options
-      .filter(
-        (candidate) =>
-          candidate !== scope &&
-          !remaining.some(
-            (override) =>
-              override.command === command && override.platform === candidate,
-          ),
-      )
-      .map((platform) => ({ ...general, platform })),
+    ...KEYBOARD_PLATFORMS.filter(
+      (candidate) =>
+        candidate !== scope &&
+        !remaining.some(
+          (override) =>
+            override.command === command && override.platform === candidate,
+        ),
+    ).map((platform) => ({ ...general, platform })),
   ];
 }
 

@@ -1,8 +1,8 @@
 import { outputJson, printJsonResult } from "../../command-result.js";
+import { GIT_PLUGIN_ID } from "@bb/domain/plugin-ids";
 import {
-  GIT_PLUGIN_ID,
-  type WorkspaceDiffTarget,
   resolveEnvironmentMergeBaseBranch,
+  type WorkspaceDiffTarget,
   type Environment,
   type ResolvedThreadExecutionOptions,
   type ThreadEventRow,

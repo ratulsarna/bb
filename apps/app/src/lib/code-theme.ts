@@ -1,9 +1,6 @@
 import { useMemo, useSyncExternalStore } from "react";
-import {
-  defaultResolvedCodeTheme,
-  type JsonObject,
-  type ResolvedCodeTheme,
-} from "@bb/domain";
+import { defaultResolvedCodeTheme } from "@bb/domain/code-theme-defaults";
+import type { JsonObject, ResolvedCodeTheme } from "@bb/domain";
 
 const CODE_THEME_DARK_DATASET = "bbCodeThemeDark";
 const CODE_THEME_LIGHT_DATASET = "bbCodeThemeLight";

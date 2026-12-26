@@ -21,7 +21,8 @@ import {
   getFollowUpPromptPlaceholder,
   getCompactFollowUpPromptPlaceholder,
 } from "@/components/promptbox/follow-up-placeholder";
-import { DEFAULT_SERVICE_TIER, PERSONAL_PROJECT_ID } from "@bb/domain";
+import { DEFAULT_SERVICE_TIER } from "@bb/domain/execution-options";
+import { PERSONAL_PROJECT_ID } from "@bb/domain/project-constants";
 import type {
   PermissionMode,
   ReasoningLevel,

@@ -3,7 +3,7 @@ import { cn } from "@bb/shared-ui/lib/utils";
 import {
   PANE_DIRECTION_APP_COMMAND_IDS,
   PANE_FOCUS_APP_COMMAND_IDS,
-} from "@bb/domain";
+} from "@bb/domain/app-keybindings-helpers";
 import { useAtom, useAtomValue, useStore } from "jotai";
 import {
   Fragment,

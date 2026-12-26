@@ -6,12 +6,12 @@ import { getSettingsSectionLabel } from "@/components/settings/settings-sections
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import "@bb/shared-ui/icon-extended";
-import {
-  findLocalPathProjectSourceForHost,
-  getHostPathBasename,
-  type Host,
-  type LocalPathProjectSource,
-  type ProjectSourceFolder,
+import { getHostPathBasename } from "@bb/domain/host-path";
+import { findLocalPathProjectSourceForHost } from "@bb/domain/project-constants";
+import type {
+  Host,
+  LocalPathProjectSource,
+  ProjectSourceFolder,
 } from "@bb/domain";
 import { Button } from "@bb/shared-ui/button";
 import { Icon } from "@bb/shared-ui/icon";

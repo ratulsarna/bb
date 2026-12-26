@@ -14,7 +14,7 @@ import {
 import { decideThreadDrop, type SplitZone } from "@/lib/split-drag";
 import type { PaneContent, SplitLayout } from "@/lib/split-layout";
 import { matchPath } from "react-router-dom";
-import { PERSONAL_PROJECT_ID } from "@bb/domain";
+import { PERSONAL_PROJECT_ID } from "@bb/domain/project-constants";
 import {
   APP_ROOT_ROUTE_PATH,
   getPluginDetailRoutePath,

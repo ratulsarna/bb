@@ -1,9 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import {
-  formatServerDataSize,
-  type ServerMoveMode,
-  type ServerMoveStepId,
-} from "@bb/domain";
+import { formatServerDataSize } from "@bb/domain/server-move-helpers";
+import type { ServerMoveMode, ServerMoveStepId } from "@bb/domain";
 import { BbHttpError, type BbSdk } from "@bb/sdk";
 import {
   serverMoveCheckItemSchema,

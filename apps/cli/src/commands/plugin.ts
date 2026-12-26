@@ -6,11 +6,9 @@ import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Command, Option } from "commander";
 import { z } from "zod";
-import {
-  derivePluginId,
-  jsonValueSchema,
-  PLUGIN_SDK_VERSION,
-} from "@bb/domain";
+import { jsonValueSchema } from "@bb/domain/json-value";
+import { derivePluginId } from "@bb/domain/plugin-ids";
+import { PLUGIN_SDK_VERSION } from "@bb/domain";
 import { pluginCliCall, RESERVED_BB_CLI_COMMANDS } from "@bb/domain/plugin-cli";
 import {
   pluginInstallBadge,

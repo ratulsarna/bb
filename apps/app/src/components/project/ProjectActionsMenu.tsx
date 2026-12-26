@@ -3,7 +3,7 @@ import {
   ActionMenuItem,
   ActionMenuSeparator,
 } from "@bb/shared-ui/action-menu-items";
-import { findLocalPathProjectSourceForHost } from "@bb/domain";
+import { findLocalPathProjectSourceForHost } from "@bb/domain/project-constants";
 import type { ProjectResponse } from "@bb/server-contract";
 import type { MouseEvent, ReactNode } from "react";
 import { useNavigate } from "react-router-dom";

@@ -2,7 +2,7 @@ import type { Command } from "commander";
 import {
   LOCAL_NETWORK_SERVER_ACCESS_PROVIDER_ID,
   MANUAL_SERVER_ACCESS_PROVIDER_ID,
-} from "@bb/domain";
+} from "@bb/domain/app-settings-defaults";
 import type { ServerAccessStatus } from "@bb/server-contract";
 import { action, CliExitError } from "../action.js";
 import { createCliBbSdk } from "../client.js";

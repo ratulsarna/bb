@@ -2,8 +2,8 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   getProjectPathValidationMessage,
   normalizeProjectPathInput,
-  type ProjectSource,
-} from "@bb/domain";
+} from "@bb/domain/project-path";
+import type { ProjectSource } from "@bb/domain";
 import { Button } from "@bb/shared-ui/button";
 import {
   Dialog,

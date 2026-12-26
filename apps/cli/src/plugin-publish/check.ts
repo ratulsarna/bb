@@ -1,12 +1,9 @@
 import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
-import {
-  CORE_PLUGIN_DIRECTORIES,
-  derivePluginId,
-  PLUGIN_CATALOG_CATEGORIES,
-  pluginPackageJsonSchema,
-} from "@bb/domain";
+import { PLUGIN_CATALOG_CATEGORIES } from "@bb/domain/plugin-catalog-categories";
+import { CORE_PLUGIN_DIRECTORIES, derivePluginId } from "@bb/domain/plugin-ids";
+import { pluginPackageJsonSchema } from "@bb/domain";
 import {
   classifyListingIcon,
   compareVersions,

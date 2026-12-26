@@ -14,7 +14,7 @@ import type {
   ExperimentalPanelTabs,
   JsonValue,
 } from "@get-bb/plugin-sdk";
-import { jsonValueSchema } from "@bb/domain";
+import { jsonValueSchema } from "@bb/domain/json-value";
 import type {
   AppTabOpenIntent,
   AppFixedTabReference,

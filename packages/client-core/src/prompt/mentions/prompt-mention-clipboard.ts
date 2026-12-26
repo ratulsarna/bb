@@ -1,8 +1,6 @@
 import { z } from "zod";
-import {
-  promptMentionResourceSchema,
-  type PromptMentionResource,
-} from "@bb/domain";
+import { promptMentionResourceSchema } from "@bb/domain/shared-types";
+import type { PromptMentionResource } from "@bb/domain";
 import { PLUGIN_MENTION_TRIGGER_VALUES } from "./plugin-mention-triggers.js";
 
 const PROMPT_MENTION_CLIPBOARD_RESOURCE_ATTR = "data-prompt-mention-resource";

@@ -1,13 +1,15 @@
+import { reconcileReasoningLevel } from "@bb/domain/reasoning-level";
 import {
   collectDeclaredSessionOptions,
   describeSessionOptionConflict,
   effectiveSessionOptionSelections,
   modelSessionOptionConflict,
-  reconcileReasoningLevel,
-  type AvailableModel,
-  type ReasoningLevel,
-  type SessionOptionSelections,
-  type ThreadSessionOption,
+} from "@bb/domain/thread-session-options-helpers";
+import type {
+  AvailableModel,
+  ReasoningLevel,
+  SessionOptionSelections,
+  ThreadSessionOption,
 } from "@bb/domain";
 import type { ModelPickerOption } from "@/components/pickers/model-picker-option";
 import type { PickerOption } from "@bb/shared-ui/option-picker";

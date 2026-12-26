@@ -1,7 +1,7 @@
 import { PluginDetailTabContent } from "@/components/plugin/plugin-detail-navigation";
 import type { ReactNode } from "react";
 import type { SidebarProject } from "@/hooks/queries/project-queries";
-import { findLocalPathProjectSourceForHost } from "@bb/domain";
+import { findLocalPathProjectSourceForHost } from "@bb/domain/project-constants";
 import type {
   ExperimentalLiveFileTarget,
   PluginFileOpenerSource,

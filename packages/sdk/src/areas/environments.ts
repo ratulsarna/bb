@@ -4,12 +4,12 @@ import {
 } from "@bb/server-contract";
 import { createPluginsArea } from "./plugins.js";
 import { createRetiredEnvironmentMembers } from "./retired-environment-members.js";
-import {
-  environmentSchema,
-  type Environment,
-  type EnvironmentHolder,
-  type EnvironmentStatus,
-  type JsonValue,
+import { environmentSchema } from "@bb/domain/environment";
+import type {
+  Environment,
+  EnvironmentHolder,
+  EnvironmentStatus,
+  JsonValue,
 } from "@bb/domain";
 import {
   commitActionResponseSchema,

@@ -36,10 +36,12 @@ import { getProviderIconInfo } from "@/lib/provider-icon";
 import {
   DEFAULT_SERVICE_TIER,
   permissionModeRank,
-  providerModelCatalogDependsOnWorkspace,
+} from "@bb/domain/execution-options";
+import { providerModelCatalogDependsOnWorkspace } from "@bb/domain/provider-model-catalog";
+import {
   reconcileServiceTier,
   resolveServiceTierOptions,
-} from "@bb/domain";
+} from "@bb/domain/service-tier";
 import { selectPrimaryHost, useHosts } from "./queries/host-queries";
 import {
   useKnownProviderModelCatalogScope,

@@ -1,5 +1,6 @@
 import { useCallback } from "react";
-import { normalizeProjectPathInput, type Host } from "@bb/domain";
+import { normalizeProjectPathInput } from "@bb/domain/project-path";
+import type { Host } from "@bb/domain";
 import type { HostPlatform } from "@bb/host-daemon-contract";
 import { useDialogState } from "@bb/shared-ui/use-dialog-state";
 import { useHostDaemon } from "@/hooks/useHostDaemon";

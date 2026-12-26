@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { Command, Option } from "commander";
-import { TERMINAL_DATA_MAX_BYTES } from "@bb/domain";
+import { TERMINAL_DATA_MAX_BYTES } from "@bb/domain/terminal-helpers";
 import {
   BbHttpError,
   type BbSdk,

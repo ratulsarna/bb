@@ -1,12 +1,14 @@
 import {
   isExtensionKind,
   parseExtensionKind,
-  type ApprovalPendingInteractionPayload,
-  type ExtensionKind,
-  type JsonValue,
-  type PendingInteraction,
-  type PendingInteractionApprovalSubject,
-  type PendingInteractionUserQuestionQuestion,
+} from "@bb/domain/provider-extension-kind-helpers";
+import type {
+  ApprovalPendingInteractionPayload,
+  ExtensionKind,
+  JsonValue,
+  PendingInteraction,
+  PendingInteractionApprovalSubject,
+  PendingInteractionUserQuestionQuestion,
 } from "@bb/domain";
 
 export type InteractionRequestView =

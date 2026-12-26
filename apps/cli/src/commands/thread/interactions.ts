@@ -9,6 +9,7 @@ import {
   formatPendingInteractionUserQuestionOptionLabel,
   summarizePendingInteractionRequestedPermissions,
 } from "@bb/core-ui";
+import { jsonValueSchema } from "@bb/domain/json-value";
 import {
   isApprovalPendingInteraction,
   isApprovalPendingInteractionPayload,
@@ -17,9 +18,11 @@ import {
   isPluginPendingInteractionPayload,
   isUserQuestionPendingInteraction,
   isUserQuestionPendingInteractionPayload,
-  jsonValueSchema,
-  parseExtensionKind,
+} from "@bb/domain/pending-interaction-guards";
+import { parseExtensionKind } from "@bb/domain/provider-extension-kind-helpers";
+import {
   PendingInteraction,
+  PendingInteractionResolution,
   type ApprovalPendingInteraction,
   type JsonValue,
   type PluginExtensionPendingInteraction,
@@ -28,7 +31,6 @@ import {
   type PendingInteractionApprovalDecision,
   type PendingInteractionGrantablePermissionProfile,
   type PendingInteractionRequestedPermissionProfile,
-  PendingInteractionResolution,
   type UserQuestionPendingInteraction,
   type UserQuestionPendingInteractionPayload,
 } from "@bb/domain";

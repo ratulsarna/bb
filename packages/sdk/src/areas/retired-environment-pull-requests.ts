@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { jsonValueSchema, type JsonValue } from "@bb/domain";
+import { jsonValueSchema } from "@bb/domain/json-value";
+import type { JsonValue } from "@bb/domain";
 import { BbHttpError } from "../http-error.js";
 import type { PluginsArea } from "./plugins.js";
 

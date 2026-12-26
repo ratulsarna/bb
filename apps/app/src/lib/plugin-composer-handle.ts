@@ -19,7 +19,7 @@ import {
   permissionModeSchema,
   reasoningLevelSchema,
   serviceTierSchema,
-} from "@bb/domain";
+} from "@bb/domain/shared-types";
 import { createThreadEnvironmentArgsSchema } from "@bb/server-contract";
 import {
   composerMentionFromPromptTextMention,

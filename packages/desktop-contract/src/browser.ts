@@ -1,4 +1,4 @@
-import { jsonValueSchema } from "@bb/domain";
+import { jsonValueSchema } from "@bb/domain/json-value";
 import { z } from "zod";
 import {
   desktopBrowserImportSelectionSchema,

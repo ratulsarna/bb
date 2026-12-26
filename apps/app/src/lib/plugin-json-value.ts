@@ -1,4 +1,4 @@
-import { jsonValueSchema } from "@bb/domain";
+import { jsonValueSchema } from "@bb/domain/json-value";
 import type { JsonValue } from "@get-bb/plugin-sdk";
 
 export function serializePluginPanelParams(

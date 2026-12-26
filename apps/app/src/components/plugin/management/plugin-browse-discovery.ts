@@ -1,7 +1,5 @@
-import {
-  PLUGIN_CATALOG_CATEGORIES,
-  type PluginMarketplaceCategory,
-} from "@bb/domain";
+import { PLUGIN_CATALOG_CATEGORIES } from "@bb/domain/plugin-catalog-categories";
+import type { PluginMarketplaceCategory } from "@bb/domain";
 import type { PluginCatalogCollection } from "@bb/server-contract";
 import type {
   PluginCatalogSearchEntry,

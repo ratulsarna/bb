@@ -1,8 +1,5 @@
-import {
-  isBuiltInThemeId,
-  type AppTheme,
-  type BuiltInThemeId,
-} from "@bb/domain";
+import { isBuiltInThemeId } from "@bb/domain/app-theme-defaults";
+import type { AppTheme, BuiltInThemeId } from "@bb/domain";
 import { catppuccinThemeCss } from "./catppuccin";
 import { draculaThemeCss } from "./dracula";
 import { gruvboxThemeCss } from "./gruvbox";

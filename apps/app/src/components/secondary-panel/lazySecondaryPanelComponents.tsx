@@ -10,7 +10,7 @@ import { Panel } from "react-resizable-panels";
 import { cn } from "@bb/shared-ui/lib/utils";
 import { preloadTerminalModules } from "@/components/thread/terminal/terminal-modules";
 import { CHROME_ROW_HEIGHT_CLASS } from "@/lib/bb-desktop";
-import { CORE_PLUGIN_ID } from "@bb/domain";
+import { CORE_PLUGIN_ID } from "@bb/domain/plugin-ids";
 import type { ExperimentalThreadTabProps } from "@get-bb/plugin-sdk";
 import { FilePreviewLoading } from "./FilePreviewChrome";
 import { ThreadInfo, ThreadInfoSkeleton } from "./info/ThreadInfo";

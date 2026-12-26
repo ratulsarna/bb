@@ -1,6 +1,7 @@
 import { outputJson } from "../command-result.js";
 import { Command } from "commander";
-import { collectDeclaredSessionOptions, type AvailableModel } from "@bb/domain";
+import { collectDeclaredSessionOptions } from "@bb/domain/thread-session-options-helpers";
+import type { AvailableModel } from "@bb/domain";
 import type {
   SystemExecutionOptionsModelLoadError,
   SystemProviderInfo,

@@ -1,15 +1,17 @@
 import { readFile } from "node:fs/promises";
 import { basename, isAbsolute, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createBuiltinPlanCommandTextInput } from "@bb/domain/prompt-helpers";
 import {
-  createBuiltinPlanCommandTextInput,
   permissionModeInputSchema,
-  type PermissionMode,
-  type PromptInput,
   serviceTierSchema,
-  type ServiceTier,
-  threadParentNotificationsSchema,
-  type ThreadParentNotifications,
+} from "@bb/domain/shared-types";
+import { threadParentNotificationsSchema } from "@bb/domain/thread-parent-notifications";
+import type {
+  PermissionMode,
+  PromptInput,
+  ServiceTier,
+  ThreadParentNotifications,
 } from "@bb/domain";
 import { DEFAULT_THREAD_WAIT_TIMEOUT_MS } from "@bb/sdk";
 import type { BbSdk } from "@bb/sdk/node";

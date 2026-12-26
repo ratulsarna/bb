@@ -1,8 +1,8 @@
 import {
   PROMPT_HISTORY_ENTRY_LIMIT,
   takeVisiblePromptHistoryEntries,
-  type PromptHistoryEntry,
-} from "@bb/domain";
+} from "@bb/domain/prompt-history-helpers";
+import type { PromptHistoryEntry } from "@bb/domain";
 import {
   arePromptDraftStatesEqual,
   isPromptDraftEmpty,

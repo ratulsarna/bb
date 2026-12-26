@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { joinHostPath } from "@bb/domain";
+import { joinHostPath } from "@bb/domain/host-path";
 import type {
   WorkspacePathEntry,
   WorkspaceSearchPathEntry,

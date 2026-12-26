@@ -3,7 +3,7 @@ import type {
   ProviderInfo,
   ProviderOptionDescriptor,
 } from "./provider-types.js";
-import { DEFAULT_SERVICE_TIER, type ServiceTier } from "./shared-types.js";
+import { DEFAULT_SERVICE_TIER, type ServiceTier } from "./execution-options.js";
 
 type ServiceTierProviderSource = Pick<ProviderInfo, "serviceTiers"> & {
   capabilities: Pick<ProviderInfo["capabilities"], "supportsServiceTier">;

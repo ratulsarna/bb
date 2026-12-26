@@ -3,9 +3,11 @@ import { arrayMove } from "@dnd-kit/sortable";
 import {
   defaultAppSettings,
   IDLE_PROVIDER_SESSION_TIMEOUT_MINUTES,
-  type AppSettings,
-  type CompletedTurnDisplay,
-  type ProviderInfo,
+} from "@bb/domain/app-settings-defaults";
+import type {
+  AppSettings,
+  CompletedTurnDisplay,
+  ProviderInfo,
 } from "@bb/domain";
 import { Button } from "@bb/shared-ui/button";
 import { COARSE_POINTER_ICON_SIZE_CLASS } from "@bb/shared-ui/coarse-pointer-sizing";

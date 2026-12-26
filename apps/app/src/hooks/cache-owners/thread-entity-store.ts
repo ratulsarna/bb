@@ -17,11 +17,8 @@ import {
   type KeyedViewSlot,
   type TaggedOptimisticUpdate,
 } from "@bb/query-tags";
-import {
-  threadWithRuntimeSchema,
-  type ThreadListEntry,
-  type ThreadWithRuntime,
-} from "@bb/domain";
+import { threadWithRuntimeSchema } from "@bb/domain/thread";
+import type { ThreadListEntry, ThreadWithRuntime } from "@bb/domain";
 import type { ThreadResponse } from "@bb/server-contract";
 import {
   ARCHIVED_THREADS_LIST_KIND,

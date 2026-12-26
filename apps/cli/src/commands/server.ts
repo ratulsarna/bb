@@ -5,7 +5,7 @@ import { open, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { Command } from "commander";
-import { formatServerDataSize } from "@bb/domain";
+import { formatServerDataSize } from "@bb/domain/server-move-helpers";
 import {
   deleteOldServerCopy,
   readServerMovedFile,

@@ -2,12 +2,12 @@ import { atom, useAtom, useStore } from "jotai";
 import { atomWithStorage } from "jotai/utils";
 import { atomFamily } from "jotai-family";
 import { useCallback } from "react";
-import {
-  sessionOptionSelectionsSchema,
-  type PermissionMode,
-  type ReasoningLevel,
-  type ServiceTier,
-  type SessionOptionSelections,
+import { sessionOptionSelectionsSchema } from "@bb/domain/shared-types";
+import type {
+  PermissionMode,
+  ReasoningLevel,
+  ServiceTier,
+  SessionOptionSelections,
 } from "@bb/domain";
 import { createTabScopedStorage } from "@/lib/browser-storage";
 import { getProjectScopedStorageKey } from "@/lib/project-scoped-storage";

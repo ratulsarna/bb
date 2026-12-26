@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { z } from "zod";
 import {
-  parseUiPreferenceValue,
-  type UiPreferenceKey,
-  type UiPreferenceValue,
-} from "@bb/domain";
+  isValidUiPreferencePickMap,
+  isValidUiPreferenceString,
+} from "@bb/domain/ui-preferences-defaults";
+import type { UiPreferenceValue } from "@bb/domain";
 import { createLastKnownCache } from "@/lib/last-known-cache";
 import { usePluginFrontendsSettledOnce } from "@/lib/plugin-frontend-boot-state";
 import { useBbPluginIds } from "@/lib/plugin-slots";
@@ -236,16 +236,24 @@ export type ExclusivePickMapKey =
   | "codeFence.byLanguage"
   | "messageDirective.byName";
 
-function pickCacheStore<Key extends UiPreferenceKey>(
-  preferenceKey: Key,
-  prefix: string,
-) {
+function pickCacheStore<Key extends ExclusivePickKey>(prefix: string) {
   const cache = createLastKnownCache({
     prefix,
     version: "1",
-    schema: z.custom<UiPreferenceValue<Key>>(
-      (value) => parseUiPreferenceValue(preferenceKey, value).success,
-    ),
+    schema: z.custom<UiPreferenceValue<Key>>(isValidUiPreferenceString),
+  });
+  const key = cache.key();
+  return {
+    read: () => cache.read(key),
+    write: (value: UiPreferenceValue<Key>) => cache.write(key, value),
+  };
+}
+
+function pickMapCacheStore<Key extends ExclusivePickMapKey>(prefix: string) {
+  const cache = createLastKnownCache({
+    prefix,
+    version: "1",
+    schema: z.custom<UiPreferenceValue<Key>>(isValidUiPreferencePickMap),
   });
   const key = cache.key();
   return {
@@ -263,7 +271,7 @@ export function createPickPreferenceAtom<Key extends ExclusivePickKey>(
 ): SyncedPreferenceAtom<Key> {
   return createSyncedPreferenceAtom(
     key,
-    pickCacheStore(key, options.cachePrefix ?? `bb.ui-pick.${key}`),
+    pickCacheStore(options.cachePrefix ?? `bb.ui-pick.${key}`),
     options.legacy,
   );
 }
@@ -274,7 +282,7 @@ export function createPickMapPreferenceAtom<Key extends ExclusivePickMapKey>(
 ): SyncedPreferenceAtom<Key> {
   return createSyncedPreferenceAtom(
     key,
-    pickCacheStore(key, `bb.ui-pick.${key}`),
+    pickMapCacheStore(`bb.ui-pick.${key}`),
     options.legacy,
   );
 }

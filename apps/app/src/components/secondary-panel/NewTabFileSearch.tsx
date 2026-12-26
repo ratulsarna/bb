@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { directoryFromPath } from "@bb/thread-view";
-import { joinHostPath, normalizeHostPath } from "@bb/domain";
+import { joinHostPath, normalizeHostPath } from "@bb/domain/host-path";
 import {
   COARSE_POINTER_COMPACT_ICON_SIZE_CLASS,
   COARSE_POINTER_COMPACT_ICON_SIZE_SHRINK_CLASS,

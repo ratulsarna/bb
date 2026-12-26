@@ -1,10 +1,7 @@
 import { outputJson } from "../../command-result.js";
 import { Command } from "commander";
-import {
-  threadVisibilitySchema,
-  type PromptInput,
-  type Thread,
-} from "@bb/domain";
+import { threadVisibilitySchema } from "@bb/domain/thread-visibility";
+import type { PromptInput, Thread } from "@bb/domain";
 import type { EnvironmentArgs } from "@bb/server-contract";
 import { action } from "../../action.js";
 import { createCliBbSdk } from "../../client.js";

@@ -1,5 +1,5 @@
 import { memo, Suspense, useMemo } from "react";
-import { CORE_PLUGIN_ID } from "@bb/domain";
+import { CORE_PLUGIN_ID } from "@bb/domain/plugin-ids";
 import { cn } from "@bb/shared-ui/lib/utils";
 import type {
   ExperimentalMessageMetadataContext,

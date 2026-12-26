@@ -1,4 +1,4 @@
-import { defaultAppSettings } from "@bb/domain";
+import { defaultAppSettings } from "@bb/domain/app-settings-defaults";
 import { useSystemConfig } from "@/hooks/queries/system-queries";
 
 export function useSteerActiveThreadOnEnter(): boolean {

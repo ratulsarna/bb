@@ -4,7 +4,7 @@ import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   QUESTION_ACTION_APP_COMMAND_IDS,
   QUESTION_SELECT_APP_COMMAND_IDS,
-} from "@bb/domain";
+} from "@bb/domain/app-keybindings-helpers";
 import type {
   ExperimentalQuestionFormAction,
   ExperimentalQuestionFormHost,

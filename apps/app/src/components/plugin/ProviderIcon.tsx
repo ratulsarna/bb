@@ -6,7 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import type { ExperimentalProviderIconProps } from "@get-bb/plugin-sdk/app";
-import { isPresentationTintColor } from "@bb/domain";
+import { isPresentationTintColor } from "@bb/domain/item-presentation-helpers";
 import { Icon } from "@bb/shared-ui/icon";
 import { cn } from "@bb/shared-ui/lib/utils";
 import {

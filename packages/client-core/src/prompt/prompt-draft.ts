@@ -1,8 +1,5 @@
-import {
-  promptTextMentionSchema,
-  type PromptInput,
-  type PromptTextMention,
-} from "@bb/domain";
+import { promptTextMentionSchema } from "@bb/domain/shared-types";
+import type { PromptInput, PromptTextMention } from "@bb/domain";
 import { uploadedPromptAttachmentSchema } from "@bb/server-contract";
 import { z } from "zod";
 

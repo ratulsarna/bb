@@ -1,5 +1,5 @@
 import { matchPath } from "react-router-dom";
-import { CORE_PLUGIN_ID } from "@bb/domain";
+import { CORE_PLUGIN_ID } from "@bb/domain/plugin-ids";
 import {
   registrationComponents,
   type CollectedPluginAppRegistrations,

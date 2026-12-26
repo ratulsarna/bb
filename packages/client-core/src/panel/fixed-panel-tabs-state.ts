@@ -1,4 +1,4 @@
-import { CORE_PLUGIN_ID, GIT_PLUGIN_ID } from "@bb/domain";
+import { CORE_PLUGIN_ID, GIT_PLUGIN_ID } from "@bb/domain/plugin-ids";
 import { z } from "zod";
 import {
   BB_DESKTOP_BROWSER_MAX_TITLE_LENGTH,
