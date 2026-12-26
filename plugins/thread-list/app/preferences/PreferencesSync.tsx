@@ -1,4 +1,4 @@
-import { useLayoutEffect } from "react";
+import { startTransition, useLayoutEffect } from "react";
 import { useAtomValue, useStore } from "jotai";
 import {
   experimental_usePluginId,
@@ -19,6 +19,17 @@ export function usePreferencesReady(): boolean {
   return useAtomValue(preferencesReadyAtom());
 }
 
+function isSecondarySidebarRoute(): boolean {
+  if (typeof window === "undefined") return false;
+  const pathname = window.location.pathname;
+  return (
+    pathname === "/plugins" ||
+    pathname.startsWith("/plugins/") ||
+    pathname === "/settings" ||
+    pathname.startsWith("/settings/")
+  );
+}
+
 let syncOwnerCount = 0;
 
 export function usePreferencesSync(): void {
@@ -28,8 +39,21 @@ export function usePreferencesSync(): void {
   useLayoutEffect(() => {
     attachPreferencesStore(store, pluginId);
     syncOwnerCount += 1;
+    let deferredFrame: number | null = null;
     if (syncOwnerCount === 1) {
-      hydratePreferencesFromMirror();
+      if (
+        isSecondarySidebarRoute() &&
+        typeof window.requestAnimationFrame === "function"
+      ) {
+        deferredFrame = window.requestAnimationFrame(() => {
+          deferredFrame = null;
+          startTransition(() => {
+            hydratePreferencesFromMirror();
+          });
+        });
+      } else {
+        hydratePreferencesFromMirror();
+      }
       void hydratePreferences(rpc).catch((error: unknown) => {
         store.set(preferencesReadyAtom(), true);
         console.warn(
@@ -40,6 +64,9 @@ export function usePreferencesSync(): void {
       });
     }
     return () => {
+      if (deferredFrame !== null) {
+        window.cancelAnimationFrame(deferredFrame);
+      }
       syncOwnerCount -= 1;
     };
   }, [pluginId, rpc, store]);
