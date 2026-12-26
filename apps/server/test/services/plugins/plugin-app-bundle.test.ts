@@ -14,6 +14,11 @@ import {
   createTestAppHarness,
   type TestAppHarness,
 } from "../../helpers/test-app.js";
+import {
+  loadPluginAppBundle,
+  pluginAppAsset,
+  readHostAppUtilitiesCss,
+} from "../../../src/services/plugins/app-bundle.js";
 
 const BASE = "http://127.0.0.1:3334";
 
@@ -1094,5 +1099,108 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
         }
       },
     );
+  });
+
+  describe("host utility CSS deduplication", () => {
+    it("reads the built host stylesheet referenced by index.html and rejects traversal", async () => {
+      const distDir = join(harness.config.dataDir, "mock-app-dist");
+      await mkdir(join(distDir, "assets"), { recursive: true });
+      await writeFile(
+        join(distDir, "assets", "index-test123.css"),
+        "@layer utilities{.flex{display:flex}}",
+      );
+      await writeFile(
+        join(distDir, "index.html"),
+        '<!doctype html><head><link fetchpriority="high" rel="stylesheet" crossorigin href="/assets/index-test123.css"></head>',
+      );
+      expect(await readHostAppUtilitiesCss(distDir)).toBe(
+        "@layer utilities{.flex{display:flex}}",
+      );
+
+      await writeFile(
+        join(distDir, "index.html"),
+        '<link rel="stylesheet" href="../outside.css">',
+      );
+      await writeFile(join(harness.config.dataDir, "outside.css"), "secret");
+      expect(await readHostAppUtilitiesCss(distDir)).toBeNull();
+
+      expect(
+        await readHostAppUtilitiesCss(join(harness.config.dataDir, "missing")),
+      ).toBeNull();
+    });
+
+    it("strips host-identical utilities when hostTailwind is true and falls back cleanly when false or absent", async () => {
+      const rootDir = join(
+        harness.config.dataDir,
+        "fixtures",
+        "bb-plugin-dedup",
+      );
+      const distDir = join(rootDir, "dist");
+      await mkdir(distDir, { recursive: true });
+      const originalCss = [
+        "@layer utilities{",
+        ":where([data-bb-plugin=dedup],[data-bb-plugin-root]:not([data-bb-plugin])) .flex,:where([data-bb-plugin=dedup],[data-bb-plugin-root]:not([data-bb-plugin])).flex{display:flex}",
+        ":where([data-bb-plugin=dedup],[data-bb-plugin-root]:not([data-bb-plugin])) .w-\\[317px\\],:where([data-bb-plugin=dedup],[data-bb-plugin-root]:not([data-bb-plugin])).w-\\[317px\\]{width:317px}",
+        "}",
+        ".dedup-custom{opacity:.5}",
+      ].join("");
+      await writeFile(join(distDir, "app.js"), "export default {};");
+      await writeFile(join(distDir, "app.css"), originalCss);
+      await writeFile(
+        join(distDir, "app.meta.json"),
+        JSON.stringify({
+          sdkMajor: PLUGIN_SDK_MAJOR,
+          sdkVersion: PLUGIN_SDK_VERSION,
+        }),
+      );
+
+      const hostUtilitiesCss = "@layer utilities{.flex{display:flex}}";
+      const withHost = await loadPluginAppBundle("dedup", rootDir, {
+        hostUtilitiesCss,
+      });
+      const withoutHost = await loadPluginAppBundle("dedup", rootDir, {
+        hostUtilitiesCss: null,
+      });
+      if (withHost.assets === null || withoutHost.assets === null) {
+        throw new Error("expected loaded plugin assets");
+      }
+      expect(withHost.state.bundle?.hash).not.toBe(
+        withoutHost.state.bundle?.hash,
+      );
+
+      const asset = pluginAppAsset(withHost.assets, "css");
+      if (asset === undefined) throw new Error("expected css asset");
+
+      const strippedKeyed = (
+        await asset.read({ hostTailwind: true, scope: "plugin-attribute" })
+      ).toString("utf8");
+      expect(strippedKeyed).not.toContain(".flex");
+      expect(strippedKeyed).toContain(
+        ":where([data-bb-plugin-scope-dedup]) .w-\\[317px\\]",
+      );
+      expect(strippedKeyed).toContain(".dedup-custom{opacity:.5}");
+
+      const unknownHostVersion = (
+        await asset.read({ hostTailwind: false, scope: "plugin-attribute" })
+      ).toString("utf8");
+      expect(unknownHostVersion).toContain(
+        ":where([data-bb-plugin-scope-dedup]) .flex",
+      );
+      expect(unknownHostVersion).toContain(
+        ":where([data-bb-plugin-scope-dedup]) .w-\\[317px\\]",
+      );
+
+      const fallbackAsset = pluginAppAsset(withoutHost.assets, "css");
+      if (fallbackAsset === undefined) throw new Error("expected css asset");
+      const fallbackText = (
+        await fallbackAsset.read({
+          hostTailwind: true,
+          scope: "plugin-attribute",
+        })
+      ).toString("utf8");
+      expect(fallbackText).toContain(
+        ":where([data-bb-plugin-scope-dedup]) .flex",
+      );
+    });
   });
 });

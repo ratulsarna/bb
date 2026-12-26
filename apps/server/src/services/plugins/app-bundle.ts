@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import semver from "semver";
 import { PLUGIN_SDK_MAJOR } from "@bb/domain";
 import {
@@ -463,9 +464,69 @@ function transformCss(
   };
 }
 
+const HOST_STYLESHEET_LINK_PATTERN =
+  /<link\b[^>]*\brel=(?:"stylesheet"|'stylesheet'|stylesheet)[^>]*\bhref=(?:"([^"]+)"|'([^']+)')|<link\b[^>]*\bhref=(?:"([^"]+)"|'([^']+)')[^>]*\brel=(?:"stylesheet"|'stylesheet'|stylesheet)/iu;
+
+let cachedDefaultHostUtilitiesCss: Promise<string | null> | null = null;
+
+function defaultAppDistCandidates(): string[] {
+  const selfDir = dirname(fileURLToPath(import.meta.url));
+  return [
+    resolve(selfDir, "../../app/dist"),
+    resolve(selfDir, "../../../../app/dist"),
+  ];
+}
+
+export async function readHostAppUtilitiesCss(
+  appDistDir: string,
+): Promise<string | null> {
+  const root = resolve(appDistDir);
+  let html: string;
+  try {
+    html = await readFile(join(root, "index.html"), "utf8");
+  } catch {
+    return null;
+  }
+  const match = HOST_STYLESHEET_LINK_PATTERN.exec(html);
+  const href = match?.[1] ?? match?.[2] ?? match?.[3] ?? match?.[4];
+  if (href === undefined || !href.endsWith(".css")) return null;
+  const trimmedHref = href.replace(/^\/+/, "");
+  const cssPath = resolve(root, trimmedHref);
+  const rel = relative(root, cssPath);
+  if (rel.startsWith("..") || rel.length === 0) return null;
+  try {
+    return await readFile(cssPath, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+async function resolveDefaultHostAppUtilitiesCss(): Promise<string | null> {
+  if (process.env.NODE_ENV !== "production") return null;
+  if (cachedDefaultHostUtilitiesCss === null) {
+    cachedDefaultHostUtilitiesCss = (async () => {
+      for (const candidate of defaultAppDistCandidates()) {
+        const css = await readHostAppUtilitiesCss(candidate);
+        if (css !== null) return css;
+      }
+      return null;
+    })();
+  }
+  return cachedDefaultHostUtilitiesCss;
+}
+
+export function resetHostAppUtilitiesCssCacheForTest(): void {
+  cachedDefaultHostUtilitiesCss = null;
+}
+
+export interface LoadPluginAppBundleOptions {
+  hostUtilitiesCss?: string | null;
+}
+
 export async function loadPluginAppBundle(
   pluginId: string,
   rootDir: string,
+  options?: LoadPluginAppBundleOptions,
 ): Promise<PluginAppBundleSnapshot> {
   const distDir = join(rootDir, "dist");
   const jsPath = join(distDir, "app.js");
@@ -500,13 +561,21 @@ export async function loadPluginAppBundle(
       return { state: { hasApp: true, bundle: null }, assets: null };
     }
   }
+  const hostUtilitiesCss =
+    options?.hostUtilitiesCss !== undefined
+      ? options.hostUtilitiesCss
+      : await resolveDefaultHostAppUtilitiesCss();
   let css: PluginAppAssets["css"];
   try {
     const original = await readFile(cssPath);
     css = {
       original,
       withoutHostTailwind: Buffer.from(
-        dropHostProvidedTailwind(original.toString("utf8")),
+        dropHostProvidedTailwind(
+          original.toString("utf8"),
+          undefined,
+          hostUtilitiesCss ?? undefined,
+        ),
       ),
     };
   } catch {

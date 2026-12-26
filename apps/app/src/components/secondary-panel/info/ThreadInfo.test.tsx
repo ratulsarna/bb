@@ -114,6 +114,36 @@ describe("ThreadInfo", () => {
     expect(rowLabels()).toEqual(["Parent", "Project"]);
   });
 
+  it("anchors conditional :has() selectors to [data-thread-info-body]", async () => {
+    const view = await renderInfo(
+      {
+        projectId: PROJECT_ID,
+        sidebarThreads: [
+          makeThreadListEntry({
+            id: "thr_anchored",
+            projectId: PROJECT_ID,
+            environmentId: null,
+            parentThreadId: null,
+          }),
+        ],
+      },
+      "thr_anchored",
+    );
+
+    const body = view.container.querySelector("[data-thread-info-body]");
+    expect(body).not.toBeNull();
+    const classes = [...view.container.querySelectorAll("[class]")]
+      .map((element) => element.getAttribute("class") ?? "")
+      .join(" ");
+    expect(classes).toContain(
+      "[[data-thread-info-body]:not(:has([data-info-section]))>&]:border-b",
+    );
+    expect(classes).toContain(
+      "[[data-thread-info-body]:has([data-thread-info-pending]):not(:has(dt)):not(:has([data-info-section]))>&]:flex",
+    );
+    expect(classes).not.toMatch(/(?:^|\s)\[:(?:not\()?:has\(/);
+  });
+
   it("names the machine and offers a new thread in a reusable environment", async () => {
     const environment = makeEnvironment({
       id: "env_1",
