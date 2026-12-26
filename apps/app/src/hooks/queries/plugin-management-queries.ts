@@ -7,7 +7,7 @@ import type {
   PluginSourceDetail as SdkPluginSourceDetail,
   PluginUpdateCheckEntry,
 } from "@bb/server-contract";
-import { pluginSettingsUpdateRequestSchema } from "@bb/server-contract";
+import { pluginSettingsUpdateRequestSchema } from "@bb/server-contract/plugins";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { invalidatePluginList } from "../cache-owners/plugin-cache-owner";
 import { createPluginsClient } from "./plugin-client";

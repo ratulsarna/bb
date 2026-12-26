@@ -8,7 +8,7 @@ import {
   type ThreadParentNotifications,
   type ThreadVisibility,
 } from "@bb/domain";
-import { threadEnvironmentUnavailableApiErrorSchema } from "@bb/server-contract";
+import { threadEnvironmentUnavailableApiErrorSchema } from "@bb/server-contract/errors";
 import { action, CliExitError } from "../../action.js";
 import { createCliBbSdk } from "../../client.js";
 import { outputJson, reportOperation } from "../../command-result.js";

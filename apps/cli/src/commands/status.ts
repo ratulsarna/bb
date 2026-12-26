@@ -1,6 +1,9 @@
 import { Command } from "commander";
 import { z } from "zod";
-import { serverRouteSchema, type ServerRoute } from "@bb/server-contract";
+import {
+  serverRouteSchema,
+  type ServerRoute,
+} from "@bb/server-contract/server-routes";
 import type {
   ThreadParentNotifications,
   ThreadTimelinePendingTodos,
@@ -10,7 +13,7 @@ import {
   resolveContextSnapshot,
   type ContextSnapshot,
 } from "../context-env.js";
-import type { BbSdk } from "@bb/sdk";
+import type { BbSdkAreas } from "@bb/sdk";
 import { cliFetch, createCliBbSdk } from "../client.js";
 import { reportCommandResult } from "../command-result.js";
 import { getErrorMessage } from "./helpers.js";
@@ -54,7 +57,7 @@ interface StatusCommandOptions {
 }
 
 async function fetchStatusWithEnvironment(args: {
-  sdk: BbSdk;
+  sdk: BbSdkAreas;
   projectId: string | undefined;
   threadId: string | undefined;
 }) {

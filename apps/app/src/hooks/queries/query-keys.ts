@@ -4,10 +4,8 @@ import type {
   EnvironmentFilePreviewSource,
   PluginMentionTrigger,
 } from "@bb/client-core";
-import {
-  DEFAULT_SIDEBAR_THREAD_PAGE_LIMIT,
-  type WorkspacePathSearchFolders,
-} from "@bb/server-contract";
+import { DEFAULT_SIDEBAR_THREAD_PAGE_LIMIT } from "@bb/server-contract/common";
+import type { WorkspacePathSearchFolders } from "@bb/server-contract";
 import {
   DEFAULT_THREAD_STORAGE_FILE_LIST_OPTIONS,
   type ThreadStorageFileListOptions,

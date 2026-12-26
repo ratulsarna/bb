@@ -20,7 +20,7 @@ import {
   reasoningLevelSchema,
   serviceTierSchema,
 } from "@bb/domain";
-import { createThreadEnvironmentArgsSchema } from "@bb/server-contract";
+import { createThreadEnvironmentArgsSchema } from "@bb/server-contract/shared";
 import {
   composerMentionFromPromptTextMention,
   promptTextMentionFromComposerMention,

@@ -1,4 +1,4 @@
-import { createApiClient } from "@bb/server-contract";
+import { createApiClient } from "@bb/server-contract/client";
 import { fetchWithAppSurface } from "./app-surface";
 
 const BASE_URL =

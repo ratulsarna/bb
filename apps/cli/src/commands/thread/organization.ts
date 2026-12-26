@@ -1,6 +1,6 @@
 import { outputJson, printJsonResult } from "../../command-result.js";
 import { Command } from "commander";
-import { updateThreadTabsRequestSchema } from "@bb/server-contract";
+import { updateThreadTabsRequestSchema } from "@bb/server-contract/thread-tabs";
 import {
   RESTART_RESUME_RETRY_REASON,
   queuedMessageWaitHolderSchema,

@@ -3,8 +3,8 @@ import {
   ACCESS_UNAUTHENTICATED_ERROR_CODE,
   APP_SHELL_ACCESS_ELEMENT_ID,
   appShellAccessStateSchema,
-  type AccessSessionResponse,
-} from "@bb/server-contract";
+} from "@bb/server-contract/access-shell";
+import type { AccessSessionResponse } from "@bb/server-contract/access";
 import { useSyncExternalStore } from "react";
 import { asHttpError } from "./http-error";
 

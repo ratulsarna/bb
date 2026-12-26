@@ -1,7 +1,7 @@
 import { hostname } from "node:os";
 import { BbHttpError, type AccessCredential } from "@bb/sdk";
 import { createNodeDpopSigner, generateDpopPrivateJwk } from "@bb/sdk/node";
-import { ACCESS_SIGN_IN_THIS_DEVICE_FIRST_ERROR_CODE } from "@bb/server-contract";
+import { ACCESS_SIGN_IN_THIS_DEVICE_FIRST_ERROR_CODE } from "@bb/server-contract/access-shell";
 import { Command } from "commander";
 import { action } from "../action.js";
 import { createCliBbSdk } from "../client.js";

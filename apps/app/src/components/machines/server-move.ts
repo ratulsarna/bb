@@ -15,7 +15,7 @@ import {
   type ServerMoveCheckSeverity,
   type ServerMoveStatus,
   type ServerMoveStatusResponse,
-} from "@bb/server-contract";
+} from "@bb/server-contract/server-move";
 import { SERVER_MOVE_ARRIVAL_PARAM } from "./server-move-arrival";
 
 export const SERVER_MOVE_POLL_INTERVAL_MS = 1_000;

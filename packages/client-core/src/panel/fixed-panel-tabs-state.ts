@@ -8,10 +8,12 @@ import {
 } from "@bb/desktop-contract";
 import {
   terminalCreateTargetSchema,
-  threadTabFileOpenerOwnerSchema,
   type TerminalCreateTarget,
+} from "@bb/server-contract/terminal-target";
+import {
+  threadTabFileOpenerOwnerSchema,
   type ThreadTabFileOpenerOwner,
-} from "@bb/server-contract";
+} from "@bb/server-contract/thread-tabs";
 import {
   areFilePreviewLineRangesEqual,
   areEnvironmentFilePreviewSourcesEqual,

@@ -1,4 +1,4 @@
-import { systemEnvironmentProviderSchema } from "@bb/server-contract";
+import { systemEnvironmentProviderSchema } from "@bb/server-contract/system-environment-providers";
 import { z } from "zod";
 import { createLastKnownCache } from "@/lib/last-known-cache";
 

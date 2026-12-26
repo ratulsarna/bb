@@ -1,7 +1,7 @@
 import {
   systemProviderCatalogEntrySchema,
   type SystemProviderCatalogEntry,
-} from "@bb/server-contract";
+} from "@bb/server-contract/system-provider-catalog";
 import { createLastKnownCache } from "@/lib/last-known-cache";
 
 const providerCatalogCache = createLastKnownCache({

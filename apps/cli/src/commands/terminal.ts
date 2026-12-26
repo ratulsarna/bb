@@ -3,7 +3,7 @@ import { Command, Option } from "commander";
 import { TERMINAL_DATA_MAX_BYTES } from "@bb/domain";
 import {
   BbHttpError,
-  type BbSdk,
+  type BbSdkAreas,
   type TerminalCreateScope,
   type TerminalListScope,
 } from "@bb/sdk";
@@ -12,7 +12,7 @@ import { websocketHeaders } from "../server-auth.js";
 import {
   terminalServerMessageSchema,
   type TerminalSession,
-} from "@bb/server-contract";
+} from "@bb/server-contract/terminals";
 import { action, CliExitError, CliUsageError } from "../action.js";
 import { createCliBbSdk } from "../client.js";
 import {
@@ -879,7 +879,7 @@ async function createRunTerminal(args: {
   id: string | undefined;
   rows: number;
   scope: TerminalCreateScope;
-  sdk: BbSdk;
+  sdk: BbSdkAreas;
   title: string | undefined;
 }): Promise<TerminalSession> {
   try {
@@ -912,7 +912,7 @@ async function createRunTerminal(args: {
 
 async function resolveTerminalWaitPlan(args: {
   opts: TerminalWaitOptions;
-  sdk: BbSdk;
+  sdk: BbSdkAreas;
   terminalId: string;
 }): Promise<TerminalObservePlan> {
   const { opts } = args;

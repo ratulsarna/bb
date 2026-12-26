@@ -12,7 +12,7 @@ import {
   machineEnvironmentSetSchema,
   type MachineEnvironmentList,
   type MachineEnvironmentVariable,
-} from "@bb/server-contract";
+} from "@bb/server-contract/machine-environment";
 import { Button } from "@bb/shared-ui/button";
 import { Input } from "@bb/shared-ui/input";
 import { sdk } from "@/lib/sdk";

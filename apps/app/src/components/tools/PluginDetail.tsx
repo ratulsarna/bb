@@ -2,7 +2,7 @@ import { PluginNameTag } from "@/components/plugin/management/PluginNameTag";
 import { PluginDetailLoading } from "@/components/plugin/PluginDetailLoading";
 import { splitPluginDisplayName } from "@bb/domain/plugin-display-name";
 import { PluginCardAuthorAvatar } from "@/components/plugin/management/PluginCard";
-import { CURATED_PLUGIN_MARKETPLACE_NAME } from "@bb/server-contract";
+import { CURATED_PLUGIN_MARKETPLACE_NAME } from "@bb/server-contract/plugin-shell";
 import { useState, useSyncExternalStore } from "react";
 import { RadioGroup, RadioGroupItem } from "@bb/shared-ui/radio-group";
 import {
@@ -26,7 +26,7 @@ import {
 import { formatHomePathForDisplay } from "@bb/shared-ui/lib/utils";
 import { Icon } from "@bb/shared-ui/icon";
 import { useNavigate } from "react-router-dom";
-import { pluginHasUpdateSurfaces } from "@bb/server-contract";
+import { pluginHasUpdateSurfaces } from "@bb/server-contract/plugin-shell";
 import { reviewableRangeUpgrade } from "@/components/plugin/management/plugin-status";
 import {
   PluginDetailReleaseControl,

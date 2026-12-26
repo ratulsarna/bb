@@ -4,7 +4,7 @@ import {
   oldServerCopyDeleteJobResponseSchema,
   type HostProviderCliInstallJob,
   type OldServerCopyDeleteJob,
-} from "@bb/server-contract";
+} from "@bb/server-contract/host-jobs";
 import type { Host, HostType } from "@bb/domain";
 import type {
   CreateHostJoinCodeResponse,

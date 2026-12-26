@@ -4,7 +4,7 @@ import {
   threadTabsSchema,
   type ThreadTab,
   type ThreadTabsResponse,
-} from "@bb/server-contract";
+} from "@bb/server-contract/thread-tabs";
 import { appToast } from "@/components/ui/app-toast";
 import {
   getCachedThreadTabs,

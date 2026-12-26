@@ -325,6 +325,7 @@ describe("bb startup module graph", () => {
         );
         expect(coreGroupChunks).toEqual([]);
         expect(loaded(direct, `${chunkDirUrl}json-shapes-`)).toEqual([]);
+        expect(loaded(direct, "/undici/")).toEqual([]);
 
         const raw = await runCli(
           "dist",
@@ -333,6 +334,74 @@ describe("bb startup module graph", () => {
         );
         expect(raw.stdout).toBe("fixture ran: --help\n");
         expect(pluginCalls).toBe(2);
+      } finally {
+        await new Promise<void>((resolvePromise, rejectPromise) =>
+          server.close((error) =>
+            error ? rejectPromise(error) : resolvePromise(),
+          ),
+        );
+      }
+    }, 30_000);
+
+    it("skips json-shapes, command-resolution, undici, public-api, and templates for `bb status --json` while preserving help output", async () => {
+      const server = createServer((request, response) => {
+        response.setHeader("content-type", "application/json");
+        if (request.url === "/api/v1/system/config") {
+          response.end(
+            JSON.stringify({
+              dataDir: "/tmp/bb-test",
+              server: { serverId: "srv_test", routes: [] },
+            }),
+          );
+          return;
+        }
+        if (request.url === "/api/v1/plugins") {
+          response.end(JSON.stringify({ plugins: [] }));
+          return;
+        }
+        response.statusCode = 404;
+        response.end();
+      });
+      await new Promise<void>((resolvePromise) =>
+        server.listen(0, "127.0.0.1", resolvePromise),
+      );
+      const address = server.address();
+      if (address === null || typeof address === "string") {
+        throw new Error("Fixture server did not bind to a TCP port");
+      }
+      const serverUrl = `http://127.0.0.1:${address.port}`;
+
+      try {
+        const sourceRun = await runCli(
+          "source",
+          ["status", "--json"],
+          serverUrl,
+        );
+        for (const fragment of [
+          "/undici/",
+          "/packages/server-contract/src/public-api",
+          "/packages/templates/",
+          "/apps/cli/src/json-shapes",
+          "/apps/cli/src/command-resolution",
+        ]) {
+          expect(loaded(sourceRun, fragment), fragment).toEqual([]);
+        }
+
+        const distRun = await runCli("dist", ["status", "--json"], serverUrl);
+        expect(loaded(distRun, `${chunkDirUrl}json-shapes-`)).toEqual([]);
+        expect(loaded(distRun, `${chunkDirUrl}command-resolution-`)).toEqual(
+          [],
+        );
+
+        const flagHelp = await runCli("dist", ["status", "--help"], serverUrl);
+        expect(flagHelp.stdout).toContain("JSON (--json):");
+
+        const subcommandHelp = await runCli(
+          "dist",
+          ["help", "status"],
+          serverUrl,
+        );
+        expect(subcommandHelp.stdout).toContain("JSON (--json):");
       } finally {
         await new Promise<void>((resolvePromise, rejectPromise) =>
           server.close((error) =>

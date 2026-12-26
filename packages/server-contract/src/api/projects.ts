@@ -3,14 +3,36 @@ import {
   FILE_LIST_QUERY_MAX_LENGTH,
   getProjectPathValidationMessage,
   normalizeProjectPathInput,
-  projectExecutionDefaultsSchema,
-  projectSchema,
-  projectSourceSchema,
   promptHistoryEntrySchema,
-  threadListEntrySchema,
   gitBranchNameSchema,
   projectSourceCheckoutSchema,
 } from "@bb/domain";
+export {
+  threadSectionSchema,
+  createThreadSectionRequestSchema,
+  updateThreadSectionRequestSchema,
+  deleteThreadSectionRequestSchema,
+  threadSectionMutationResponseSchema,
+  type ThreadSectionResponse,
+  type CreateThreadSectionRequest,
+  type UpdateThreadSectionRequest,
+  type DeleteThreadSectionRequest,
+  type ThreadSectionMutationResponse,
+} from "./thread-sections.js";
+export {
+  projectResponseSchema,
+  projectWithThreadsResponseSchema,
+  sidebarBootstrapQuerySchema,
+  sidebarBootstrapResponseSchema,
+  type ProjectResponse,
+  type ProjectWithThreadsResponse,
+  type SidebarBootstrapQuery,
+  type SidebarBootstrapResponse,
+} from "./sidebar-bootstrap.js";
+export {
+  uploadedPromptAttachmentSchema,
+  type UploadedPromptAttachment,
+} from "./prompt-attachments.js";
 import {
   rejectMultipleWorkspaceSelectors,
   branchListQuerySchema,
@@ -84,55 +106,6 @@ export const createProjectRequestSchema = z.object({
   source: createLocalPathProjectSourceRequestSchema,
 });
 export type CreateProjectRequest = z.infer<typeof createProjectRequestSchema>;
-
-export const threadSectionSchema = z
-  .object({
-    id: z.string(),
-    name: z.string().min(1),
-    createdAt: z.number(),
-    updatedAt: z.number(),
-  })
-  .strict();
-export type ThreadSectionResponse = z.infer<typeof threadSectionSchema>;
-
-export const createThreadSectionRequestSchema = z
-  .object({
-    name: z.string().min(1),
-  })
-  .strict();
-export type CreateThreadSectionRequest = z.infer<
-  typeof createThreadSectionRequestSchema
->;
-
-export const updateThreadSectionRequestSchema = z
-  .object({
-    id: z.string().min(1),
-    name: z.string().min(1),
-  })
-  .strict();
-export type UpdateThreadSectionRequest = z.infer<
-  typeof updateThreadSectionRequestSchema
->;
-
-export const deleteThreadSectionRequestSchema = z
-  .object({
-    id: z.string().min(1),
-  })
-  .strict();
-export type DeleteThreadSectionRequest = z.infer<
-  typeof deleteThreadSectionRequestSchema
->;
-
-export const threadSectionMutationResponseSchema = z
-  .object({
-    id: z.string().min(1),
-    name: z.string().min(1),
-    updatedThreadCount: z.number().int().nonnegative(),
-  })
-  .strict();
-export type ThreadSectionMutationResponse = z.infer<
-  typeof threadSectionMutationResponseSchema
->;
 
 export const reorderProjectRequestSchema = z.object({
   previousProjectId: z.string().min(1).nullable(),
@@ -288,59 +261,20 @@ export type UpdateProjectSourceRequest = z.infer<
   typeof updateProjectSourceRequestSchema
 >;
 
-export const providerCommandSourceSchema = z.enum(["skill", "command"]);
-export type ProviderCommandSource = z.infer<typeof providerCommandSourceSchema>;
-
-export const providerCommandOriginSchema = z.enum([
-  "builtin",
-  "project",
-  "user",
-]);
-export type ProviderCommandOrigin = z.infer<typeof providerCommandOriginSchema>;
-
-export const providerCommandSchema = z.object({
-  name: z.string(),
-  source: providerCommandSourceSchema,
-  origin: providerCommandOriginSchema,
-  description: z.string().nullable(),
-  argumentHint: z.string().nullable(),
-  submitOnSelect: z.boolean(),
-  pluginId: z.string().min(1).optional(),
-});
-export type ProviderCommand = z.infer<typeof providerCommandSchema>;
-
-export const PROVIDER_COMMAND_SECTIONS = [
-  "skill",
-  "project-command",
-  "user-command",
-  "agent-command",
-] as const;
-export type ProviderCommandSection = (typeof PROVIDER_COMMAND_SECTIONS)[number];
-
-export function providerCommandSection(cmd: {
-  source: ProviderCommandSource;
-  origin: ProviderCommandOrigin;
-}): ProviderCommandSection {
-  if (cmd.origin === "builtin") {
-    return "agent-command";
-  }
-  if (cmd.source === "skill") {
-    return "skill";
-  }
-  return cmd.origin === "project" ? "project-command" : "user-command";
-}
-
-export function providerCommandSectionRank(cmd: {
-  source: ProviderCommandSource;
-  origin: ProviderCommandOrigin;
-}): number {
-  return PROVIDER_COMMAND_SECTIONS.indexOf(providerCommandSection(cmd));
-}
-
-export const commandListResponseSchema = z.object({
-  commands: z.array(providerCommandSchema),
-});
-export type CommandListResponse = z.infer<typeof commandListResponseSchema>;
+export {
+  providerCommandSourceSchema,
+  providerCommandOriginSchema,
+  providerCommandSchema,
+  PROVIDER_COMMAND_SECTIONS,
+  providerCommandSection,
+  providerCommandSectionRank,
+  commandListResponseSchema,
+  type ProviderCommandSource,
+  type ProviderCommandOrigin,
+  type ProviderCommand,
+  type ProviderCommandSection,
+  type CommandListResponse,
+} from "./provider-commands.js";
 
 export const projectCommandsQuerySchema = z
   .object({
@@ -453,66 +387,6 @@ export const updateSkillRequestSchema = z
   })
   .strict();
 export type UpdateSkillRequest = z.infer<typeof updateSkillRequestSchema>;
-
-export const projectResponseSchema = projectSchema.extend({
-  sources: z.array(projectSourceSchema),
-});
-export type ProjectResponse = z.infer<typeof projectResponseSchema>;
-
-export const projectWithThreadsResponseSchema = projectResponseSchema.extend({
-  threads: z.array(threadListEntrySchema),
-  defaultExecutionOptions: projectExecutionDefaultsSchema.nullable(),
-});
-export type ProjectWithThreadsResponse = z.infer<
-  typeof projectWithThreadsResponseSchema
->;
-
-export const sidebarBootstrapQuerySchema = z
-  .object({
-    view: z.literal("compact").optional(),
-    attention: z.literal("ids").optional(),
-    limit: z.string().regex(/^\d+$/).optional(),
-  })
-  .refine(
-    ({ view, attention, limit }) =>
-      view === "compact" || (attention === undefined && limit === undefined),
-    { message: "attention and limit require the compact view" },
-  );
-export type SidebarBootstrapQuery = z.infer<typeof sidebarBootstrapQuerySchema>;
-
-export const sidebarBootstrapResponseSchema = z.object({
-  page: z
-    .object({
-      nextCursor: z.string().nullable(),
-      hasUnread: z.boolean(),
-      pendingCount: z.number().int().nonnegative(),
-      attention: z
-        .object({
-          pendingThreadIds: z.array(z.string()),
-          unreadThreadIds: z.array(z.string()),
-        })
-        .optional(),
-    })
-    .optional(),
-  sections: z.array(threadSectionSchema),
-  projects: z.array(projectWithThreadsResponseSchema),
-  personalProject: projectWithThreadsResponseSchema,
-});
-export type SidebarBootstrapResponse = z.infer<
-  typeof sidebarBootstrapResponseSchema
->;
-
-export const uploadedPromptAttachmentSchema = z.object({
-  sourceProjectId: z.string().min(1).optional(),
-  type: z.enum(["localImage", "localFile"]),
-  path: z.string(),
-  name: z.string(),
-  mimeType: z.string().optional(),
-  sizeBytes: z.number(),
-});
-export type UploadedPromptAttachment = z.infer<
-  typeof uploadedPromptAttachmentSchema
->;
 
 export const copyProjectAttachmentsRequestSchema = z
   .object({

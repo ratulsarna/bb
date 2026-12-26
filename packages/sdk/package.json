@@ -2,6 +2,7 @@
   "name": "@bb/sdk",
   "version": "0.0.1",
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": {
       "source": "./src/node.ts",
@@ -28,6 +29,18 @@
       "types": "./src/node.ts",
       "import": "./dist/node.js",
       "default": "./dist/node.js"
+    },
+    "./node-dpop": {
+      "source": "./src/node-dpop.ts",
+      "types": "./src/node-dpop.ts",
+      "import": "./dist/node-dpop.js",
+      "default": "./dist/node-dpop.js"
+    },
+    "./node-transport": {
+      "source": "./src/node-transport.ts",
+      "types": "./src/node-transport.ts",
+      "import": "./dist/node-transport.js",
+      "default": "./dist/node-transport.js"
     },
     "./http-error": {
       "source": "./src/http-error.ts",

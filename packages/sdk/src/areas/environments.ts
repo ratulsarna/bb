@@ -1,7 +1,7 @@
 import {
   operationResponseSchema,
   type OperationResponse,
-} from "@bb/server-contract";
+} from "@bb/server-contract/operation";
 import { createPluginsArea } from "./plugins.js";
 import { createRetiredEnvironmentMembers } from "./retired-environment-members.js";
 import {
@@ -16,12 +16,14 @@ import {
   environmentReposResponseSchema,
   updateEnvironmentRequestSchema,
   type CommitActionResponse,
-  type EnvironmentArchiveThreadsResponse,
-  type EnvironmentPathsQuery,
   type EnvironmentReposResponse,
   type UpdateEnvironmentRequest,
-  type WorkspaceSearchPathListResponse,
-  type SystemEnvironmentProvider,
+} from "@bb/server-contract/environment-client";
+import type {
+  EnvironmentArchiveThreadsResponse,
+  EnvironmentPathsQuery,
+  WorkspaceSearchPathListResponse,
+  SystemEnvironmentProvider,
 } from "@bb/server-contract";
 import {
   booleanQueryValue,

@@ -11,7 +11,7 @@ import {
   threadOpenSignalLenientSchema,
   threadPaneActionSignalLenientSchema,
   threadTimelineSignalLenientSchema,
-} from "@bb/server-contract";
+} from "@bb/server-contract/realtime";
 import type {
   ClientMessage,
   ChangedMessage,

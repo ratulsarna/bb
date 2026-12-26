@@ -20,20 +20,20 @@ import {
   formatThreadTimelineText,
   type ThreadTimelineTextFormat,
 } from "@bb/thread-view";
-import { BbHttpError, type BbSdk } from "@bb/sdk";
+import { BbHttpError, type BbSdkAreas } from "@bb/sdk";
 import {
   environmentPullRequestSchema,
   type PullRequest,
 } from "bb-plugin-bb--github-pr-status/contract";
 import { GITHUB_PR_STATUS_PLUGIN_ID } from "bb-plugin-bb--github-pr-status/read-contract";
 import { z } from "zod";
-import {
-  type ThreadFailedTurn,
-  type ThreadResponse,
-  type ThreadTimelineResponse,
-  type TimelineConversationRow,
-  THREAD_EVENT_LIST_PAGE_SIZE,
-  THREAD_MESSAGE_CONTEXT_LIMIT,
+import { THREAD_EVENT_LIST_PAGE_SIZE } from "@bb/server-contract/common";
+import { THREAD_MESSAGE_CONTEXT_LIMIT } from "@bb/server-contract/thread-constants";
+import type {
+  ThreadFailedTurn,
+  ThreadResponse,
+  ThreadTimelineResponse,
+  TimelineConversationRow,
 } from "@bb/server-contract";
 import { action } from "../../action.js";
 import { createCliBbSdk } from "../../client.js";
@@ -121,7 +121,7 @@ type CliEnvironmentDiffQuery =
 async function fetchWorkStatus(args: {
   environmentId: string;
   mergeBaseBranch: string;
-  sdk: BbSdk;
+  sdk: BbSdkAreas;
 }): Promise<FetchedWorkStatus> {
   const environmentStatus = await args.sdk.plugins.callRpc({
     pluginId: GIT_PLUGIN_ID,
@@ -144,7 +144,7 @@ async function fetchWorkStatus(args: {
 async function fetchGitDiff(args: {
   environmentId: string;
   target: WorkspaceDiffTarget;
-  sdk: BbSdk;
+  sdk: BbSdkAreas;
 }): Promise<FetchedGitDiff> {
   const environmentDiff = await args.sdk.plugins.callRpc({
     pluginId: GIT_PLUGIN_ID,
@@ -163,7 +163,7 @@ async function fetchGitDiff(args: {
 
 async function fetchPullRequest(args: {
   environmentId: string;
-  sdk: BbSdk;
+  sdk: BbSdkAreas;
 }): Promise<FetchedPullRequest> {
   try {
     const rows = await args.sdk.plugins.callRpc({
@@ -767,7 +767,7 @@ function printEnvironmentPullRequest(
 }
 
 async function printThreadLogMessage(
-  sdk: BbSdk,
+  sdk: BbSdkAreas,
   args: {
     threadId: string;
     format: ThreadTimelineTextFormat;
@@ -844,7 +844,7 @@ interface ThreadLogEventBatch {
 }
 
 async function listThreadLogEventBatch(
-  sdk: BbSdk,
+  sdk: BbSdkAreas,
   args: {
     threadId: string;
     limit: number;
@@ -879,7 +879,7 @@ function growThreadLogEventPageSize(pageSize: number): number {
 }
 
 async function listThreadLogEventsPage(
-  sdk: BbSdk,
+  sdk: BbSdkAreas,
   args: { threadId: string; limit: number; afterSeq: string | undefined },
 ): Promise<ThreadLogEventsPage> {
   const requestedRows = args.limit + 1;
@@ -906,7 +906,7 @@ async function listThreadLogEventsPage(
 }
 
 async function listAllThreadLogEvents(
-  sdk: BbSdk,
+  sdk: BbSdkAreas,
   threadId: string,
   afterSeq: string | undefined,
 ): Promise<ThreadLogEventsPage> {

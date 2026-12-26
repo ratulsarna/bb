@@ -1,4 +1,4 @@
-import { createApiClient } from "@bb/server-contract";
+import { createApiClient } from "@bb/server-contract/client";
 import { readJsonResponse, resolveResponse } from "./response.js";
 import type { BbSdkTransport, CreateHttpTransportArgs } from "./transport.js";
 

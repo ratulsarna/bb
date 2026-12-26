@@ -2,11 +2,8 @@ import { outputJson } from "../../command-result.js";
 import path from "node:path";
 import { Command } from "commander";
 import { isRawThreadId } from "@bb/domain";
-import {
-  threadOpenSplitSchema,
-  type PanelFileSource,
-  type ThreadOpenFile,
-} from "@bb/server-contract";
+import { threadOpenSplitSchema } from "@bb/server-contract/realtime";
+import type { PanelFileSource, ThreadOpenFile } from "@bb/server-contract";
 import { action } from "../../action.js";
 import { createCliBbSdk } from "../../client.js";
 import { requireThreadId, resolveContextThreadId } from "../../context-env.js";

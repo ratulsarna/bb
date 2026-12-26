@@ -3,7 +3,7 @@ import { BbHttpError } from "@bb/sdk/browser";
 import {
   lifecycleApiErrorSchema,
   type LifecycleApiError,
-} from "@bb/server-contract";
+} from "@bb/server-contract/errors";
 import { HttpError } from "./api";
 
 type LifecycleErrorSeverity = "info" | "warning" | "error";

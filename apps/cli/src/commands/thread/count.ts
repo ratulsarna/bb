@@ -5,11 +5,11 @@ import {
   threadStatusValues,
   type ThreadStatus,
 } from "@bb/domain";
+import { THREAD_COUNT_ROOT_PARENT } from "@bb/server-contract/thread-constants";
 import {
   threadCountGroupBySchema,
-  THREAD_COUNT_ROOT_PARENT,
   type ThreadCountGroupBy,
-} from "@bb/server-contract";
+} from "@bb/server-contract/thread-count";
 import type { ThreadCountResult } from "@bb/sdk";
 import { action } from "../../action.js";
 import { createCliBbSdk } from "../../client.js";

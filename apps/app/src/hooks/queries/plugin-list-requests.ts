@@ -1,9 +1,9 @@
 import {
   pluginShellSummaryResponseSchema,
   toPluginShellSummary,
-  type InstalledPlugin,
   type PluginShellSummary,
-} from "@bb/server-contract";
+} from "@bb/server-contract/plugin-shell";
+import type { InstalledPlugin } from "@bb/server-contract";
 import { request } from "@/lib/api";
 import { appSurfaceRequestInit } from "@/lib/app-surface";
 import { asHttpError } from "@/lib/http-error";

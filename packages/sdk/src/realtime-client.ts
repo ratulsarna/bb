@@ -4,7 +4,7 @@ import {
   type RealtimeSubscriptionTarget,
   realtimeSubscriptionTargetKey,
 } from "@bb/domain";
-import { serverMessageLenientSchema } from "@bb/server-contract";
+import { serverMessageLenientSchema } from "@bb/server-contract/realtime";
 import { resolveRealtimeUrl } from "./realtime-url.js";
 import type {
   BbRealtime,

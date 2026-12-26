@@ -1,7 +1,7 @@
 import {
   APP_SHELL_PLUGIN_LIST_ELEMENT_ID,
   pluginShellSummaryResponseSchema,
-} from "@bb/server-contract";
+} from "@bb/server-contract/plugin-shell";
 import type { QueryClient } from "@tanstack/react-query";
 import { applyAppShellPluginShellSummary } from "@/hooks/cache-owners/plugin-cache-owner";
 

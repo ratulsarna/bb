@@ -4,7 +4,7 @@ import { stripVTControlCharacters } from "node:util";
 import { z } from "zod";
 import {
   BbHttpError,
-  type BbSdk,
+  type BbSdkAreas,
   type TerminalOutputArgs,
   type TerminalOutputResult,
   type TerminalGetResult,
@@ -135,7 +135,7 @@ function terminalOutputConditionMatches(
 
 export async function observeTerminal(args: {
   plan: TerminalObservePlan;
-  sdk: BbSdk;
+  sdk: BbSdkAreas;
   terminalId: string;
 }): Promise<TerminalObservationReport> {
   const { condition } = args.plan;
@@ -320,7 +320,7 @@ function describeTerminalState(
 
 async function readTerminalOutputTail(args: {
   maxOutputBytes: number;
-  sdk: BbSdk;
+  sdk: BbSdkAreas;
   sinceSeq: number;
   terminalId: string;
 }): Promise<TerminalOutputRead> {
@@ -372,7 +372,7 @@ function serverErrorMessage(error: BbHttpError): string {
 
 interface WaitArgs {
   plan: TerminalObservePlan;
-  sdk: BbSdk;
+  sdk: BbSdkAreas;
   terminalId: string;
 }
 

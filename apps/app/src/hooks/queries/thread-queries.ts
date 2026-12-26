@@ -21,7 +21,7 @@ import type {
 import {
   applyThreadTimelineDelta,
   isThreadTimelineDelta,
-} from "@bb/server-contract";
+} from "@bb/server-contract/thread-timeline-delta";
 import type { ThreadListFilters } from "@bb/client-core";
 import { sdk } from "@/lib/sdk";
 import {

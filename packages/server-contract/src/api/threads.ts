@@ -93,7 +93,14 @@ export {
   parseThreadListThreadIds,
   THREAD_COUNT_ROOT_PARENT,
   THREAD_MESSAGE_CONTEXT_LIMIT,
+  THREAD_TIMELINE_WINDOW_FIELD_KEYS,
+  TIMELINE_PAGE_FIELD_KEYS,
 } from "./thread-client-constants.js";
+import { threadCountGroupBySchema } from "./thread-count.js";
+export {
+  threadCountGroupBySchema,
+  type ThreadCountGroupBy,
+} from "./thread-count.js";
 export const sendMessageModeSchema = z.enum([
   "queue-if-active",
   "steer-if-active",
@@ -1041,14 +1048,6 @@ export const threadListQuerySchema = z.object({
 export type ThreadListQuery = z.infer<typeof threadListQuerySchema>;
 
 /**
- * Grouping for `GET /threads/count`. Omitted, the route answers one total.
- * `host` groups by the host the thread's environment lives on; a thread with
- * no environment yet counts under the `null` key.
- */
-export const threadCountGroupBySchema = z.enum(["host", "provider", "project"]);
-export type ThreadCountGroupBy = z.infer<typeof threadCountGroupBySchema>;
-
-/**
  * Filters for `GET /threads/count`. Every value is a string because this is a
  * query string; the route parses them once at the boundary.
  *
@@ -1323,21 +1322,6 @@ const threadTimelineWindowFieldsShape = {
   timelinePage: timelinePageMetadataSchema,
 };
 
-export const THREAD_TIMELINE_WINDOW_FIELD_KEYS = [
-  "contextBoundarySeq",
-  "completedTurnDisplay",
-  "activePromptMode",
-  "activeThinking",
-  "activeWorkflows",
-  "activeBackgroundCommands",
-  "pendingSteers",
-  "pendingTodos",
-  "extensionStates",
-  "providerCommands",
-  "sessionOptions",
-  "modelFallback",
-] as const satisfies readonly (keyof typeof threadTimelineWindowFieldsShape)[];
-
 const threadTimelineTagSchema = z.string().min(1);
 
 export const threadTimelineResponseSchema = z.object({
@@ -1358,13 +1342,6 @@ export const timelineRowOrderSchema = z.array(
   ]),
 );
 export type TimelineRowOrder = z.infer<typeof timelineRowOrderSchema>;
-
-export const TIMELINE_PAGE_FIELD_KEYS = [
-  "returnedSegmentCount",
-  "olderCursor",
-  "historySnapshot",
-  "olderRowsSourceSeqEnd",
-] as const satisfies readonly (keyof TimelinePageMetadata)[];
 
 export const timelinePagePatchSchema = timelinePageMetadataSchema
   .extend({ olderRowUpdates: z.array(timelineRowSchema).nullable() })

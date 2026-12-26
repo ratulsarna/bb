@@ -3,7 +3,8 @@ import type {
   ThreadTimelinePendingTodoItem,
   ThreadTimelinePendingTodoItemStatus,
 } from "@bb/domain";
-import { BbHttpError, type BbSdk } from "@bb/sdk";
+import { BbHttpError } from "@bb/sdk/http-error";
+import type { BbSdk } from "@bb/sdk";
 
 interface FetchThreadPendingTodosArgs {
   sdk: Pick<BbSdk, "threads">;

@@ -4,7 +4,7 @@ import {
   formatEnvironmentDisplay,
 } from "@bb/core-ui";
 import type { Environment } from "@bb/domain";
-import type { BbSdk } from "@bb/sdk";
+import type { BbSdkAreas } from "@bb/sdk";
 
 export interface ThreadEnvironmentInfo {
   display: EnvironmentDisplayInfo;
@@ -13,7 +13,7 @@ export interface ThreadEnvironmentInfo {
 
 async function resolveEnvironmentProvider(args: {
   environmentProviderId: string | null;
-  sdk: BbSdk;
+  sdk: BbSdkAreas;
 }): Promise<EnvironmentDisplayProviderLookup> {
   if (args.environmentProviderId === null) {
     return { status: "loaded", provider: null };
@@ -37,7 +37,7 @@ async function resolveEnvironmentProvider(args: {
 
 export async function fetchEnvironmentInfo(args: {
   environment: Environment;
-  sdk: BbSdk;
+  sdk: BbSdkAreas;
 }): Promise<ThreadEnvironmentInfo | null> {
   try {
     return {

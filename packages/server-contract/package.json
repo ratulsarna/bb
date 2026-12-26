@@ -8,6 +8,161 @@
       "source": "./src/index.ts",
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./access": {
+      "source": "./src/api/access.ts",
+      "types": "./src/api/access.ts",
+      "default": "./src/api/access.ts"
+    },
+    "./access-shell": {
+      "source": "./src/api/access-shell.ts",
+      "types": "./src/api/access-shell.ts",
+      "default": "./src/api/access-shell.ts"
+    },
+    "./client": {
+      "source": "./src/api-client.ts",
+      "types": "./src/api-client.ts",
+      "default": "./src/api-client.ts"
+    },
+    "./common": {
+      "source": "./src/common.ts",
+      "types": "./src/common.ts",
+      "default": "./src/common.ts"
+    },
+    "./environment-client": {
+      "source": "./src/api/environment-client.ts",
+      "types": "./src/api/environment-client.ts",
+      "default": "./src/api/environment-client.ts"
+    },
+    "./environments": {
+      "source": "./src/api/environments.ts",
+      "types": "./src/api/environments.ts",
+      "default": "./src/api/environments.ts"
+    },
+    "./errors": {
+      "source": "./src/errors.ts",
+      "types": "./src/errors.ts",
+      "default": "./src/errors.ts"
+    },
+    "./host-jobs": {
+      "source": "./src/api/host-jobs.ts",
+      "types": "./src/api/host-jobs.ts",
+      "default": "./src/api/host-jobs.ts"
+    },
+    "./machine-environment": {
+      "source": "./src/api/machine-environment.ts",
+      "types": "./src/api/machine-environment.ts",
+      "default": "./src/api/machine-environment.ts"
+    },
+    "./operation": {
+      "source": "./src/api/operation.ts",
+      "types": "./src/api/operation.ts",
+      "default": "./src/api/operation.ts"
+    },
+    "./plugin-shell": {
+      "source": "./src/api/plugin-shell.ts",
+      "types": "./src/api/plugin-shell.ts",
+      "default": "./src/api/plugin-shell.ts"
+    },
+    "./plugins": {
+      "source": "./src/api/plugins.ts",
+      "types": "./src/api/plugins.ts",
+      "default": "./src/api/plugins.ts"
+    },
+    "./prompt-attachments": {
+      "source": "./src/api/prompt-attachments.ts",
+      "types": "./src/api/prompt-attachments.ts",
+      "default": "./src/api/prompt-attachments.ts"
+    },
+    "./provider-commands": {
+      "source": "./src/api/provider-commands.ts",
+      "types": "./src/api/provider-commands.ts",
+      "default": "./src/api/provider-commands.ts"
+    },
+    "./realtime": {
+      "source": "./src/realtime.ts",
+      "types": "./src/realtime.ts",
+      "default": "./src/realtime.ts"
+    },
+    "./server-move": {
+      "source": "./src/api/server-move.ts",
+      "types": "./src/api/server-move.ts",
+      "default": "./src/api/server-move.ts"
+    },
+    "./server-routes": {
+      "source": "./src/api/server-routes.ts",
+      "types": "./src/api/server-routes.ts",
+      "default": "./src/api/server-routes.ts"
+    },
+    "./shared": {
+      "source": "./src/api/shared.ts",
+      "types": "./src/api/shared.ts",
+      "default": "./src/api/shared.ts"
+    },
+    "./sidebar-bootstrap": {
+      "source": "./src/api/sidebar-bootstrap.ts",
+      "types": "./src/api/sidebar-bootstrap.ts",
+      "default": "./src/api/sidebar-bootstrap.ts"
+    },
+    "./skills": {
+      "source": "./src/api/skills.ts",
+      "types": "./src/api/skills.ts",
+      "default": "./src/api/skills.ts"
+    },
+    "./system-environment-providers": {
+      "source": "./src/api/system-environment-providers.ts",
+      "types": "./src/api/system-environment-providers.ts",
+      "default": "./src/api/system-environment-providers.ts"
+    },
+    "./system-provider-catalog": {
+      "source": "./src/api/system-provider-catalog.ts",
+      "types": "./src/api/system-provider-catalog.ts",
+      "default": "./src/api/system-provider-catalog.ts"
+    },
+    "./system-voice": {
+      "source": "./src/api/system-voice.ts",
+      "types": "./src/api/system-voice.ts",
+      "default": "./src/api/system-voice.ts"
+    },
+    "./terminal-target": {
+      "source": "./src/api/terminal-target.ts",
+      "types": "./src/api/terminal-target.ts",
+      "default": "./src/api/terminal-target.ts"
+    },
+    "./terminals": {
+      "source": "./src/api/terminals.ts",
+      "types": "./src/api/terminals.ts",
+      "default": "./src/api/terminals.ts"
+    },
+    "./thread-constants": {
+      "source": "./src/api/thread-client-constants.ts",
+      "types": "./src/api/thread-client-constants.ts",
+      "default": "./src/api/thread-client-constants.ts"
+    },
+    "./thread-count": {
+      "source": "./src/api/thread-count.ts",
+      "types": "./src/api/thread-count.ts",
+      "default": "./src/api/thread-count.ts"
+    },
+    "./thread-files": {
+      "source": "./src/api/thread-files.ts",
+      "types": "./src/api/thread-files.ts",
+      "default": "./src/api/thread-files.ts"
+    },
+    "./thread-sections": {
+      "source": "./src/api/thread-sections.ts",
+      "types": "./src/api/thread-sections.ts",
+      "default": "./src/api/thread-sections.ts"
+    },
+    "./thread-tabs": {
+      "source": "./src/api/thread-tabs.ts",
+      "types": "./src/api/thread-tabs.ts",
+      "default": "./src/api/thread-tabs.ts"
+    },
+    "./thread-timeline-delta": {
+      "source": "./src/thread-timeline-delta.ts",
+      "types": "./src/thread-timeline-delta.ts",
+      "default": "./src/thread-timeline-delta.ts"
     }
   },
   "types": "./src/index.ts",

@@ -28,7 +28,7 @@ import type {
   WorkspaceSearchPathListResponse,
   WorkspaceFileListResponse,
 } from "@bb/server-contract";
-import { uploadedPromptAttachmentSchema } from "@bb/server-contract";
+import { uploadedPromptAttachmentSchema } from "@bb/server-contract/prompt-attachments";
 import type {
   ProjectExecutionDefaults,
   ProjectSource,

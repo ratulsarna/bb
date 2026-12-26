@@ -28,10 +28,8 @@ import {
   QueryClientContext,
   type QueryClient,
 } from "@tanstack/react-query";
-import {
-  THREAD_MENTION_RESOLVE_MAX_IDS,
-  type ThreadResponse,
-} from "@bb/server-contract";
+import { THREAD_MENTION_RESOLVE_MAX_IDS } from "@bb/server-contract/thread-constants";
+import type { ThreadResponse } from "@bb/server-contract";
 import { PromptMentionPill } from "@/components/thread/timeline/ConversationMessageMentions";
 import { useThread } from "@/hooks/queries/thread-queries";
 import { threadQueryKey } from "@/hooks/queries/query-keys";

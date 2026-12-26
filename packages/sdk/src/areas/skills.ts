@@ -7,17 +7,19 @@ import {
   registryRepositoryStarsSchema,
   registrySkillSchema,
   registrySkillsPageSchema,
-  type DeleteSkillRequest,
   type RegistryRepositoryStars,
   type RegistrySkill,
   type RegistrySkillDetail,
   type RegistrySkillEntriesResponse,
   type RegistrySkillInstallResponse,
   type RegistrySkillsPage,
-  type SkillContentResponse,
-  type SkillFilesResponse,
-  type SkillListResponse,
-  type SkillSummary,
+} from "@bb/server-contract/skills";
+import type {
+  DeleteSkillRequest,
+  SkillContentResponse,
+  SkillFilesResponse,
+  SkillListResponse,
+  SkillSummary,
 } from "@bb/server-contract";
 import { waitForJob } from "../job-wait.js";
 import { signalRequestArgs, type CreateSdkAreaArgs } from "./common.js";

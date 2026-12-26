@@ -4,7 +4,7 @@ import {
   type ServerMoveMode,
   type ServerMoveStepId,
 } from "@bb/domain";
-import { BbHttpError, type BbSdk } from "@bb/sdk";
+import { BbHttpError, type BbSdkAreas } from "@bb/sdk";
 import {
   serverMoveCheckItemSchema,
   type ServerMoveCheckItem,
@@ -15,7 +15,7 @@ import {
   type ServerMoveStatusResponse,
   type ServerMoveStep,
   type ServerMoveStepStatus,
-} from "@bb/server-contract";
+} from "@bb/server-contract/server-move";
 import { z } from "zod";
 import { CliExitError } from "../action.js";
 import { getErrorMessage } from "./helpers.js";
@@ -66,7 +66,7 @@ export type ServerMoveFollowOutcome =
   | { kind: "ended"; status: ServerMoveStatus };
 
 export interface FollowServerMoveArgs {
-  sdk: BbSdk;
+  sdk: BbSdkAreas;
   initial: ServerMoveStatus;
   signal: AbortSignal;
   report: (line: string) => void;

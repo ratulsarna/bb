@@ -3,7 +3,7 @@ import {
   type PromptInput,
   type PromptTextMention,
 } from "@bb/domain";
-import { uploadedPromptAttachmentSchema } from "@bb/server-contract";
+import { uploadedPromptAttachmentSchema } from "@bb/server-contract/prompt-attachments";
 import { z } from "zod";
 
 const draftAttachmentFields = uploadedPromptAttachmentSchema

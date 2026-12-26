@@ -14,7 +14,7 @@ import {
   type RedeemAccessPairingResponse,
   type RevokeAccessCredentialResponse,
   type SetRequireSignInResponse,
-} from "@bb/server-contract";
+} from "@bb/server-contract/access";
 import type { DpopSigner } from "../dpop.js";
 import { signalRequestArgs, type CreateSdkAreaArgs } from "./common.js";
 
