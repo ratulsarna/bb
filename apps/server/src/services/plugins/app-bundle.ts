@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import semver from "semver";
 import { PLUGIN_SDK_MAJOR } from "@bb/domain";
 import {
@@ -61,6 +62,7 @@ interface PluginAppState {
 interface PluginCssBytes {
   original: Buffer;
   withoutHostTailwind: Buffer;
+  withoutHostUtilities: Buffer | null;
 }
 
 interface PluginAppChunk {
@@ -74,6 +76,7 @@ interface PluginAppAssets {
   css: PluginCssBytes | null;
   ownedRootCss: PluginCssBytes | null;
   pluginAttributeCss: PluginCssBytes | null;
+  hostStylesheetId: string | null;
   hash: string;
 }
 
@@ -81,8 +84,10 @@ export type PluginCssScope = "legacy" | "owned-root" | "plugin-attribute";
 
 export interface PluginAppAsset {
   hash: string;
+  hostStylesheetId?: string | null;
   read(options: {
     hostTailwind: boolean;
+    hostCss?: string | undefined;
     scope: PluginCssScope;
   }): Promise<Buffer>;
 }
@@ -98,7 +103,8 @@ export function pluginAppAsset(
     ? undefined
     : {
         hash: assets.hash,
-        read: async ({ hostTailwind, scope }) => {
+        hostStylesheetId: assets.hostStylesheetId,
+        read: async ({ hostTailwind, hostCss, scope }) => {
           const ownedRoot = assets.ownedRootCss ?? css;
           const selected =
             scope === "plugin-attribute"
@@ -106,9 +112,15 @@ export function pluginAppAsset(
               : scope === "owned-root"
                 ? ownedRoot
                 : css;
-          return hostTailwind
-            ? selected.withoutHostTailwind
-            : selected.original;
+          if (!hostTailwind) return selected.original;
+          if (
+            selected.withoutHostUtilities !== null &&
+            assets.hostStylesheetId !== null &&
+            hostCss === assets.hostStylesheetId
+          ) {
+            return selected.withoutHostUtilities;
+          }
+          return selected.withoutHostTailwind;
         },
       };
 }
@@ -460,12 +472,91 @@ function transformCss(
     withoutHostTailwind: Buffer.from(
       transform(css.withoutHostTailwind.toString("utf8")),
     ),
+    withoutHostUtilities:
+      css.withoutHostUtilities === null
+        ? null
+        : Buffer.from(transform(css.withoutHostUtilities.toString("utf8"))),
   };
+}
+
+const HOST_STYLESHEET_LINK_PATTERN =
+  /<link\b[^>]*\brel=(?:"stylesheet"|'stylesheet'|stylesheet)[^>]*\bhref=(?:"([^"]+)"|'([^']+)')|<link\b[^>]*\bhref=(?:"([^"]+)"|'([^']+)')[^>]*\brel=(?:"stylesheet"|'stylesheet'|stylesheet)/iu;
+
+export interface HostAppUtilitiesCss {
+  css: string;
+  stylesheetId: string;
+}
+
+let cachedDefaultHostUtilitiesCss: Promise<HostAppUtilitiesCss | null> | null =
+  null;
+let hostUtilitiesCssOverrideForTest: HostAppUtilitiesCss | null | undefined =
+  undefined;
+
+function defaultAppDistCandidates(): string[] {
+  const selfDir = dirname(fileURLToPath(import.meta.url));
+  return [
+    resolve(selfDir, "../../app/dist"),
+    resolve(selfDir, "../../../../app/dist"),
+  ];
+}
+
+export async function readHostAppUtilitiesCss(
+  appDistDir: string,
+): Promise<HostAppUtilitiesCss | null> {
+  const root = resolve(appDistDir);
+  let html: string;
+  try {
+    html = await readFile(join(root, "index.html"), "utf8");
+  } catch {
+    return null;
+  }
+  const match = HOST_STYLESHEET_LINK_PATTERN.exec(html);
+  const href = match?.[1] ?? match?.[2] ?? match?.[3] ?? match?.[4];
+  if (href === undefined || !href.endsWith(".css")) return null;
+  const trimmedHref = href.replace(/^\/+/, "");
+  const cssPath = resolve(root, trimmedHref);
+  const rel = relative(root, cssPath);
+  if (rel.startsWith("..") || rel.length === 0) return null;
+  try {
+    const css = await readFile(cssPath, "utf8");
+    return { css, stylesheetId: basename(cssPath) };
+  } catch {
+    return null;
+  }
+}
+
+async function resolveDefaultHostAppUtilitiesCss(): Promise<HostAppUtilitiesCss | null> {
+  if (hostUtilitiesCssOverrideForTest !== undefined) {
+    return hostUtilitiesCssOverrideForTest;
+  }
+  if (process.env.NODE_ENV !== "production") return null;
+  if (cachedDefaultHostUtilitiesCss === null) {
+    cachedDefaultHostUtilitiesCss = (async () => {
+      for (const candidate of defaultAppDistCandidates()) {
+        const result = await readHostAppUtilitiesCss(candidate);
+        if (result !== null) return result;
+      }
+      return null;
+    })();
+  }
+  return cachedDefaultHostUtilitiesCss;
+}
+
+export function setHostAppUtilitiesCssOverrideForTest(
+  value: HostAppUtilitiesCss | null | undefined,
+): void {
+  hostUtilitiesCssOverrideForTest = value;
+  cachedDefaultHostUtilitiesCss = null;
+}
+
+export interface LoadPluginAppBundleOptions {
+  hostUtilities?: HostAppUtilitiesCss | null;
 }
 
 export async function loadPluginAppBundle(
   pluginId: string,
   rootDir: string,
+  options?: LoadPluginAppBundleOptions,
 ): Promise<PluginAppBundleSnapshot> {
   const distDir = join(rootDir, "dist");
   const jsPath = join(distDir, "app.js");
@@ -500,14 +591,28 @@ export async function loadPluginAppBundle(
       return { state: { hasApp: true, bundle: null }, assets: null };
     }
   }
+  const hostUtilities =
+    options?.hostUtilities !== undefined
+      ? options.hostUtilities
+      : await resolveDefaultHostAppUtilitiesCss();
+  const hostStylesheetId = hostUtilities?.stylesheetId ?? null;
   let css: PluginAppAssets["css"];
   try {
     const original = await readFile(cssPath);
+    const originalText = original.toString("utf8");
     css = {
       original,
-      withoutHostTailwind: Buffer.from(
-        dropHostProvidedTailwind(original.toString("utf8")),
-      ),
+      withoutHostTailwind: Buffer.from(dropHostProvidedTailwind(originalText)),
+      withoutHostUtilities:
+        hostUtilities === null
+          ? null
+          : Buffer.from(
+              dropHostProvidedTailwind(
+                originalText,
+                undefined,
+                hostUtilities.css,
+              ),
+            ),
     };
   } catch {
     css = null;
@@ -532,6 +637,12 @@ export async function loadPluginAppBundle(
     if (variant === null) continue;
     hasher.update(variant.original);
     hasher.update(variant.withoutHostTailwind);
+    if (variant.withoutHostUtilities !== null) {
+      hasher.update(variant.withoutHostUtilities);
+    }
+  }
+  if (hostStylesheetId !== null) {
+    hasher.update(hostStylesheetId);
   }
   hasher.update(metaRaw);
   hasher.update(pluginId);
@@ -572,6 +683,7 @@ export async function loadPluginAppBundle(
       css,
       ownedRootCss,
       pluginAttributeCss,
+      hostStylesheetId,
       hash,
     },
   };

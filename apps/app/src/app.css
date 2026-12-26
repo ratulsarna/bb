@@ -106,10 +106,24 @@
     padding-bottom: 0.5rem;
   }
 
+  :root,
+  .light,
+  .dark {
+    --bb-scrollbar-thumb: color-mix(
+      in oklab,
+      var(--foreground) 20%,
+      transparent
+    );
+    --bb-scrollbar-thumb-hover: color-mix(
+      in oklab,
+      var(--foreground) 40%,
+      transparent
+    );
+    scrollbar-color: var(--bb-scrollbar-thumb) transparent;
+  }
+
   * {
     scrollbar-width: thin;
-    scrollbar-color: color-mix(in oklab, var(--foreground) 20%, transparent)
-      transparent;
   }
 
   @media (hover: hover) and (pointer: fine) {
@@ -124,12 +138,12 @@
     }
 
     *::-webkit-scrollbar-thumb {
-      background-color: color-mix(in oklab, var(--foreground) 20%, transparent);
+      background-color: var(--bb-scrollbar-thumb);
       border-radius: 9999px;
     }
 
     *::-webkit-scrollbar-thumb:hover {
-      background-color: color-mix(in oklab, var(--foreground) 40%, transparent);
+      background-color: var(--bb-scrollbar-thumb-hover);
     }
   }
 
@@ -495,10 +509,18 @@
     scrollbar-color: transparent transparent;
   }
 
+  :where(
+      .thread-scrollbar,
+      .transient-scrollbar,
+      [data-vaul-drawer-direction] [data-sidebar="content"]
+    )
+    > * {
+    scrollbar-color: var(--bb-scrollbar-thumb) transparent;
+  }
+
   .thread-scrollbar[data-scrollbar-scrolling="true"],
   .transient-scrollbar[data-scrollbar-scrolling="true"] {
-    scrollbar-color: color-mix(in oklab, var(--foreground) 20%, transparent)
-      transparent;
+    scrollbar-color: var(--bb-scrollbar-thumb) transparent;
   }
 
   @media (hover: hover) and (pointer: fine) {
@@ -511,12 +533,12 @@
 
     .thread-scrollbar[data-scrollbar-scrolling="true"]::-webkit-scrollbar-thumb,
     .transient-scrollbar[data-scrollbar-scrolling="true"]::-webkit-scrollbar-thumb {
-      background-color: color-mix(in oklab, var(--foreground) 20%, transparent);
+      background-color: var(--bb-scrollbar-thumb);
     }
 
     .thread-scrollbar[data-scrollbar-scrolling="true"]::-webkit-scrollbar-thumb:hover,
     .transient-scrollbar[data-scrollbar-scrolling="true"]::-webkit-scrollbar-thumb:hover {
-      background-color: color-mix(in oklab, var(--foreground) 40%, transparent);
+      background-color: var(--bb-scrollbar-thumb-hover);
     }
   }
 
@@ -545,18 +567,17 @@
     }
 
     [data-vaul-drawer-direction] [data-sidebar="content"]:hover {
-      scrollbar-color: color-mix(in oklab, var(--foreground) 20%, transparent)
-        transparent;
+      scrollbar-color: var(--bb-scrollbar-thumb) transparent;
     }
 
     [data-vaul-drawer-direction]
       [data-sidebar="content"]:hover::-webkit-scrollbar-thumb {
-      background-color: color-mix(in oklab, var(--foreground) 20%, transparent);
+      background-color: var(--bb-scrollbar-thumb);
     }
 
     [data-vaul-drawer-direction]
       [data-sidebar="content"]:hover::-webkit-scrollbar-thumb:hover {
-      background-color: color-mix(in oklab, var(--foreground) 40%, transparent);
+      background-color: var(--bb-scrollbar-thumb-hover);
     }
   }
 
@@ -586,14 +607,14 @@
     }
 
     .persistent-scrollbar::-webkit-scrollbar-thumb {
-      background-color: color-mix(in oklab, var(--foreground) 20%, transparent);
+      background-color: var(--bb-scrollbar-thumb);
       border-radius: 9999px;
       border: 2px solid transparent;
       background-clip: padding-box;
     }
 
     .persistent-scrollbar::-webkit-scrollbar-thumb:hover {
-      background-color: color-mix(in oklab, var(--foreground) 40%, transparent);
+      background-color: var(--bb-scrollbar-thumb-hover);
     }
   }
 }

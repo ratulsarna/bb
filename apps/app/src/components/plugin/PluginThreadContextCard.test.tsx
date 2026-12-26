@@ -549,6 +549,19 @@ describe("thread context card", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open diff" }));
     expect(screen.queryByRole("group", { name: "Thread context" })).toBeNull();
   });
+
+  it("uses bounded child-combinator :has() selectors rather than unbounded descendant scans", () => {
+    const view = renderPane({ paneWidth: 1600 });
+    const classes = [...view.container.querySelectorAll("[class]")]
+      .map((element) => element.getAttribute("class") ?? "")
+      .join(" ");
+    expect(classes).toContain(
+      "[data-thread-context-card-body]>[data-bb-plugin-root]>:not([data-bb-plugin-root]),[data-thread-context-card-body]>:not([data-bb-plugin-root])",
+    );
+    expect(classes).not.toContain(
+      "[data-thread-context-card-body]_:not([data-bb-plugin-root])",
+    );
+  });
 });
 
 function registerSection(

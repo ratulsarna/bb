@@ -638,18 +638,25 @@ export function registerPluginRoutes(
     const hostTailwind =
       spec.kind === "css" &&
       context.req.query("host-tailwind") === HOST_TAILWIND_VERSION;
+    const hostCss =
+      spec.kind === "css" ? context.req.query("host-css") : undefined;
+    const hostUtilitiesMatched =
+      hostTailwind &&
+      hostCss !== undefined &&
+      asset.hostStylesheetId != null &&
+      hostCss === asset.hostStylesheetId;
     const scope =
       spec.kind === "css"
         ? pluginCssScope(context.req.query("css-scope"))
         : "legacy";
     let bytes: Buffer;
     try {
-      bytes = await asset.read({ hostTailwind, scope });
+      bytes = await asset.read({ hostTailwind, hostCss, scope });
     } catch {
       return context.json({ ok: false, error: "bundle file missing" }, 404);
     }
     return appAssetResponse(context, bytes, {
-      assetKey: `${hash}:${spec.kind}:${hostTailwind}:${scope}`,
+      assetKey: `${hash}:${spec.kind}:${hostTailwind}:${hostUtilitiesMatched}:${scope}`,
       cache: appAssetCompressionCache,
       contentType: spec.contentType,
       cacheControl: "public, max-age=31536000, immutable",
@@ -731,13 +738,20 @@ export function registerPluginRoutes(
     const hostTailwind =
       spec.kind === "css" &&
       context.req.query("host-tailwind") === HOST_TAILWIND_VERSION;
+    const hostCss =
+      spec.kind === "css" ? context.req.query("host-css") : undefined;
+    const hostUtilitiesMatched =
+      hostTailwind &&
+      hostCss !== undefined &&
+      asset.hostStylesheetId != null &&
+      hostCss === asset.hostStylesheetId;
     const scope =
       spec.kind === "css"
         ? pluginCssScope(context.req.query("css-scope"))
         : "legacy";
     let bytes: Buffer;
     try {
-      bytes = await asset.read({ hostTailwind, scope });
+      bytes = await asset.read({ hostTailwind, hostCss, scope });
     } catch {
       return context.json({ ok: false, error: "bundle file missing" }, 404);
     }
@@ -746,7 +760,7 @@ export function registerPluginRoutes(
       asset.hash,
     );
     return appAssetResponse(context, bytes, {
-      assetKey: `${context.req.param("id")}:${spec.kind}:${hostTailwind}:${scope}`,
+      assetKey: `${context.req.param("id")}:${spec.kind}:${hostTailwind}:${hostUtilitiesMatched}:${scope}`,
       cache: appAssetCompressionCache,
       contentType: spec.contentType,
       cacheControl,

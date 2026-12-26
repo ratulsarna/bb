@@ -216,13 +216,13 @@ export function useThreadContextCardTranscriptCenteredMinWidth():
 }
 
 const EMPTY_BLOCK_CLASS =
-  "[&:not(:has([data-thread-context-card-body]_:not([data-bb-plugin-root])))]:hidden";
+  "[&:not(:has([data-thread-context-card-body]>[data-bb-plugin-root]>:not([data-bb-plugin-root]),[data-thread-context-card-body]>:not([data-bb-plugin-root])))]:hidden";
 
 const SECTION_DIVIDER_CLASS =
-  "[:is([data-thread-context-card-rows],[data-thread-context-card-section]):has([data-thread-context-card-body]_:not([data-bb-plugin-root]))~&]:mt-2 [:is([data-thread-context-card-rows],[data-thread-context-card-section]):has([data-thread-context-card-body]_:not([data-bb-plugin-root]))~&]:border-t [:is([data-thread-context-card-rows],[data-thread-context-card-section]):has([data-thread-context-card-body]_:not([data-bb-plugin-root]))~&]:border-border [:is([data-thread-context-card-rows],[data-thread-context-card-section]):has([data-thread-context-card-body]_:not([data-bb-plugin-root]))~&]:pt-2";
+  "[:is([data-thread-context-card-rows],[data-thread-context-card-section]):has([data-thread-context-card-body]>[data-bb-plugin-root]>:not([data-bb-plugin-root]),[data-thread-context-card-body]>:not([data-bb-plugin-root]))~&]:mt-2 [:is([data-thread-context-card-rows],[data-thread-context-card-section]):has([data-thread-context-card-body]>[data-bb-plugin-root]>:not([data-bb-plugin-root]),[data-thread-context-card-body]>:not([data-bb-plugin-root]))~&]:border-t [:is([data-thread-context-card-rows],[data-thread-context-card-section]):has([data-thread-context-card-body]>[data-bb-plugin-root]>:not([data-bb-plugin-root]),[data-thread-context-card-body]>:not([data-bb-plugin-root]))~&]:border-border [:is([data-thread-context-card-rows],[data-thread-context-card-section]):has([data-thread-context-card-body]>[data-bb-plugin-root]>:not([data-bb-plugin-root]),[data-thread-context-card-body]>:not([data-bb-plugin-root]))~&]:pt-2";
 
 const SHOW_EMPTY_STATE_CLASS =
-  "contents [&:not(:has([data-thread-context-card-body]_:not([data-bb-plugin-root])))>[data-thread-context-card-empty]]:flex";
+  "contents [&:not(:has([data-thread-context-card-body]>[data-bb-plugin-root]>:not([data-bb-plugin-root]),[data-thread-context-card-body]>:not([data-bb-plugin-root])))>[data-thread-context-card-empty]]:flex";
 
 const LEGACY_FRAME_SCOPE = { kind: "legacyFrame" } as const;
 
@@ -343,7 +343,7 @@ const CARD_CLASS =
   "overflow-y-auto overflow-x-hidden rounded-md border border-border bg-popover p-2 text-popover-foreground";
 
 const EMPTY_CARD_FADE_CLASS =
-  "[&:not(:has([data-thread-context-card-body]_:not([data-bb-plugin-root])))]:animate-in [&:not(:has([data-thread-context-card-body]_:not([data-bb-plugin-root])))]:fade-in-0 [&:not(:has([data-thread-context-card-body]_:not([data-bb-plugin-root])))]:fill-mode-backwards [&:not(:has([data-thread-context-card-body]_:not([data-bb-plugin-root])))]:delay-1000 [&:not(:has([data-thread-context-card-body]_:not([data-bb-plugin-root])))]:duration-200";
+  "[&:not(:has([data-thread-context-card-body]>[data-bb-plugin-root]>:not([data-bb-plugin-root]),[data-thread-context-card-body]>:not([data-bb-plugin-root])))]:animate-in [&:not(:has([data-thread-context-card-body]>[data-bb-plugin-root]>:not([data-bb-plugin-root]),[data-thread-context-card-body]>:not([data-bb-plugin-root])))]:fade-in-0 [&:not(:has([data-thread-context-card-body]>[data-bb-plugin-root]>:not([data-bb-plugin-root]),[data-thread-context-card-body]>:not([data-bb-plugin-root])))]:fill-mode-backwards [&:not(:has([data-thread-context-card-body]>[data-bb-plugin-root]>:not([data-bb-plugin-root]),[data-thread-context-card-body]>:not([data-bb-plugin-root])))]:delay-1000 [&:not(:has([data-thread-context-card-body]>[data-bb-plugin-root]>:not([data-bb-plugin-root]),[data-thread-context-card-body]>:not([data-bb-plugin-root])))]:duration-200";
 
 export function ThreadContextCard() {
   const state = usePaneState();

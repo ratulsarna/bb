@@ -81,15 +81,18 @@ function ThreadInfoBody(props: ExperimentalThreadInfoProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <ThreadInfoCard>
-        <div className="flex min-w-0 flex-col [&_[data-info-section]]:mt-3 [&_[data-info-section]]:border-t [&_[data-info-section]]:border-border [&_[data-info-section]]:pt-3">
-          <div className="flex min-w-0 flex-col gap-1.5 [&:not(:has(dt))]:hidden [:not(:has([data-info-section]))>&]:border-b [:not(:has([data-info-section]))>&]:border-border [:not(:has([data-info-section]))>&]:pb-3">
+        <div
+          data-thread-info-body=""
+          className="flex min-w-0 flex-col [&_[data-info-section]]:mt-3 [&_[data-info-section]]:border-t [&_[data-info-section]]:border-border [&_[data-info-section]]:pt-3"
+        >
+          <div className="flex min-w-0 flex-col gap-1.5 [&:not(:has(dt))]:hidden [[data-thread-info-body]:not(:has([data-info-section]))>&]:border-b [[data-thread-info-body]:not(:has([data-info-section]))>&]:border-border [[data-thread-info-body]:not(:has([data-info-section]))>&]:pb-3">
             <ThreadInfoRows {...props} />
           </div>
           <ThreadInfoSections {...props} />
-          <div className="hidden flex-col gap-1.5 [:has([data-thread-info-pending]):not(:has(dt)):not(:has([data-info-section]))>&]:flex">
+          <div className="hidden flex-col gap-1.5 [[data-thread-info-body]:has([data-thread-info-pending]):not(:has(dt)):not(:has([data-info-section]))>&]:flex">
             {SKELETON_ROWS}
           </div>
-          <p className="hidden text-sm text-muted-foreground [:not(:has(dt)):not(:has([data-info-section])):not(:has([data-thread-info-pending]))>&]:block">
+          <p className="hidden text-sm text-muted-foreground [[data-thread-info-body]:not(:has(dt)):not(:has([data-info-section])):not(:has([data-thread-info-pending]))>&]:block">
             {NO_DETAILS_MESSAGE}
           </p>
         </div>
