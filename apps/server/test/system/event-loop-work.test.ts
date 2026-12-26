@@ -231,4 +231,56 @@ describe("event loop work attribution", () => {
       longestSynchronousWorkWallMs: null,
     });
   });
+
+  it("avoids per-call process.resourceUsage syscalls on fast and nested frames while still attributing slow frames", () => {
+    const resourceUsageSpy = vi.spyOn(process, "resourceUsage");
+    const threadCpuSpy = vi.spyOn(process, "threadCpuUsage");
+    try {
+      runEventLoopWorkSync("fast:prime", () => undefined);
+      const callsAfterPrime = resourceUsageSpy.mock.calls.length;
+      expect(callsAfterPrime).toBe(1);
+
+      for (let i = 0; i < 500; i += 1) {
+        runEventLoopWorkSync("fast:top-level", () => i);
+      }
+      expect(resourceUsageSpy.mock.calls.length).toBeLessThanOrEqual(
+        callsAfterPrime + 1,
+      );
+
+      const beforeNestedResourceCalls = resourceUsageSpy.mock.calls.length;
+      const beforeNestedCpuCalls = threadCpuSpy.mock.calls.length;
+      runEventLoopWorkSync("outer:fast-batch", () => {
+        for (let i = 0; i < 200; i += 1) {
+          runEventLoopWorkSync("db:get SELECT 1", () => i);
+        }
+      });
+      expect(resourceUsageSpy.mock.calls.length).toBeLessThanOrEqual(
+        beforeNestedResourceCalls + 1,
+      );
+      expect(threadCpuSpy.mock.calls.length).toBeLessThanOrEqual(
+        beforeNestedCpuCalls + 2,
+      );
+
+      runEventLoopWorkSync("ws:daemon slow-after-burst", () => {
+        slowHostRename(db);
+      });
+      const snapshot = takeEventLoopWorkWindowSnapshot();
+      expect(snapshot.longestSynchronousWork).toBe(
+        'ws:daemon slow-after-burst > db:transaction immediate: update "hosts" set "name" = ? where "hosts"."id" = ? > db:get SELECT block_main_thread()',
+      );
+      expect(snapshot.longestSynchronousWorkWallMs).toBeGreaterThanOrEqual(
+        BLOCK_MS - 5,
+      );
+      expect(snapshot.longestSynchronousWorkCpuMs).toEqual(expect.any(Number));
+      expect(snapshot.longestSynchronousWorkVoluntaryContextSwitches).toEqual(
+        expect.any(Number),
+      );
+      expect(snapshot.longestSynchronousWorkInvoluntaryContextSwitches).toEqual(
+        expect.any(Number),
+      );
+    } finally {
+      resourceUsageSpy.mockRestore();
+      threadCpuSpy.mockRestore();
+    }
+  });
 });

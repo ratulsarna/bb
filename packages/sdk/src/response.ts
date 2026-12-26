@@ -6,6 +6,7 @@ export const DEFAULT_BB_REQUEST_TIMEOUT_MS = 75_000;
 export type FetchImplementation = typeof fetch;
 
 export interface RequestTimeoutFetchOptions {
+  fetch?: FetchImplementation;
   timeoutMs: number;
 }
 
@@ -90,7 +91,11 @@ export function createRequestTimeoutFetch(
     };
 
     try {
-      const response = await fetch(input, { ...init, signal: requestSignal });
+      const executeFetch = options.fetch ?? fetch;
+      const response = await executeFetch(input, {
+        ...init,
+        signal: requestSignal,
+      });
       return wrapRequestTimeoutResponse({ context, response });
     } catch (error) {
       if (isRequestTimeoutError(context, error)) {
@@ -130,11 +135,40 @@ export async function resolveResponse<TResponse extends SdkResponseLike>(
   return response;
 }
 
+function raceWithAbortSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  onAbort?: () => void,
+): Promise<T> {
+  if (signal.aborted) {
+    onAbort?.();
+    void promise.catch(() => undefined);
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const handleAbort = (): void => {
+      onAbort?.();
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", handleAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", handleAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", handleAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 async function readResponseBodyWithTimeoutMapping<TBody>(
   args: ReadResponseBodyWithTimeoutMappingArgs<TBody>,
 ): Promise<TBody> {
   try {
-    return await args.read();
+    return await raceWithAbortSignal(args.read(), args.context.requestSignal);
   } catch (error) {
     if (isRequestTimeoutError(args.context, error)) {
       throw new BbRequestTimeoutError(args.context.timeoutMs);
@@ -199,7 +233,16 @@ function wrapRequestTimeoutBody(
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
-        const result = await getReader().read();
+        const currentReader = getReader();
+        const result = await raceWithAbortSignal(
+          currentReader.read(),
+          args.context.requestSignal,
+          () => {
+            void currentReader
+              .cancel(args.context.requestSignal.reason)
+              .catch(() => undefined);
+          },
+        );
         if (result.done) {
           controller.close();
           return;
