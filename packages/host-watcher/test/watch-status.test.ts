@@ -937,6 +937,26 @@ describe("watchWorkspaceStatus", () => {
         "**/node_modules/**",
         "**/.cache/**",
         "**/__pycache__/**",
+        `**/{${[
+          "dist",
+          "build",
+          ".next",
+          ".turbo",
+          "target",
+          ".venv",
+          "venv",
+          "vendor",
+          "coverage",
+          "out",
+          ".nuxt",
+          ".svelte-kit",
+          ".parcel-cache",
+          ".gradle",
+          ".pytest_cache",
+          ".mypy_cache",
+          ".ruff_cache",
+          ".tox",
+        ].join(",")}}/**`,
       ]);
     } finally {
       await stopWatching();

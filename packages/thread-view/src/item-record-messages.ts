@@ -269,7 +269,10 @@ export function collectItemRecordMessages(
       };
       record.formatted = formatted;
     }
-    messages.push(...formatted.messages);
+    const formattedMessages = formatted.messages;
+    for (let index = 0; index < formattedMessages.length; index += 1) {
+      messages.push(formattedMessages[index]!);
+    }
   }
   return messages;
 }

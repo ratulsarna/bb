@@ -7,8 +7,27 @@ import { haveCompatibleEventProjectionMessageScope } from "./message-scope.js";
 
 export function normalizeProvisioningFailures(
   events: readonly ThreadEventWithMeta[],
-  messages: readonly EventProjectionMessage[],
+  messages: EventProjectionMessage[],
 ): EventProjectionMessage[] {
+  let hasProvisioningFailureError = false;
+  let hasProvisioningOperation = false;
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index]!;
+    if (
+      message.kind === "error" &&
+      message.systemErrorCode === "thread_provisioning_failed"
+    ) {
+      hasProvisioningFailureError = true;
+    } else if (message.kind === "operation" && message.provisioning) {
+      hasProvisioningOperation = true;
+    }
+    if (hasProvisioningFailureError && hasProvisioningOperation) {
+      break;
+    }
+  }
+  if (!hasProvisioningFailureError || !hasProvisioningOperation) {
+    return messages;
+  }
   const operationsByIdentity = new Map<
     string,
     EventProjectionOperationMessage

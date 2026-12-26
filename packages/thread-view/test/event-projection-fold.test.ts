@@ -6,6 +6,12 @@ import {
   startThreadTimelineProjectionFold,
   type ThreadEventWithMeta,
 } from "../src/index.js";
+import {
+  buildEventProjection,
+  finishEventProjectionFold,
+  startEventProjectionFold,
+} from "../src/build-event-projection.js";
+import type { BuildEventProjectionOptions } from "../src/event-projection-types.js";
 import { EMPTY_ACCEPTED_CLIENT_REQUEST_CONTEXT } from "../src/accepted-client-request-context.js";
 import {
   createTimelineEventFactory,
@@ -195,5 +201,132 @@ describe("event projection fold", () => {
     expect(resumeEventProjectionFold(fold, [nextTurn!])).toBe(false);
     expect(resumeEventProjectionFold(fold, [events[0]!])).toBe(false);
     expect(fold.events).toHaveLength(2);
+  });
+
+  it("never calls structuredClone when finishing interrupted or idle folds", () => {
+    const { events, resumableFrom } = streamingTurn("interrupted");
+    const activeFold = startThreadTimelineProjectionFold({
+      acceptedClientRequestContext: EMPTY_ACCEPTED_CLIENT_REQUEST_CONTEXT,
+      events: events.slice(0, resumableFrom),
+      options,
+    });
+    expect(
+      resumeEventProjectionFold(activeFold, events.slice(resumableFrom)),
+    ).toBe(true);
+
+    const idleOptions: BuildEventProjectionOptions = {
+      includeDiagnosticOperations: false,
+      threadName: "",
+      threadStatus: "idle",
+      turnMessageDetail: "full",
+    };
+    const idleFold = startEventProjectionFold(events, idleOptions);
+
+    const clone = vi.spyOn(globalThis, "structuredClone");
+    try {
+      expect(build(events, activeFold)).toEqual(build(events));
+      expect(finishEventProjectionFold(idleFold, events)).toEqual(
+        buildEventProjection(events, idleOptions),
+      );
+      expect(clone).not.toHaveBeenCalled();
+    } finally {
+      clone.mockRestore();
+    }
+  });
+
+  it("keeps fold state and previous projections immutable across repeated finish and resume calls", () => {
+    const event = createTimelineEventFactory({ threadId: "thread-1" });
+    const initialRows: ThreadEventRow[] = [
+      event.threadProvisioning({
+        provisioningId: "prov-1",
+        environmentId: "env-1",
+        status: "failed",
+        entries: [],
+      }),
+      event.systemError({
+        code: "thread_provisioning_failed",
+        message: "Provisioning failed",
+        detail: "disk full",
+      }),
+      event.turnStarted({ turnId: "turn-1" }),
+      event.commandStarted({
+        command: "sleep 10",
+        itemId: "cmd-1",
+        turnId: "turn-1",
+      }),
+      event.fileChangeStarted({
+        itemId: "edit-1",
+        turnId: "turn-1",
+        changes: [{ path: "src/a.ts", kind: "update" }],
+      }),
+      event.permissionGrantLifecycle({
+        interactionId: "perm-1",
+        itemId: "cmd-1",
+        providerRequestId: "req-1",
+        turnId: "turn-1",
+      }),
+      event.turnCompleted({
+        status: "interrupted",
+        turnId: "turn-1",
+      }),
+      event.turnStarted({ turnId: "turn-2" }),
+      event.contextCompactionStarted({
+        itemId: "compact-1",
+        turnId: "turn-2",
+      }),
+    ];
+    const initialEvents = fromRows(initialRows);
+    const activeOptions: BuildEventProjectionOptions = {
+      includeDiagnosticOperations: false,
+      threadName: "Thread",
+      threadStatus: "active",
+      turnMessageDetail: "full",
+    };
+
+    const fold = startEventProjectionFold(initialEvents, activeOptions);
+    const foldSnapshotBefore = structuredClone({
+      messages: fold.state.messages,
+      pendingFinalizationByTurnId: fold.state.pendingFinalizationByTurnId,
+    });
+
+    const firstProjection = finishEventProjectionFold(fold, initialEvents);
+    const firstProjectionSnapshot = structuredClone(firstProjection);
+    expect(firstProjection).toEqual(
+      buildEventProjection(initialEvents, activeOptions),
+    );
+    expect({
+      messages: fold.state.messages,
+      pendingFinalizationByTurnId: fold.state.pendingFinalizationByTurnId,
+    }).toEqual(foldSnapshotBefore);
+
+    const secondProjection = finishEventProjectionFold(fold, initialEvents);
+    expect(secondProjection).toEqual(firstProjectionSnapshot);
+
+    const resumedRows: ThreadEventRow[] = [
+      ...initialRows,
+      event.contextCompactionCompleted({
+        itemId: "compact-1",
+        turnId: "turn-2",
+      }),
+      event.assistantCompleted({
+        itemId: "asst-2",
+        text: "Recovered",
+        turnId: "turn-2",
+      }),
+    ];
+    const resumedEvents = fromRows(resumedRows);
+    expect(
+      resumeEventProjectionFold(
+        fold,
+        resumedEvents.slice(initialEvents.length),
+      ),
+    ).toBe(true);
+
+    expect(firstProjection).toEqual(firstProjectionSnapshot);
+
+    const thirdProjection = finishEventProjectionFold(fold, resumedEvents);
+    expect(thirdProjection).toEqual(
+      buildEventProjection(resumedEvents, activeOptions),
+    );
   });
 });

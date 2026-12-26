@@ -235,17 +235,26 @@ function applyExternalUserBoundaries(
   delegatedTurnIds: ReadonlySet<string>,
   standaloneMessages: readonly EventProjectionMessage[],
 ): void {
-  const boundaries = [
-    ...standaloneMessages.map((message) => ({ message, turnId: null })),
-    ...[...turnsById]
-      .filter(([turnId]) => !delegatedTurnIds.has(turnId))
-      .flatMap(([turnId, draft]) =>
-        draft.messages.map((message) => ({ message, turnId })),
-      ),
-  ]
-    .filter(({ message }) => isVisibleRootUserMessage(message))
-    .map(({ message, turnId }) => ({ seq: message.sourceSeqStart, turnId }))
-    .sort((left, right) => left.seq - right.seq);
+  const boundaries: Array<{ seq: number; turnId: string | null }> = [];
+  for (let index = 0; index < standaloneMessages.length; index += 1) {
+    const message = standaloneMessages[index]!;
+    if (isVisibleRootUserMessage(message)) {
+      boundaries.push({ seq: message.sourceSeqStart, turnId: null });
+    }
+  }
+  for (const [turnId, draft] of turnsById) {
+    if (delegatedTurnIds.has(turnId)) {
+      continue;
+    }
+    const turnMessages = draft.messages;
+    for (let index = 0; index < turnMessages.length; index += 1) {
+      const message = turnMessages[index]!;
+      if (isVisibleRootUserMessage(message)) {
+        boundaries.push({ seq: message.sourceSeqStart, turnId });
+      }
+    }
+  }
+  boundaries.sort((left, right) => left.seq - right.seq);
   for (const [turnId, draft] of turnsById) {
     if (delegatedTurnIds.has(turnId)) continue;
     const boundarySeqs = new Set<number>();
@@ -400,6 +409,7 @@ export function groupEventProjectionTurns(
     args.delegatedTurnIds,
     args.messages,
   );
+  const standaloneMessages: EventProjectionMessage[] = [];
   for (const message of args.messages) {
     if (message.scope.kind === "thread") {
       const runningTurn = runningTurns.get(message);
@@ -407,6 +417,7 @@ export function groupEventProjectionTurns(
         addProjectionTurnMessage(runningTurn, message);
         continue;
       }
+      standaloneMessages.push(message);
       entryDrafts.push({
         kind: "projected-message",
         message,
@@ -430,9 +441,7 @@ export function groupEventProjectionTurns(
   applyExternalUserBoundaries(
     turnsById,
     args.delegatedTurnIds,
-    entryDrafts.flatMap((draft) =>
-      draft.kind === "projected-message" ? [draft.message] : [],
-    ),
+    standaloneMessages,
   );
 
   const orderedEntryDrafts = [...entryDrafts].sort((left, right) => {
