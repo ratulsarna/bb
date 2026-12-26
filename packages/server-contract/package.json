@@ -84,6 +84,11 @@
       "types": "./src/realtime.ts",
       "default": "./src/realtime.ts"
     },
+    "./realtime-client-parser": {
+      "source": "./src/realtime-client-parser.ts",
+      "types": "./src/realtime-client-parser.ts",
+      "default": "./src/realtime-client-parser.ts"
+    },
     "./server-move": {
       "source": "./src/api/server-move.ts",
       "types": "./src/api/server-move.ts",

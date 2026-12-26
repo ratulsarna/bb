@@ -1,9 +1,11 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import * as barrel from "../src/index.js";
 import * as client from "../src/api-client.js";
 import * as common from "../src/common.js";
 import * as errors from "../src/errors.js";
 import * as realtime from "../src/realtime.js";
+import * as realtimeClientParser from "../src/realtime-client-parser.js";
 import * as threadTimelineDelta from "../src/thread-timeline-delta.js";
 import * as access from "../src/api/access.js";
 import * as accessShell from "../src/api/access-shell.js";
@@ -91,5 +93,22 @@ describe("lean server-contract subpath exports", () => {
       threadCount.threadCountGroupBySchema,
     );
     expect(barrel.threadSectionSchema).toBe(threadSections.threadSectionSchema);
+  });
+
+  it("keeps realtime-client-parser free of runtime imports and Zod schemas", () => {
+    const source = readFileSync(
+      new URL("../src/realtime-client-parser.ts", import.meta.url),
+      "utf8",
+    );
+    const runtimeImports = [...source.matchAll(/^import\s+(?!type\b)/gm)];
+    expect(runtimeImports).toEqual([]);
+    expect(typeof realtimeClientParser.parseRealtimeMessage).toBe("function");
+    expect(typeof realtimeClientParser.parseChangedMessage).toBe("function");
+    expect(typeof realtimeClientParser.isValidRealtimeSubscriptionTarget).toBe(
+      "function",
+    );
+    expect(typeof realtimeClientParser.realtimeSubscriptionTargetKey).toBe(
+      "function",
+    );
   });
 });

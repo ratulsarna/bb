@@ -1,10 +1,12 @@
-import {
-  type ChangedMessage,
-  type ClientMessage,
-  type RealtimeSubscriptionTarget,
-  realtimeSubscriptionTargetKey,
+import type {
+  ChangedMessage,
+  ClientMessage,
+  RealtimeSubscriptionTarget,
 } from "@bb/domain";
-import { serverMessageLenientSchema } from "@bb/server-contract/realtime";
+import {
+  parseChangedMessage,
+  realtimeSubscriptionTargetKey,
+} from "@bb/server-contract/realtime-client-parser";
 import { resolveRealtimeUrl } from "./realtime-url.js";
 import type {
   BbRealtime,
@@ -517,7 +519,7 @@ export class BbRealtimeClient implements BbRealtime {
       return;
     }
 
-    const parseResult = serverMessageLenientSchema.safeParse(parsedMessage);
+    const parseResult = parseChangedMessage(parsedMessage);
     if (!parseResult.success) {
       console.error(
         "bb realtime ignored invalid websocket message",
