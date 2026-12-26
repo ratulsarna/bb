@@ -35,6 +35,7 @@ import {
   listItemEventSpansByItems,
   listLatestBackgroundTaskStateRowsByItemIds,
   listOpenTurnInputAcceptedRowsByThreadIds,
+  listLatestThreadStateEventRowsByKinds,
   listLatestThreadStateEventRowsByThreadIds,
   listLatestOpenBackgroundTaskStateRowsForThread,
   listOpenBackgroundTaskItemRowsForHost,
@@ -84,6 +85,8 @@ import {
   listArchivedThreadsPendingTeardown,
   listRuntimeHostThreadIds,
   listThreadsWithPendingInteractionState,
+  searchThreadsWithPendingInteractionState,
+  upsertThreadSearchSegments,
 } from "../src/data/threads.js";
 import {
   countTerminalSessions,
@@ -2358,6 +2361,122 @@ describe("slow query index plans", () => {
       /USING (?:COVERING )?INDEX events_thread_sequence_idx/u,
     );
     expect(details).not.toContain("USE TEMP B-TREE");
+
+    db.$client.close();
+  });
+
+  it("reuses the head-state cache inside read-only transactions without range rescans", () => {
+    const { db, thread } = setup();
+    insertEvents(
+      db,
+      noopNotifier,
+      Array.from({ length: 64 }, (_, index) => ({
+        data: JSON.stringify(
+          index === 0
+            ? {
+                objective: "Stay fast",
+                providerThreadId: "provider-thread-1",
+                status: "active",
+                threadId: thread.id,
+                timeUsedSeconds: 1,
+                tokenBudget: null,
+                tokensUsed: 10,
+              }
+            : { kind: "other-plugin/noise", payload: { index } },
+        ),
+        itemId: null,
+        itemKind: null,
+        parentToolCallId: null,
+        scope: threadScope(),
+        sequence: index + 1,
+        threadId: thread.id,
+        type:
+          index === 0
+            ? ("thread/goal/updated" as const)
+            : ("thread/extensionState/updated" as const),
+      })),
+    );
+
+    const kinds = ["provider-codex/goal", "provider/commands"];
+    const cold = db.transaction(() =>
+      listLatestThreadStateEventRowsByKinds(db, { threadId: thread.id, kinds }),
+    );
+    expect(cold.map((row) => row.sequence)).toEqual([1, 1]);
+
+    const warmStatements = captureStatements(db, () => {
+      const warm = db.transaction(() =>
+        listLatestThreadStateEventRowsByKinds(db, {
+          threadId: thread.id,
+          kinds,
+        }),
+      );
+      expect(warm.map((row) => row.sequence)).toEqual([1, 1]);
+    });
+    expect(
+      warmStatements.some(
+        (entry) =>
+          entry.sql.includes("events_thread_state_thread_sequence_idx") &&
+          entry.sql.includes('"sequence" > ?'),
+      ),
+    ).toBe(false);
+
+    db.$client.close();
+  });
+
+  it("short-circuits missing search tokens and joins rare candidates by rowid without modulo CTEs", () => {
+    const { db, project } = setup();
+    const rareThread = createThread(db, noopNotifier, {
+      createdByUserId: getOwnerUserId(db),
+      projectId: project.id,
+      providerId: "codex",
+      title: "Unique needle thread",
+    });
+    upsertThreadSearchSegments(db, {
+      segments: [
+        {
+          threadId: rareThread.id,
+          sourceKind: "user_message",
+          sourceKey: "event:1",
+          sourceSeq: 1,
+          text: "commonword rarerareneedle discussion",
+        },
+      ],
+    });
+
+    const missingStatements = captureStatements(db, () => {
+      const results = searchThreadsWithPendingInteractionState(db, {
+        query: "commonword absenttokenxyz",
+        limitPerGroup: 20,
+      });
+      expect(results.active.total).toBe(0);
+    });
+    expect(
+      missingStatements.some((entry) => entry.sql.includes("page_threads")),
+    ).toBe(false);
+
+    const rareStatements = captureStatements(db, () => {
+      const results = searchThreadsWithPendingInteractionState(db, {
+        query: "commonword rarerareneedle",
+        limitPerGroup: 20,
+      });
+      expect(results.active.results.map((r) => r.thread.id)).toEqual([
+        rareThread.id,
+      ]);
+    });
+    const searchSql = rareStatements.find((entry) =>
+      entry.sql.includes("page_threads"),
+    );
+    if (!searchSql) {
+      throw new Error("Expected main thread search SQL");
+    }
+    expect(searchSql.sql).not.toContain("%");
+    const details = queryPlanDetails({
+      db,
+      params: searchSql.params,
+      sql: searchSql.sql,
+    });
+    expect(details).toContain("SCAN hits VIRTUAL TABLE INDEX");
+    expect(details).toContain("USING INTEGER PRIMARY KEY (rowid=?)");
 
     db.$client.close();
   });

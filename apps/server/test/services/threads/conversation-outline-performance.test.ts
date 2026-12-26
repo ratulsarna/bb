@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { threadScope, turnScope, type Thread } from "@bb/domain";
 import {
   createProject,
@@ -18,8 +18,16 @@ import { createMigratedConnection } from "@bb/db/testing";
 import { eq } from "drizzle-orm";
 import {
   buildThreadConversationOutline,
+  buildThreadTimelineWithProfile,
+  getThreadMessage,
   loadThreadConversationOutline,
 } from "../../../src/services/threads/timeline.js";
+import {
+  clearStoredEventDecodeCache,
+  readStoredEventDecodeCacheSize,
+  setStoredEventDecodeCacheFreezeForTesting,
+} from "../../../src/services/threads/stored-event-decode-cache.js";
+import * as threadData from "../../../src/services/threads/thread-data.js";
 
 function setup(status: Thread["status"] = "starting") {
   const queries: SlowDbQueryLogFields[] = [];
@@ -343,5 +351,117 @@ describe("thread conversation outline performance", () => {
 
     expect(outline.items).toEqual([]);
     db.$client.close();
+  });
+
+  it("reuses decodeStoredEventRowCached across outline and message builds without mutating cached events", () => {
+    const { db, thread } = setup("active");
+    setStoredEventDecodeCacheFreezeForTesting(true);
+    const parseSpy = vi.spyOn(threadData, "parseStoredEvent");
+    try {
+      insertEvents(db, noopNotifier, [
+        {
+          threadId: thread.id,
+          sequence: 1,
+          type: "system/manager/user_message",
+          scope: threadScope(),
+          itemId: null,
+          itemKind: null,
+          parentToolCallId: null,
+          data: JSON.stringify({ text: "First prompt" }),
+        },
+        {
+          threadId: thread.id,
+          sequence: 2,
+          type: "turn/started",
+          scope: turnScope("turn-1"),
+          providerThreadId: "provider-thread-1",
+          itemId: null,
+          itemKind: null,
+          parentToolCallId: null,
+          data: JSON.stringify({}),
+        },
+        {
+          threadId: thread.id,
+          sequence: 3,
+          type: "item/completed",
+          scope: turnScope("turn-1"),
+          providerThreadId: "provider-thread-1",
+          itemId: "msg-1",
+          itemKind: "agentMessage",
+          parentToolCallId: null,
+          data: JSON.stringify({
+            item: {
+              id: "msg-1",
+              type: "agentMessage",
+              text: "First assistant response",
+            },
+          }),
+        },
+        {
+          threadId: thread.id,
+          sequence: 4,
+          type: "turn/completed",
+          scope: turnScope("turn-1"),
+          providerThreadId: "provider-thread-1",
+          itemId: null,
+          itemKind: null,
+          parentToolCallId: null,
+          data: JSON.stringify({ status: "completed" }),
+        },
+      ]);
+
+      buildThreadTimelineWithProfile(db, thread, {
+        completedTurnDisplay: "collapse",
+        compactionOfferEnabled: false,
+        eventBudget: 100,
+        extensionStateKinds: [],
+        includeClearedContextHistory: false,
+        includeDiagnosticOperations: false,
+        includeNestedRows: true,
+        maxInlineOutputChars: null,
+        maxSeq: 4,
+        page: { kind: "latest", segmentLimit: 20 },
+        summarizeShellCommands: true,
+      });
+      expect(readStoredEventDecodeCacheSize(db).entryCount).toBeGreaterThan(0);
+
+      parseSpy.mockClear();
+      const cachedOutline = buildThreadConversationOutline(db, thread, {
+        completedTurnDisplay: "collapse",
+        includeClearedContextHistory: false,
+        maxSeq: 4,
+      });
+      const cachedMessage = getThreadMessage(db, thread, {
+        completedTurnDisplay: "collapse",
+        includeClearedContextHistory: false,
+        maxSeq: 4,
+        seq: 1,
+        before: 0,
+        after: 1,
+      });
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      clearStoredEventDecodeCache(db);
+      const freshOutline = buildThreadConversationOutline(db, thread, {
+        completedTurnDisplay: "collapse",
+        includeClearedContextHistory: false,
+        maxSeq: 4,
+      });
+      const freshMessage = getThreadMessage(db, thread, {
+        completedTurnDisplay: "collapse",
+        includeClearedContextHistory: false,
+        maxSeq: 4,
+        seq: 1,
+        before: 0,
+        after: 1,
+      });
+      expect(parseSpy).toHaveBeenCalled();
+      expect(cachedOutline).toEqual(freshOutline);
+      expect(cachedMessage).toEqual(freshMessage);
+    } finally {
+      parseSpy.mockRestore();
+      setStoredEventDecodeCacheFreezeForTesting(false);
+      db.$client.close();
+    }
   });
 });
