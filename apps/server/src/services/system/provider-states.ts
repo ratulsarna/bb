@@ -378,6 +378,7 @@ export function runSetupGuideAgentChecks(
   if (getAppSettings(deps.db).onboardingCompletedAt !== null) {
     return Promise.resolve();
   }
+  if (!deps.hub.hasAttachedDaemonForHost(hostId)) return Promise.resolve();
   const sessionId = deps.hub.getDaemonSessionIdForHost(hostId);
   if (sessionId === null) return Promise.resolve();
   const existing = setupGuideChecks(deps).get(hostId);

@@ -32,11 +32,12 @@ import { LEASE_TIMEOUT_MS } from "../../constants.js";
 import { traceTurnRpc } from "../system/turn-trace.js";
 
 const HOST_DAEMON_REGISTRATION_WAIT_MS = 1_000;
-const HOST_DAEMON_RECONNECT_WAIT_MS = 5_000;
+export const HOST_DAEMON_RECONNECT_WAIT_MS = 1_500;
 
 interface CallHostOnlineRpcArgs<TCommand extends HostDaemonRpcCommand> {
   command: TCommand;
   hostId: string;
+  reconnectWaitMs?: number;
   signal?: AbortSignal;
   timeoutMs: number;
 }
@@ -51,6 +52,7 @@ interface CallHostRetryableOnlineRpcArgs<
 > {
   command: TCommand;
   hostId: string;
+  reconnectWaitMs?: number;
   signal?: AbortSignal;
   timeoutMs: number;
 }
@@ -63,7 +65,7 @@ export async function callHostOnlineRpc(
   deps: WorkSessionDeps,
   args: CallHostOnlineRpcArgs<HostDaemonRpcCommand>,
 ): Promise<HostDaemonRpcResultForCommand> {
-  await waitForReconnectingDaemon(deps, args.hostId);
+  await waitForReconnectingDaemon(deps, args);
   assertHostActiveForRead(deps, args);
   return callHostOnlineRpcWithRetry(deps, args, {
     retryOnTransportFailure: false,
@@ -79,7 +81,7 @@ export async function callHostOnlineRpcForWork(
   deps: WorkSessionDeps,
   args: CallHostOnlineRpcArgs<HostDaemonRpcCommand>,
 ): Promise<HostDaemonRpcResultForCommand> {
-  await waitForReconnectingDaemon(deps, args.hostId);
+  await waitForReconnectingDaemon(deps, args);
   await prepareHostForWork(deps, args, false);
   return callHostOnlineRpcWithRetry(deps, args, {
     retryOnTransportFailure: false,
@@ -97,7 +99,7 @@ export async function callHostRetryableOnlineRpc(
   deps: WorkSessionDeps,
   args: CallHostRetryableOnlineRpcArgs<HostDaemonRetryableOnlineRpcCommand>,
 ): Promise<HostDaemonOnlineRpcResultForCommand> {
-  await waitForReconnectingDaemon(deps, args.hostId);
+  await waitForReconnectingDaemon(deps, args);
   assertHostActiveForRead(deps, args);
   return callHostOnlineRpcWithRetry(deps, args, {
     retryOnTransportFailure: true,
@@ -111,7 +113,7 @@ export async function callHostRetryablePluginHostCall(
     retryCommand: (command: PluginHostCallCommand) => PluginHostCallCommand;
   },
 ): Promise<HostDaemonRpcResultForCommand<PluginHostCallCommand>> {
-  await waitForReconnectingDaemon(deps, args.hostId);
+  await waitForReconnectingDaemon(deps, args);
   assertHostActiveForRead(deps, args);
   const { retryCommand, ...callArgs } = args;
   return callHostOnlineRpcWithRetry(deps, callArgs, {
@@ -131,7 +133,7 @@ export async function callHostRetryableOnlineRpcForWork(
   deps: WorkSessionDeps,
   args: CallHostRetryableOnlineRpcArgs<HostDaemonRetryableOnlineRpcCommand>,
 ): Promise<HostDaemonOnlineRpcResultForCommand> {
-  await waitForReconnectingDaemon(deps, args.hostId);
+  await waitForReconnectingDaemon(deps, args);
   await prepareHostForWork(deps, args, true);
   return callHostOnlineRpcWithRetry(deps, args, {
     retryOnTransportFailure: true,
@@ -287,7 +289,12 @@ async function callHostOnlineRpcWithRetry(
       throwOnlineRpcError(error);
     }
     if (error instanceof HostOnlineRpcUnavailableError) {
-      if (!options.waitForTransportFailure) throwOnlineRpcError(error);
+      if (
+        !options.waitForTransportFailure ||
+        !(error instanceof HostOnlineRpcConnectionLostError)
+      ) {
+        throwOnlineRpcError(error);
+      }
       await waitForRetryableHostRpcTransport(deps, args);
       return requestHostOnlineRpcResponse(deps, retryArgs()).catch(
         (retryError) => {
@@ -297,6 +304,9 @@ async function callHostOnlineRpcWithRetry(
     }
     if (!(error instanceof HostOnlineRpcTimeoutError)) {
       throwOnlineRpcError(error);
+    }
+    if (!deps.hub.hasAttachedDaemonForHost(args.hostId)) {
+      throwOnlineRpcError(new HostOnlineRpcUnavailableError());
     }
     const retryTimeoutMs =
       timeoutRetryDeadline === null ? 0 : timeoutRetryDeadline - Date.now();
@@ -352,25 +362,93 @@ function reportProviderBridgeExit(
   });
 }
 
+function boundedRemainingWaitMs(args: {
+  since: number;
+  now: number;
+  windowMs: number;
+  timeoutMs: number;
+}): number {
+  const remaining = args.since + args.windowMs - args.now;
+  return Math.min(args.windowMs, args.timeoutMs, Math.max(0, remaining));
+}
+
 async function waitForReconnectingDaemon(
   deps: WorkSessionDeps,
-  hostId: string,
+  args: Pick<
+    CallHostOnlineRpcArgs<HostDaemonRpcCommand>,
+    "hostId" | "reconnectWaitMs" | "signal" | "timeoutMs"
+  >,
 ): Promise<void> {
-  if (
-    deps.hub.hasDaemonForHost(hostId) ||
-    getHost(deps.db, hostId)?.phase !== "active"
-  ) {
+  const connectionState = deps.hub.getDaemonConnectionState(args.hostId);
+  if (connectionState === "connected") {
+    return;
+  }
+  if (args.signal?.aborted) {
+    throwOnlineRpcError(new HostOnlineRpcCancelledError());
+  }
+  const reconnectWindowMs = Math.max(
+    0,
+    args.reconnectWaitMs ?? HOST_DAEMON_RECONNECT_WAIT_MS,
+  );
+  if (reconnectWindowMs === 0 || args.timeoutMs <= 0) {
+    return;
+  }
+  if (getHost(deps.db, args.hostId)?.phase !== "active") {
     return;
   }
   const now = Date.now();
-  const latestSession = getLatestSessionForHost(deps.db, { hostId });
-  const reconnecting =
-    latestSession !== null &&
-    ((latestSession.status === "active" &&
-      latestSession.updatedAt + LEASE_TIMEOUT_MS > now) ||
-      isHostDisconnectHidden(latestSession, now));
-  if (reconnecting) {
-    await deps.hub.waitForDaemonForHost(hostId, HOST_DAEMON_RECONNECT_WAIT_MS);
+  if (connectionState === "reconnecting") {
+    const detachedAt = deps.hub.getDaemonDetachedAtForHost(args.hostId);
+    const waitMs =
+      detachedAt === null
+        ? Math.min(reconnectWindowMs, args.timeoutMs)
+        : boundedRemainingWaitMs({
+            since: detachedAt,
+            now,
+            windowMs: reconnectWindowMs,
+            timeoutMs: args.timeoutMs,
+          });
+    if (waitMs > 0) {
+      await deps.hub.waitForAttachedDaemonForHost(
+        args.hostId,
+        waitMs,
+        args.signal,
+      );
+      if (args.signal?.aborted) {
+        throwOnlineRpcError(new HostOnlineRpcCancelledError());
+      }
+    }
+    return;
+  }
+
+  const latestSession = getLatestSessionForHost(deps.db, {
+    hostId: args.hostId,
+  });
+  if (latestSession === null) {
+    return;
+  }
+  let waitMs = 0;
+  if (
+    latestSession.status === "active" &&
+    latestSession.updatedAt + LEASE_TIMEOUT_MS > now
+  ) {
+    waitMs = Math.min(reconnectWindowMs, args.timeoutMs);
+  } else if (
+    isHostDisconnectHidden(latestSession, now) &&
+    latestSession.closedAt !== null
+  ) {
+    waitMs = boundedRemainingWaitMs({
+      since: latestSession.closedAt,
+      now,
+      windowMs: reconnectWindowMs,
+      timeoutMs: args.timeoutMs,
+    });
+  }
+  if (waitMs > 0) {
+    await deps.hub.waitForDaemonForHost(args.hostId, waitMs, args.signal);
+    if (args.signal?.aborted) {
+      throwOnlineRpcError(new HostOnlineRpcCancelledError());
+    }
   }
 }
 
@@ -378,11 +456,22 @@ async function waitForRetryableHostRpcTransport(
   deps: WorkSessionDeps,
   args: CallHostOnlineRpcArgs<HostDaemonRpcCommand>,
 ): Promise<void> {
-  if (!deps.hub.hasDaemonForHost(args.hostId)) {
+  const connectionState = deps.hub.getDaemonConnectionState(args.hostId);
+  if (connectionState === "reconnecting") {
+    await deps.hub.waitForAttachedDaemonForHost(
+      args.hostId,
+      HOST_DAEMON_REGISTRATION_WAIT_MS,
+      args.signal,
+    );
+  } else if (connectionState === "disconnected") {
     await deps.hub.waitForDaemonForHost(
       args.hostId,
       HOST_DAEMON_REGISTRATION_WAIT_MS,
+      args.signal,
     );
+  }
+  if (args.signal?.aborted) {
+    throwOnlineRpcError(new HostOnlineRpcCancelledError());
   }
   await prepareHostForWork(deps, args, false);
 }
@@ -422,6 +511,7 @@ function requestHostOnlineRpcResponse(
         requestId: randomUUID(),
         command: args.command,
       },
+      requireAttached: true,
       ...(args.signal ? { signal: args.signal } : {}),
       timeoutMs: args.timeoutMs,
     }),

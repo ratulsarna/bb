@@ -88,8 +88,12 @@ export async function callPluginHostRpc(
   const timeoutMs = args.timeoutMs ?? COMMAND_TIMEOUT_MS;
   const startedAt = Date.now();
   const cancel = (callId: string): void => {
+    if (!deps.hub.hasAttachedDaemonForHost(args.hostId)) {
+      return;
+    }
     void callHostOnlineRpc(deps, {
       hostId: args.hostId,
+      reconnectWaitMs: 0,
       timeoutMs: HOST_RPC_TRANSPORT_GRACE_MS,
       command: {
         type: "plugin.host.cancel",
@@ -173,10 +177,11 @@ export async function disposePluginHostWorkers(
   args: { pluginId: string; generation: string },
 ): Promise<void> {
   const calls = listPublicHosts(deps.db)
-    .filter((host) => deps.hub.hasDaemonForHost(host.id))
+    .filter((host) => deps.hub.hasAttachedDaemonForHost(host.id))
     .map((host) =>
       callHostOnlineRpc(deps, {
         hostId: host.id,
+        reconnectWaitMs: 0,
         timeoutMs: HOST_RPC_TRANSPORT_GRACE_MS,
         command: {
           type: "plugin.host.dispose",

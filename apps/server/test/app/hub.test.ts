@@ -545,6 +545,65 @@ describe("NotificationHub", () => {
     await expect(wait).rejects.toThrow("Host daemon is not connected");
   });
 
+  it("tracks detached daemon attachment state, wakes attach waiters on resume, and rejects requireAttached RPCs", async () => {
+    vi.useFakeTimers();
+    const hub = new NotificationHub();
+    let attached = true;
+    const socket = {
+      ...createMockHubSocket(),
+      isAttached: () => attached,
+    };
+
+    expect(hub.getDaemonConnectionState("host-1")).toBe("disconnected");
+    expect(hub.hasAttachedDaemonForHost("host-1")).toBe(false);
+
+    hub.registerDaemon("session-1", "host-1", socket);
+    expect(hub.getDaemonConnectionState("host-1")).toBe("connected");
+    expect(hub.hasAttachedDaemonForHost("host-1")).toBe(true);
+
+    attached = false;
+    hub.markDaemonDetached("session-1", 10_000);
+    expect(hub.hasDaemonForHost("host-1")).toBe(true);
+    expect(hub.hasAttachedDaemonForHost("host-1")).toBe(false);
+    expect(hub.getDaemonConnectionState("host-1")).toBe("reconnecting");
+    expect(hub.getDaemonDetachedAtForHost("host-1")).toBe(10_000);
+
+    await expect(
+      hub.requestHostOnlineRpc({
+        hostId: "host-1",
+        requireAttached: true,
+        timeoutMs: 1_000,
+        message: {
+          type: "host-rpc.request",
+          requestId: "rpc-detached",
+          command: {
+            type: "provider.list_models",
+            contributedEnv: [],
+            providerId: "codex",
+            bridgeLaunch: TRANSPORT_TEST_BRIDGE_LAUNCH,
+          },
+        },
+      }),
+    ).rejects.toThrow("Host daemon is not connected");
+    expect(socket.messages).toEqual([]);
+
+    const abortController = new AbortController();
+    const abortedWait = hub.waitForAttachedDaemonForHost(
+      "host-1",
+      5_000,
+      abortController.signal,
+    );
+    abortController.abort();
+    await expect(abortedWait).resolves.toBe(false);
+
+    const resumeWait = hub.waitForAttachedDaemonForHost("host-1", 5_000);
+    attached = true;
+    hub.markDaemonResumed("session-1");
+    await expect(resumeWait).resolves.toBe(true);
+    expect(hub.getDaemonConnectionState("host-1")).toBe("connected");
+    expect(hub.getDaemonDetachedAtForHost("host-1")).toBeNull();
+  });
+
   it("skips and logs broadcasts that fail outgoing schema validation", () => {
     const consoleError = vi
       .spyOn(console, "error")

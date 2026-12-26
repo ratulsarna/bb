@@ -15,6 +15,7 @@ import {
 import { seedHost, seedHostSession } from "../helpers/seed.js";
 import { withTestHarness, type TestAppHarness } from "../helpers/test-app.js";
 import { resolveServerOwnedSkillCatalogEntries } from "../../src/services/skills/injected-skills.js";
+import { DaemonChannel } from "../../src/ws/daemon-channel.js";
 
 const CLI_SKILL_MD =
   "---\nname: bb-cli\ndescription: Control bb from the CLI.\n---\n";
@@ -339,6 +340,36 @@ describe("install cli skills", () => {
       expect(body.machines).toEqual([
         { hostId: "host-offline", hostName: "Test Host", status: "unknown" },
       ]);
+    });
+  });
+
+  it("skips a detached machine immediately in the multi-machine CLI skill status fanout", async () => {
+    await withTestHarness(async (harness) => {
+      await writeBuiltinCliSkill(harness);
+      const expectedHash = await expectedCliSkillTreeHash(harness);
+      const healthy = seedHostSession(harness.deps, { id: "host-healthy" });
+      registerHostRpcResponder(harness, {
+        hostId: healthy.host.id,
+        sessionId: healthy.session.id,
+        handle: () => statusResponse(healthy.host.id, expectedHash),
+      });
+
+      const detached = seedHostSession(harness.deps, { id: "host-detached" });
+      const rawSocket = { close() {}, send() {} };
+      const channel = new DaemonChannel(rawSocket);
+      harness.hub.unregisterDaemon(detached.session.id);
+      harness.hub.registerDaemon(
+        detached.session.id,
+        detached.host.id,
+        channel,
+      );
+      channel.detach(rawSocket);
+      harness.hub.markDaemonDetached(detached.session.id);
+
+      expect(await readCliSkillStatuses(harness)).toEqual({
+        "host-healthy": "installed",
+        "host-detached": "unknown",
+      });
     });
   });
 });

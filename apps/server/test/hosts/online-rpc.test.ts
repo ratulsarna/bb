@@ -12,7 +12,10 @@ import {
   callHostOnlineRpc,
   callHostRetryableOnlineRpc,
   callHostRetryableOnlineRpcForWork,
+  callHostRetryablePluginHostCall,
+  HOST_DAEMON_RECONNECT_WAIT_MS,
 } from "../../src/services/hosts/online-rpc.js";
+import { DaemonChannel } from "../../src/ws/daemon-channel.js";
 import type { NotificationHub } from "../../src/ws/hub.js";
 import {
   handleDaemonSessionSilent,
@@ -702,6 +705,177 @@ describe("host online RPC retry semantics", () => {
         },
       ]);
       expect(closes).toEqual([]);
+    });
+  });
+
+  it("fails fast without waiting during the post-disconnect hidden window once the brief reconnect window has elapsed", async () => {
+    await withTestHarness(async (harness) => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      try {
+        const { host, session } = seedHostSession(harness.deps, {
+          id: "host-online-rpc-recent-disconnect-bounded",
+        });
+        handleDaemonSocketClosed(harness.deps, { sessionId: session.id });
+        const waitForDaemon = vi.spyOn(harness.hub, "waitForDaemonForHost");
+
+        await vi.advanceTimersByTimeAsync(HOST_DAEMON_RECONNECT_WAIT_MS);
+        await expect(
+          callHostOnlineRpc(harness.deps, {
+            hostId: host.id,
+            timeoutMs: 30_000,
+            command: {
+              type: "provider.list_models",
+              contributedEnv: [],
+              providerId: "codex",
+              bridgeLaunch: TRANSPORT_TEST_BRIDGE_LAUNCH,
+            },
+          }),
+        ).rejects.toMatchObject({
+          status: 502,
+          body: { code: "host_unavailable" },
+        });
+        expect(waitForDaemon).not.toHaveBeenCalled();
+        harness.hub.cancelPendingDaemonDisconnect(session.id);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it("does not retry or double-wait in callHostRetryablePluginHostCall when the host is detached", async () => {
+    await withTestHarness(async (harness) => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      try {
+        const { host, session } = seedHostSession(harness.deps, {
+          id: "host-online-rpc-detached-plugin-call",
+        });
+        const rawSocket = { close: vi.fn(), send: vi.fn() };
+        const channel = new DaemonChannel(rawSocket);
+        harness.hub.unregisterDaemon(session.id);
+        harness.hub.registerDaemon(session.id, host.id, channel);
+        channel.detach(rawSocket);
+        harness.hub.markDaemonDetached(session.id);
+        const channelSend = vi.spyOn(channel, "send");
+
+        const retryCommand = vi.fn((command) => command);
+        const call = callHostRetryablePluginHostCall(harness.deps, {
+          hostId: host.id,
+          timeoutMs: 36_000,
+          command: {
+            type: "plugin.host.call",
+            contributedEnv: [],
+            pluginId: "bb--git",
+            generation: "gen-1",
+            artifact: { digest: "abc", byteLength: 10 },
+            callId: "call-1",
+            method: "status",
+            input: {},
+            timeoutMs: 30_000,
+          },
+          retryCommand,
+        });
+        const rejected = expect(call).rejects.toMatchObject({
+          status: 502,
+          body: { code: "host_unavailable" },
+        });
+        await vi.advanceTimersByTimeAsync(HOST_DAEMON_RECONNECT_WAIT_MS);
+        await rejected;
+
+        expect(retryCommand).not.toHaveBeenCalled();
+        expect(
+          channelSend.mock.calls.filter(([data]) =>
+            String(data).includes('"host-rpc.'),
+          ),
+        ).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it("does not start a second timeout retry attempt when the host detaches mid-flight", async () => {
+    await withTestHarness(async (harness) => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      try {
+        const { host, session } = seedHostSession(harness.deps, {
+          id: "host-online-rpc-detach-mid-timeout",
+        });
+        const rawSocket = { close: vi.fn(), send: vi.fn() };
+        const channel = new DaemonChannel(rawSocket);
+        harness.hub.unregisterDaemon(session.id);
+        harness.hub.registerDaemon(session.id, host.id, channel);
+
+        const retryCommand = vi.fn((command) => command);
+        const call = callHostRetryablePluginHostCall(harness.deps, {
+          hostId: host.id,
+          timeoutMs: 1_000,
+          command: {
+            type: "plugin.host.call",
+            contributedEnv: [],
+            pluginId: "bb--git",
+            generation: "gen-1",
+            artifact: { digest: "abc", byteLength: 10 },
+            callId: "call-1",
+            method: "status",
+            input: {},
+            timeoutMs: 1_000,
+          },
+          retryCommand,
+        });
+        const rejected = expect(call).rejects.toMatchObject({
+          status: 502,
+          body: { code: "host_unavailable" },
+        });
+
+        await vi.advanceTimersByTimeAsync(100);
+        channel.detach(rawSocket);
+        harness.hub.markDaemonDetached(session.id);
+
+        await vi.advanceTimersByTimeAsync(400);
+        await rejected;
+        expect(retryCommand).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it("cancels immediately when aborted while waiting for a reconnecting daemon", async () => {
+    await withTestHarness(async (harness) => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      try {
+        const { host, session } = seedHostSession(harness.deps, {
+          id: "host-online-rpc-abort-reconnect-wait",
+        });
+        const rawSocket = { close: vi.fn(), send: vi.fn() };
+        const channel = new DaemonChannel(rawSocket);
+        harness.hub.unregisterDaemon(session.id);
+        harness.hub.registerDaemon(session.id, host.id, channel);
+        channel.detach(rawSocket);
+        harness.hub.markDaemonDetached(session.id);
+
+        const controller = new AbortController();
+        const call = callHostOnlineRpc(harness.deps, {
+          hostId: host.id,
+          signal: controller.signal,
+          timeoutMs: 10_000,
+          command: {
+            type: "provider.list_models",
+            contributedEnv: [],
+            providerId: "codex",
+            bridgeLaunch: TRANSPORT_TEST_BRIDGE_LAUNCH,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(50);
+        controller.abort();
+
+        await expect(call).rejects.toMatchObject({
+          status: 408,
+          body: { code: "request_cancelled" },
+        });
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });
