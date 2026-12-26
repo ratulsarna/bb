@@ -361,6 +361,51 @@ describe("buildPluginApp", () => {
       delete (globalThis as { __bbPluginRuntime?: unknown }).__bbPluginRuntime;
     }
   });
+
+  it("defaults to hostProvidedZod and tree-shakes unused host shim exports", async () => {
+    await writeFile(join(root, "package.json"), FIXTURE_PACKAGE_JSON);
+    await writeFile(join(root, "server.ts"), "export default () => {};\n");
+    await writeFile(
+      join(root, "app.tsx"),
+      [
+        'import { definePluginApp } from "@get-bb/plugin-sdk/app";',
+        'import { z } from "zod";',
+        "export const schema = z.object({ id: z.string() });",
+        "export default definePluginApp(() => {});",
+        "",
+      ].join("\n"),
+    );
+    await linkScaffoldDeps(root, ["zod"]);
+
+    const result = await buildPluginApp(
+      root,
+      TEST_BB_VERSION,
+      await testToolchain(),
+    );
+    const js = await readFile(result.jsPath, "utf8");
+    const meta = JSON.parse(await readFile(result.metaPath, "utf8")) as {
+      runtimeSlots: string[];
+    };
+    expect(meta.runtimeSlots).toEqual(["pluginSdkApp", "zod"]);
+    expect(js).not.toContain("ZodDiscriminatedUnion");
+    expect(js).not.toContain("experimental_ThreadActionsContextMenu");
+
+    const realZod = await import("zod");
+    (globalThis as { __bbPluginRuntime?: unknown }).__bbPluginRuntime = {
+      pluginSdkApp: {
+        definePluginApp: (setup: unknown) => ({ __bbPluginApp: true, setup }),
+      },
+      zod: realZod,
+    };
+    try {
+      const mod = (await import(
+        /* @vite-ignore */ `${pathToFileURL(result.jsPath).href}?host-zod`
+      )) as { schema?: { parse: (v: unknown) => unknown } };
+      expect(mod.schema?.parse({ id: "ok" })).toEqual({ id: "ok" });
+    } finally {
+      delete (globalThis as { __bbPluginRuntime?: unknown }).__bbPluginRuntime;
+    }
+  });
 });
 
 async function linkScaffoldDeps(

@@ -1901,7 +1901,10 @@ export function registerPluginCommands(
           console.warn(`warning: ${warning}`);
         const files = [server.jsPath, server.mapPath, server.metaPath];
         if (hasApp) {
-          const app = await buildPluginApp(rootDir, bbVersion, toolchain);
+          const app = await buildPluginApp(rootDir, bbVersion, toolchain, {
+            minify: true,
+            hostProvidedZod: true,
+          });
           for (const warning of app.migrationWarnings)
             console.warn(`warning: ${warning}`);
           files.push(app.jsPath, ...app.chunkPaths, app.cssPath, app.metaPath);
@@ -1999,7 +2002,7 @@ export function registerPluginCommands(
               rootDir,
               resolveBbCliVersion(),
               await cliBuildToolchain(),
-              { minify: false, hostProvidedZod: false },
+              { minify: false, hostProvidedZod: true },
             );
             for (const warning of app.migrationWarnings)
               console.warn(`warning: ${warning}`);

@@ -7,6 +7,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -569,11 +570,14 @@ describe("plugin app runtime shim", () => {
     expect(hostProvidesPackageVersion("4.6.5", "4.6.5-beta.1")).toBe(false);
   });
 
-  it("shims zod only in host builds, and only for an installed zod the host provides", async () => {
+  it("shims zod by default and allows opting out or falling back on incompatible versions", async () => {
     const hostZod = RUNTIME_PACKAGE_VERSIONS.zod;
     if (hostZod === undefined) throw new Error("no host zod version");
     const [major] = hostZod.split(".");
-    const bundleWithZod = async (version: string, hostProvidedZod = true) => {
+    const bundleWithZod = async (
+      version: string,
+      options?: { hostProvidedZod?: boolean },
+    ) => {
       const dir = await mkdtemp(join(tmpdir(), "bb-plugin-zod-"));
       tempDirs.push(dir);
       const zodDir = join(dir, "node_modules", "zod");
@@ -602,24 +606,220 @@ describe("plugin app runtime shim", () => {
         platform: "browser",
         write: false,
         logLevel: "silent",
-        plugins: [runtimeShimPlugin(undefined, { hostProvidedZod })],
+        plugins: [runtimeShimPlugin(undefined, options)],
       });
       return result.outputFiles[0]?.text ?? "";
     };
 
-    const shared = await bundleWithZod(hostZod);
-    expect(shared).toMatch(/runtime\d*\.zod\b/);
-    expect(shared).not.toContain("plugin-installed-zod");
+    const defaultShared = await bundleWithZod(hostZod);
+    expect(defaultShared).toMatch(/runtime\d*\.zod\b/);
+    expect(defaultShared).not.toContain("plugin-installed-zod");
 
-    const published = await bundleWithZod(hostZod, false);
-    expect(published).toContain("plugin-installed-zod");
-    expect(published).not.toMatch(/runtime\d*\.zod\b/);
+    const explicitShared = await bundleWithZod(hostZod, {
+      hostProvidedZod: true,
+    });
+    expect(explicitShared).toMatch(/runtime\d*\.zod\b/);
+    expect(explicitShared).not.toContain("plugin-installed-zod");
+
+    const optedOut = await bundleWithZod(hostZod, { hostProvidedZod: false });
+    expect(optedOut).toContain("plugin-installed-zod");
+    expect(optedOut).not.toMatch(/runtime\d*\.zod\b/);
 
     for (const version of [`${Number(major) + 1}.0.0`, `${major}.999.0`]) {
       const bundled = await bundleWithZod(version);
       expect(bundled, version).toContain("plugin-installed-zod");
       expect(bundled, version).not.toMatch(/runtime\d*\.zod\b/);
     }
+  });
+
+  it("shims zod/v4 and zod/v4/core via the host zod slot while leaving zod/mini bundled", async () => {
+    const hostZod = RUNTIME_PACKAGE_VERSIONS.zod;
+    if (hostZod === undefined) throw new Error("no host zod version");
+    const dir = await mkdtemp(join(tmpdir(), "bb-plugin-zod-subpaths-"));
+    tempDirs.push(dir);
+    const zodDir = join(dir, "node_modules", "zod");
+    await mkdir(join(zodDir, "v4", "core"), { recursive: true });
+    await mkdir(join(zodDir, "mini"), { recursive: true });
+    await writeFile(
+      join(zodDir, "package.json"),
+      JSON.stringify({
+        name: "zod",
+        version: hostZod,
+        type: "module",
+        exports: {
+          ".": "./index.js",
+          "./v4": "./v4/index.js",
+          "./v4/core": "./v4/core/index.js",
+          "./mini": "./mini/index.js",
+        },
+      }),
+    );
+    await writeFile(
+      join(zodDir, "index.js"),
+      'export const z = "bundled-zod";\n',
+    );
+    await writeFile(
+      join(zodDir, "v4", "index.js"),
+      'export const z = "bundled-zod-v4";\nexport const string = () => "bundled-v4-string";\n',
+    );
+    await writeFile(
+      join(zodDir, "v4", "core", "index.js"),
+      'export const $ZodError = "bundled-zod-v4-core";\n',
+    );
+    await writeFile(
+      join(zodDir, "mini", "index.js"),
+      'export const ZodMiniObject = "bundled-zod-mini";\n',
+    );
+    await writeFile(
+      join(dir, "package.json"),
+      JSON.stringify({
+        name: "bb-plugin-zod-subpaths-fixture",
+        version: "0.0.0",
+        bb: {
+          name: "Zod subpaths fixture",
+          description: "Verifies zod subpath shimming.",
+          branding: { icon: "Zap" },
+          server: "./server.ts",
+          app: "./app.ts",
+        },
+      }),
+    );
+    await writeFile(
+      join(dir, "server.ts"),
+      "export default function plugin() {}\n",
+    );
+    await writeFile(
+      join(dir, "app.ts"),
+      [
+        'import { z as zV4, enum as zEnum } from "zod/v4";',
+        'import { $ZodError } from "zod/v4/core";',
+        'import { ZodMiniObject } from "zod/mini";',
+        "export { zV4, zEnum, $ZodError, ZodMiniObject };",
+        "",
+      ].join("\n"),
+    );
+
+    const toolchain = await testToolchain();
+    const shared = await buildPluginApp(dir, "0.9.0-test", toolchain);
+    const sharedJs = await readFile(shared.jsPath, "utf8");
+    const sharedMeta = JSON.parse(await readFile(shared.metaPath, "utf8")) as {
+      runtimeSlots: string[];
+    };
+    expect(sharedMeta.runtimeSlots).toEqual(["zod"]);
+    expect(sharedJs).not.toContain("bundled-zod-v4");
+    expect(sharedJs).not.toContain("bundled-zod-v4-core");
+    expect(sharedJs).toContain("bundled-zod-mini");
+
+    const realZod = createRequire(
+      new URL("../../../apps/app/package.json", import.meta.url),
+    )("zod") as {
+      z: unknown;
+      enum: unknown;
+      core: { $ZodError: unknown };
+    };
+    const loadedSlots: string[] = [];
+    const runtime: Record<string, unknown> = {
+      async loadRuntimeSlot(slot: string) {
+        loadedSlots.push(slot);
+        if (slot === "zod") runtime.zod = realZod;
+      },
+    };
+    const host = globalThis as { __bbPluginRuntime?: unknown };
+    const previous = host.__bbPluginRuntime;
+    host.__bbPluginRuntime = runtime;
+    try {
+      const mod = (await import(
+        /* @vite-ignore */ `${pathToFileURL(shared.jsPath).href}?subpaths`
+      )) as Record<string, unknown>;
+      expect(loadedSlots).toEqual(["zod"]);
+      expect(mod.zV4).toBe(realZod.z);
+      expect(mod.zEnum).toBe(realZod.enum);
+      expect(mod.$ZodError).toBe(realZod.core.$ZodError);
+      expect(mod.ZodMiniObject).toBe("bundled-zod-mini");
+    } finally {
+      host.__bbPluginRuntime = previous;
+    }
+
+    const optedOut = await buildPluginApp(dir, "0.9.0-test", toolchain, {
+      minify: true,
+      hostProvidedZod: false,
+    });
+    const optedOutJs = await readFile(optedOut.jsPath, "utf8");
+    const optedOutMeta = JSON.parse(
+      await readFile(optedOut.metaPath, "utf8"),
+    ) as { runtimeSlots: string[] };
+    expect(optedOutMeta.runtimeSlots).toEqual([]);
+    expect(optedOutJs).toContain("bundled-zod-v4");
+    expect(optedOutJs).toContain("bundled-zod-v4-core");
+  });
+
+  it("tree-shakes unused shim exports out of built plugin bundles", async () => {
+    const hostZod = RUNTIME_PACKAGE_VERSIONS.zod;
+    if (hostZod === undefined) throw new Error("no host zod version");
+    const dir = await mkdtemp(join(tmpdir(), "bb-plugin-shim-treeshake-"));
+    tempDirs.push(dir);
+    const zodDir = join(dir, "node_modules", "zod");
+    await mkdir(zodDir, { recursive: true });
+    await writeFile(
+      join(zodDir, "package.json"),
+      JSON.stringify({
+        name: "zod",
+        version: hostZod,
+        type: "module",
+        main: "index.js",
+      }),
+    );
+    await writeFile(join(zodDir, "index.js"), "export const z = {};\n");
+    await writeFile(
+      join(dir, "package.json"),
+      JSON.stringify({
+        name: "bb-plugin-shim-treeshake-fixture",
+        version: "0.0.0",
+        bb: {
+          name: "Shim tree-shake fixture",
+          description: "Verifies unused runtime shim exports are omitted.",
+          branding: { icon: "Zap" },
+          server: "./server.ts",
+          app: "./app.tsx",
+        },
+      }),
+    );
+    await writeFile(
+      join(dir, "server.ts"),
+      "export default function plugin() {}\n",
+    );
+    await writeFile(
+      join(dir, "app.tsx"),
+      [
+        'import { useState } from "react";',
+        'import { definePluginApp } from "@get-bb/plugin-sdk/app";',
+        'import { z } from "zod";',
+        "export const schema = z.object({ label: z.string() });",
+        "export default definePluginApp(() => {",
+        "  void useState;",
+        "});",
+        "",
+      ].join("\n"),
+    );
+
+    const { jsPath, metaPath } = await buildPluginApp(
+      dir,
+      "0.9.0-test",
+      await testToolchain(),
+    );
+    const js = await readFile(jsPath, "utf8");
+    const meta = JSON.parse(await readFile(metaPath, "utf8")) as {
+      runtimeSlots: string[];
+    };
+    expect(meta.runtimeSlots).toEqual(["pluginSdkApp", "react", "zod"]);
+    expect(js).toContain("definePluginApp");
+    expect(js).toContain("useState");
+    expect(js).not.toContain("experimental_ThreadActionsContextMenu");
+    expect(js).not.toContain("experimental_FollowUpComposer");
+    expect(js).not.toContain("ZodDiscriminatedUnion");
+    expect(js).not.toContain("ZodFirstPartyTypeKind");
+    expect(js).not.toContain("useSyncExternalStore");
+    expect(js).not.toContain("useOptimistic");
   });
 
   it("records in app.meta.json the runtime slots the bundle imports", async () => {

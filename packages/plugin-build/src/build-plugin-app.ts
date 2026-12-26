@@ -33,8 +33,10 @@ import {
 import {
   HOST_LOADED_RUNTIME_SLOTS,
   LEGACY_PLUGIN_SDK_APP_SPECIFIER,
+  packageNameOf,
   PLUGIN_SDK_APP_SPECIFIER,
   RUNTIME_SLOT_BY_SPECIFIER,
+  RUNTIME_SLOT_PROPERTY_BY_SPECIFIER,
   SHARED_UI_ICON_SPECIFIER,
   SHARED_UI_VOICE_INPUT_TEXTAREA_SPECIFIER,
   VERSIONED_RUNTIME_SLOT_BY_SPECIFIER,
@@ -140,6 +142,9 @@ async function shimModuleSource(
   pluginSdkAppModuleUrl: string | undefined,
 ): Promise<string> {
   const names = await shimExportsOf(specifier, pluginSdkAppModuleUrl);
+  const property = RUNTIME_SLOT_PROPERTY_BY_SPECIFIER[specifier];
+  const target =
+    property === undefined ? `runtime.${slot}` : `runtime.${slot}.${property}`;
   return [
     `const runtime = globalThis.__bbPluginRuntime;`,
     ...(HOST_LOADED_RUNTIME_SLOTS.includes(slot)
@@ -149,16 +154,18 @@ async function shimModuleSource(
           `}`,
         ]
       : []),
-    `if (runtime == null || runtime.${slot} == null) {`,
+    `if (runtime == null || ${target} == null) {`,
     `  throw new Error(${JSON.stringify(
       `Cannot load "${specifier}": this bundle must be loaded by the BB app, which provides the shared plugin runtime (globalThis.__bbPluginRuntime).`,
     )});`,
     `}`,
-    `const mod = runtime.${slot};`,
-    `export default ("default" in mod ? mod.default : mod);`,
-    `export const {`,
-    ...names.map((name) => `  ${name},`),
-    `} = mod;`,
+    `const mod = ${target};`,
+    `const _default = /* @__PURE__ */ (() => ("default" in mod ? mod.default : mod))();`,
+    `export { _default as default };`,
+    ...names.map(
+      (name, index) =>
+        `const _e${index} = /* @__PURE__ */ (() => mod[${JSON.stringify(name)}])();\nexport { _e${index} as ${name} };`,
+    ),
     ``,
   ].join("\n");
 }
@@ -267,9 +274,7 @@ async function installedPackageVersion(
 
 export function runtimeShimPlugin(
   pluginSdkAppModuleUrl?: string,
-  { hostProvidedZod }: { hostProvidedZod: boolean } = {
-    hostProvidedZod: false,
-  },
+  { hostProvidedZod = true }: { hostProvidedZod?: boolean } = {},
 ): Plugin {
   return {
     name: "bb-plugin-runtime-shims",
@@ -326,7 +331,8 @@ export function runtimeShimPlugin(
         if (!hostProvidedZod || args.pluginData === VERSIONED_RESOLVE_MARK) {
           return undefined;
         }
-        const hostVersion = RUNTIME_PACKAGE_VERSIONS[args.path];
+        const packageName = packageNameOf(args.path);
+        const hostVersion = RUNTIME_PACKAGE_VERSIONS[packageName];
         if (hostVersion === undefined) return undefined;
         const resolved = await build.resolve(args.path, {
           importer: args.importer,
@@ -337,10 +343,11 @@ export function runtimeShimPlugin(
         if (resolved.errors.length > 0 || resolved.path === "") {
           return undefined;
         }
-        let version = versions.get(resolved.path);
+        const versionKey = `${packageName}\0${resolved.path}`;
+        let version = versions.get(versionKey);
         if (version === undefined) {
-          version = installedPackageVersion(resolved.path, args.path);
-          versions.set(resolved.path, version);
+          version = installedPackageVersion(resolved.path, packageName);
+          versions.set(versionKey, version);
         }
         const pluginVersion = await version;
         if (
@@ -792,16 +799,18 @@ interface PluginAppBuildResult {
 }
 
 interface PluginAppBuildOptions {
-  minify: boolean;
-  hostProvidedZod: boolean;
+  minify?: boolean;
+  hostProvidedZod?: boolean;
 }
 
 export async function buildPluginApp(
   rootDir: string,
   bbVersion: string,
   toolchain: PluginBuildToolchain,
-  options: PluginAppBuildOptions = { minify: true, hostProvidedZod: false },
+  options: PluginAppBuildOptions = {},
 ): Promise<PluginAppBuildResult> {
+  const minify = options.minify ?? true;
+  const hostProvidedZod = options.hostProvidedZod ?? true;
   const { appEntry, packageName, pluginVersion } =
     await readPluginAppConfig(rootDir);
   const pluginId = derivePluginId(packageName);
@@ -837,7 +846,7 @@ export async function buildPluginApp(
       format: "esm",
       platform: "browser",
       target: "es2022",
-      minify: options.minify,
+      minify,
       legalComments: "none",
       jsx: "automatic",
       jsxDev: false,
@@ -849,7 +858,7 @@ export async function buildPluginApp(
       plugins: [
         zodLocaleStubPlugin(),
         runtimeShimPlugin(undefined, {
-          hostProvidedZod: options.hostProvidedZod,
+          hostProvidedZod,
         }),
       ],
     });
@@ -907,7 +916,7 @@ export async function buildPluginApp(
       toolchain.tailwindNode
     )) as typeof import("@tailwindcss/node");
     const css = optimize(`${tailwindCss}\n${authoredCss}`, {
-      minify: options.minify,
+      minify,
     }).code;
     await writeFile(stagedCssPath, css);
     await writeFile(

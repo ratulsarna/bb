@@ -204,6 +204,53 @@ describe("installPluginRuntime", () => {
     expect(slot.FileDiff).not.toBe(pierreDiffsReact.FileDiff);
     expect(slot.File).not.toBe(pierreDiffsReact.File);
   });
+
+  it("loads the shared zod runtime slot before importing bundles that declare runtimeSlots: ['zod']", async () => {
+    const runtimeSnapshots: boolean[] = [];
+    const importModule = vi.fn(async () => {
+      const rt = (globalThis as RuntimeHost).__bbPluginRuntime as Record<
+        string,
+        unknown
+      >;
+      runtimeSnapshots.push(rt.zod !== undefined);
+      const zodNs = rt.zod as {
+        z: {
+          object: (shape: Record<string, unknown>) => {
+            parse: (v: unknown) => unknown;
+          };
+          string: () => unknown;
+        };
+        core: { $ZodError: unknown };
+      };
+      return {
+        default: {
+          parsed: zodNs.z.object({ ok: zodNs.z.string() }).parse({ ok: "yes" }),
+          hasCoreError: typeof zodNs.core.$ZodError === "function",
+        },
+      };
+    });
+    installPluginRuntime();
+
+    const record = await settleLazyModules(
+      loadPluginFrontend(candidate("zod-user", { runtimeSlots: ["zod"] }), {
+        importModule,
+        prefetchModule: vi.fn(),
+        warn: vi.fn(),
+      }),
+    );
+
+    expect(runtimeSnapshots).toEqual([true]);
+    expect(record).toEqual({
+      pluginId: "zod-user",
+      status: "loaded",
+      module: {
+        default: {
+          parsed: { ok: "yes" },
+          hasCoreError: true,
+        },
+      },
+    });
+  });
 });
 
 describe("split plugin bundles", () => {

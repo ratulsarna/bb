@@ -98,6 +98,12 @@ export const RUNTIME_SLOT_BY_SPECIFIER = Object.freeze({
 
 export const VERSIONED_RUNTIME_SLOT_BY_SPECIFIER = Object.freeze({
   zod: "zod",
+  "zod/v4": "zod",
+  "zod/v4/core": "zod",
+});
+
+export const RUNTIME_SLOT_PROPERTY_BY_SPECIFIER = Object.freeze({
+  "zod/v4/core": "core",
 });
 
 export const HOST_LOADED_RUNTIME_SLOTS = Object.freeze([
@@ -107,7 +113,7 @@ export const HOST_LOADED_RUNTIME_SLOTS = Object.freeze([
 ]);
 
 /** The npm package owning a specifier: `react/jsx-runtime` → `react`. */
-function packageNameOf(specifier) {
+export function packageNameOf(specifier) {
   const segments = specifier.split("/");
   return specifier.startsWith("@")
     ? segments.slice(0, 2).join("/")
