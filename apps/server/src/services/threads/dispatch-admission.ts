@@ -89,6 +89,9 @@ const occupancyEventTypes = new Set([
 export function observeDispatchAdmissionReleases(
   deps: LoggedPendingInteractionWorkSessionDeps,
 ): () => void {
+  listThreadDispatchOccupancy(deps.db, {
+    goalStateKind: LEGACY_CODEX_GOAL_EXTENSION_KIND,
+  });
   let releaseCheckPending = false;
   let stopped = false;
   const notifiedThreadIds = new Set<string>();

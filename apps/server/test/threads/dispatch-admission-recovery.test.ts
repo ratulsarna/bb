@@ -112,7 +112,9 @@ it("batches bulk runtime status notifications into one release check and wakes a
       expect(queries).toEqual([]);
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(
-        queries.filter((query) => query.sql.includes("active_goals AS")),
+        queries.filter((query) =>
+          query.sql.includes("bb_dispatch_status_occupancy"),
+        ),
       ).toHaveLength(1);
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(hook).not.toHaveBeenCalled();
