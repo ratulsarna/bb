@@ -53,7 +53,11 @@ import {
   type ApplyPluginCssOptions,
 } from "./plugin-css";
 import { readLastKnownPluginNavPanelChrome } from "./plugin-nav-panel-chrome";
-import { frontendPriorityPluginIds } from "./plugin-surface-providers";
+import {
+  expectedComposerProviderId,
+  frontendPriorityPluginIds,
+  isComposerPriorityPathname,
+} from "./plugin-surface-providers";
 import {
   getRouteOwnerPluginId,
   getThreadRouteThreadId,
@@ -527,6 +531,14 @@ export function isDeferredPluginFrontendCandidate(
     )
   ) {
     return false;
+  }
+  const composerProviderId = expectedComposerProviderId();
+  if (
+    composerProviderId !== null &&
+    pluginId === composerProviderId &&
+    !isComposerPriorityPathname(pathname)
+  ) {
+    return true;
   }
   if (isSettingsPathname(pathname) && meta?.hasSettings === true) {
     return false;
@@ -1651,13 +1663,29 @@ export function createPluginFrontendPageLifecycle(
   };
 }
 
+export function promoteComposerPluginFrontend(): void {
+  const composerProviderId = expectedComposerProviderId();
+  if (composerProviderId === null) return;
+  promoteDeferredPluginFrontends(state, {
+    pluginIds: [composerProviderId],
+    preloadRegisteredCss: preloadRegisteredPluginCss,
+  });
+}
+
 export function promotePluginFrontendsForPathname(pathname: string): void {
   const routeOwner = getRouteOwnerPluginId(pathname);
+  const composerProviderId = isComposerPriorityPathname(pathname)
+    ? expectedComposerProviderId()
+    : null;
   const restoredIds = restoredLazyParts(pathname, readStoredPanelTabs).flatMap(
     (part) => (part.kind === "info-tab" ? [] : [part.pluginId]),
   );
   const pluginIds = [
-    ...new Set([...(routeOwner === null ? [] : [routeOwner]), ...restoredIds]),
+    ...new Set([
+      ...(routeOwner === null ? [] : [routeOwner]),
+      ...(composerProviderId === null ? [] : [composerProviderId]),
+      ...restoredIds,
+    ]),
   ];
   promoteDeferredPluginFrontends(state, {
     pluginIds,
