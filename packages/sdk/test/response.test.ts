@@ -551,4 +551,39 @@ describe("createRequestTimeoutFetch()", () => {
       fetchError,
     );
   });
+
+  it("uses an injected fetch implementation and maps stalled streaming body reads", async () => {
+    const globalSpy = vi.spyOn(globalThis, "fetch");
+    let cancelled = false;
+    const customFetch = vi.fn<typeof fetch>(() =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull() {
+              return new Promise(() => undefined);
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+
+    const timeoutFetch = createRequestTimeoutFetch({
+      fetch: customFetch,
+      timeoutMs: IMMEDIATE_TIMEOUT_MS,
+    });
+    const response = await timeoutFetch("http://127.0.0.1:9/api/v1/hosts");
+    const reader = response.body?.getReader();
+    if (!reader) {
+      throw new Error("Expected response body");
+    }
+
+    await expect(reader.read()).rejects.toThrow(IMMEDIATE_TIMEOUT_MESSAGE);
+    expect(customFetch).toHaveBeenCalledOnce();
+    expect(globalSpy).not.toHaveBeenCalled();
+    expect(cancelled).toBe(true);
+  });
 });

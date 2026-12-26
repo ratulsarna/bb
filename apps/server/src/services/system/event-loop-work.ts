@@ -52,14 +52,17 @@ interface EventLoopWorkSnapshot {
 }
 
 const DOMINANT_CHILD_SHARE = 0.5;
+const CONTEXT_SWITCH_THRESHOLD_MS = 5;
+const RESOURCE_USAGE_CACHE_TTL_MS = 25;
 
 const activeFrames = new Map<number, EventLoopWorkFrame>();
 const currentAsyncFrame = new AsyncLocalStorage<EventLoopWorkFrame>();
 let currentSyncFrame: EventLoopWorkFrame | null = null;
 let longestInWindow: CompletedEventLoopWork | null = null;
 let nextFrameId = 1;
-let lastCompleted: { label: EventLoopWorkLabel; durationMs: number } | null =
-  null;
+let lastCompletedLabel: EventLoopWorkLabel | null = null;
+let lastCompletedDurationMs = 0;
+let cachedStartUsage: { at: number; usage: NodeJS.ResourceUsage } | null = null;
 
 function currentFrame(): EventLoopWorkFrame | null {
   return currentSyncFrame ?? currentAsyncFrame.getStore() ?? null;
@@ -95,8 +98,20 @@ function createFrame(
 function completeFrame(frame: EventLoopWorkFrame, durationMs: number): void {
   frame.parent = null;
   if (!frame.segment) {
-    lastCompleted = { label: frame.label, durationMs };
+    lastCompletedLabel = frame.label;
+    lastCompletedDurationMs = durationMs;
   }
+}
+
+function readCachedStartUsage(startedAt: number): NodeJS.ResourceUsage {
+  if (
+    cachedStartUsage === null ||
+    startedAt < cachedStartUsage.at ||
+    startedAt - cachedStartUsage.at >= RESOURCE_USAGE_CACHE_TTL_MS
+  ) {
+    cachedStartUsage = { at: startedAt, usage: process.resourceUsage() };
+  }
+  return cachedStartUsage.usage;
 }
 
 function recordSynchronousWork(
@@ -188,9 +203,11 @@ function getEventLoopWorkSnapshot(): EventLoopWorkSnapshot {
   return {
     inFlightWorkAtObservation: formatActiveWork(),
     lastCompletedWork:
-      lastCompleted === null ? null : describeLabel(lastCompleted.label),
+      lastCompletedLabel === null ? null : describeLabel(lastCompletedLabel),
     lastCompletedWorkWallMs:
-      lastCompleted === null ? null : roundDurationMs(lastCompleted.durationMs),
+      lastCompletedLabel === null
+        ? null
+        : roundDurationMs(lastCompletedDurationMs),
     longestSynchronousWork: longest === null ? null : formatWorkChain(longest),
     longestSynchronousWorkCaller: longest?.callerDescription ?? null,
     longestSynchronousWorkCpuMs: roundNullableDurationMs(
@@ -209,6 +226,7 @@ function getEventLoopWorkSnapshot(): EventLoopWorkSnapshot {
 export function takeEventLoopWorkWindowSnapshot(): EventLoopWorkSnapshot {
   const snapshot = getEventLoopWorkSnapshot();
   longestInWindow = null;
+  cachedStartUsage = null;
   return snapshot;
 }
 
@@ -244,29 +262,70 @@ function runSynchronousWorkFrame<T>(
 ): T {
   const frame = createFrame(label, caller, segment);
   const outerSyncFrame = currentSyncFrame;
-  const cost = startMainThreadCost();
+  if (outerSyncFrame !== null && caller === outerSyncFrame) {
+    const startedAt = performance.now();
+    currentSyncFrame = frame;
+    try {
+      return work();
+    } finally {
+      currentSyncFrame = outerSyncFrame;
+      const durationMs = performance.now() - startedAt;
+      completeFrame(frame, durationMs);
+      if (
+        caller.dominantChild === null ||
+        durationMs > caller.dominantChild.durationMs
+      ) {
+        caller.dominantChild = {
+          callerDescription: null,
+          contextSwitches: null,
+          cpuMs: 0,
+          dominantChild: dominantChildOf(frame, durationMs),
+          durationMs,
+          label,
+        };
+      } else {
+        frame.dominantChild = null;
+      }
+    }
+  }
+
+  const startedAt = performance.now();
+  const startCpu = process.threadCpuUsage();
+  const startUsage = readCachedStartUsage(startedAt);
   currentSyncFrame = frame;
   try {
     return work();
   } finally {
     currentSyncFrame = outerSyncFrame;
-    const measured = finishMainThreadCost(cost);
-    const durationMs = measured.wallMs;
+    const finishedAt = performance.now();
+    const durationMs = finishedAt - startedAt;
     completeFrame(frame, durationMs);
-    recordSynchronousWork(
-      {
-        callerDescription: null,
-        contextSwitches: {
-          involuntary: measured.involuntaryContextSwitches,
-          voluntary: measured.voluntaryContextSwitches,
-        },
-        cpuMs: measured.cpuMs,
+    if (longestInWindow === null || durationMs > longestInWindow.durationMs) {
+      const cpu = process.threadCpuUsage(startCpu);
+      let contextSwitches: MainThreadContextSwitches | null = null;
+      if (durationMs >= CONTEXT_SWITCH_THRESHOLD_MS) {
+        const endUsage = process.resourceUsage();
+        cachedStartUsage = { at: finishedAt, usage: endUsage };
+        contextSwitches = {
+          involuntary:
+            endUsage.involuntaryContextSwitches -
+            startUsage.involuntaryContextSwitches,
+          voluntary:
+            endUsage.voluntaryContextSwitches -
+            startUsage.voluntaryContextSwitches,
+        };
+      }
+      longestInWindow = {
+        callerDescription: formatCaller(caller),
+        contextSwitches,
+        cpuMs: (cpu.user + cpu.system) / 1_000,
         dominantChild: dominantChildOf(frame, durationMs),
         durationMs,
         label,
-      },
-      caller,
-    );
+      };
+    } else {
+      frame.dominantChild = null;
+    }
   }
 }
 
@@ -307,7 +366,7 @@ export async function runEventLoopWork<T>(
   return currentAsyncFrame.run(frame, async () => {
     try {
       return await runSynchronousWorkFrame(
-        `${label} (until first await)`,
+        () => `${label} (until first await)`,
         segmentCaller,
         true,
         work,
@@ -323,6 +382,8 @@ export function resetEventLoopWorkForTests(): void {
   activeFrames.clear();
   currentSyncFrame = null;
   longestInWindow = null;
-  lastCompleted = null;
+  lastCompletedLabel = null;
+  lastCompletedDurationMs = 0;
+  cachedStartUsage = null;
   nextFrameId = 1;
 }

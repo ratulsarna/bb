@@ -107,6 +107,7 @@ import {
   PluginToolCallRegistry,
   setPluginToolCallRegistry,
 } from "./services/plugins/plugin-tool-calls.js";
+import { registerInProcessLoopbackFetch } from "./services/plugins/plugin-rpc-caller.js";
 
 const ADVERTISED_ROUTES_REFRESH_INTERVAL_MS = 60_000;
 
@@ -585,8 +586,13 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
     },
     "Server listening",
   );
+  const loopbackBaseUrl = `http://127.0.0.1:${serverConfig.BB_SERVER_PORT}`;
+  const unregisterInProcessLoopbackFetch = registerInProcessLoopbackFetch({
+    baseUrl: loopbackBaseUrl,
+    fetch: app.fetch,
+  });
   pluginService.bindSdk({
-    baseUrl: `http://127.0.0.1:${serverConfig.BB_SERVER_PORT}`,
+    baseUrl: loopbackBaseUrl,
   });
   let sweepInterval: ReturnType<typeof setInterval> | null = null;
   if (pendingServerMove === null) {
@@ -666,6 +672,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
       });
       await closeWebSockets();
       await closeServer;
+      unregisterInProcessLoopbackFetch();
       await telemetry.stop();
       await walCheckpointer.stop();
     })();
