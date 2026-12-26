@@ -26,6 +26,10 @@ import {
 } from "../services/system/provider-installations.js";
 import { createJobRegistry } from "../services/lib/job-registry.js";
 import { resolveBridgeLaunchForProviderId } from "../services/system/provider-bridge-launch.js";
+import {
+  invalidateProviderHealth,
+  invalidateProviderHealthForHost,
+} from "../services/system/provider-health-requests.js";
 import type { PluginService } from "../services/plugins/plugin-service.js";
 import { COMMAND_TIMEOUT_MS } from "../constants.js";
 import { ApiError } from "../errors.js";
@@ -362,6 +366,7 @@ export function registerHostRoutes(
       destroyedAt: Date.now(),
     });
     deps.lifecycleDedupers.providerModelCatalogs.forgetHost(deps, hostId);
+    invalidateProviderHealthForHost(deps, hostId);
     if (destroyed !== null) emitPluginHostDeleted(destroyed);
     const revokeWarning =
       host.connectMachineId === null
@@ -566,6 +571,10 @@ export function registerHostRoutes(
             hostId,
             payload.provider,
           );
+          invalidateProviderHealth(deps, {
+            hostId,
+            providerId: payload.provider,
+          });
         }
         invalidateProviderInstallationStatus(deps, hostId);
         return {

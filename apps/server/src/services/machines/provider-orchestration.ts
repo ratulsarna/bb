@@ -55,6 +55,7 @@ import {
   machineProviderDecisionTimeoutMs,
   type PluginMachineProviderRecord,
 } from "../plugins/plugin-machine-provider-registry.js";
+import { invalidateProviderHealthForHost } from "../system/provider-health-requests.js";
 import {
   forgetHostEnvironments,
   requestEnvironmentRemoval,
@@ -1376,6 +1377,7 @@ async function removeMachine(deps: Deps, hostId: string): Promise<void> {
           statusMessage: creationFailureMessage,
         });
         deps.lifecycleDedupers.providerModelCatalogs.forgetHost(deps, hostId);
+        invalidateProviderHealthForHost(deps, hostId);
         deps.hub.notifyHost(hostId, ["host-disconnected"]);
         if (destroyed !== null) emitPluginHostDeleted(destroyed);
       } catch (error) {

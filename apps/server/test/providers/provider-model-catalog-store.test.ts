@@ -209,7 +209,7 @@ describe("provider model catalog store", () => {
       expect(modelIds(await host.read("codex"))).toEqual(["session-model"]);
     });
   });
-  it("deduplicates selected-model probes and merges out-of-order results without changing catalog defaults", async () => {
+  it("returns cached catalog immediately on preferCached while deduplicating background selected-model probes and merging out-of-order results without changing catalog defaults", async () => {
     await withTestHarness(async (harness) => {
       const host = setupCatalogHost(harness, { id: "host-selected-race" });
       const unknown = modelList("a", "b").map((model) => ({
@@ -227,15 +227,21 @@ describe("provider model catalog store", () => {
             : catalogAnswer(unknown),
       );
       await host.read("codex");
-      const first = host.read("codex", undefined, "a");
-      const duplicate = host.read("codex", undefined, "a");
-      const second = host.read("codex", undefined, "b");
-      await vi.waitFor(() => expect(host.listRequests()).toHaveLength(3));
+      await settleTimers();
+      const pushes = capturePushes(harness);
+      const [first, duplicate, second] = await Promise.all([
+        host.read("codex", undefined, "a"),
+        host.read("codex", undefined, "a"),
+        host.read("codex", undefined, "b"),
+      ]);
       expect(
-        (await host.read("codex")).models.every(
-          (model) => model.supportedReasoningEfforts.length === 0,
+        [first, duplicate, second].every((response) =>
+          response.models.every(
+            (model) => model.supportedReasoningEfforts.length === 0,
+          ),
         ),
       ).toBe(true);
+      await vi.waitFor(() => expect(host.listRequests()).toHaveLength(3));
       b.resolve(
         catalogAnswer(
           modelList("a", "b").map((model) => ({
@@ -248,13 +254,15 @@ describe("provider model catalog store", () => {
           })),
         ),
       );
-      const bResult = await second;
-      expect(bResult.models[0]?.supportedReasoningEfforts).toEqual([]);
-      expect(
-        bResult.models[1]?.supportedReasoningEfforts.map(
-          (e) => e.reasoningEffort,
-        ),
-      ).toEqual(["high"]);
+      await vi.waitFor(async () => {
+        const bResult = await host.read("codex", undefined, "b");
+        expect(bResult.models[0]?.supportedReasoningEfforts).toEqual([]);
+        expect(
+          bResult.models[1]?.supportedReasoningEfforts.map(
+            (e) => e.reasoningEffort,
+          ),
+        ).toEqual(["high"]);
+      });
       a.resolve(
         catalogAnswer(
           modelList("a").map((model) => ({
@@ -269,16 +277,28 @@ describe("provider model catalog store", () => {
           })),
         ),
       );
-      await Promise.all([first, duplicate]);
-      const result = await host.read("codex", undefined, "a");
-      expect(
-        result.models.map((model) =>
-          model.supportedReasoningEfforts.map((e) => e.reasoningEffort),
-        ),
-      ).toEqual([["low", "medium", "high"], ["high"]]);
-      expect(result.models.map((model) => model.isDefault)).toEqual(
-        unknown.map((model) => model.isDefault),
-      );
+      await vi.waitFor(async () => {
+        const result = await host.read("codex", undefined, "a");
+        expect(
+          result.models.map((model) =>
+            model.supportedReasoningEfforts.map((e) => e.reasoningEffort),
+          ),
+        ).toEqual([["low", "medium", "high"], ["high"]]);
+        expect(result.models.map((model) => model.isDefault)).toEqual(
+          unknown.map((model) => model.isDefault),
+        );
+      });
+      await settleTimers();
+      expect(pushes).toContain(host.hostId);
+      const stored = getStoredProviderModelCatalog(harness.db, {
+        hostId: host.hostId,
+        providerId: "codex",
+        scopeKey: "",
+      });
+      expect(JSON.parse(stored?.modelsJson ?? "[]")).toMatchObject([
+        { model: "a", reasoningDiscovery: "known" },
+        { model: "b", reasoningDiscovery: "known" },
+      ]);
       await host.read("codex", undefined, "b");
       expect(host.listRequests()).toHaveLength(3);
     });
@@ -297,10 +317,14 @@ describe("provider model catalog store", () => {
         catalogAnswer(models(command.selectedModel ? "known" : "unknown")),
       );
       await host.read("codex");
-      const result = await host.read("codex", undefined, "a");
-      expect(result.models[0]).toMatchObject({
-        reasoningDiscovery: "known",
-        supportedReasoningEfforts: [],
+      const immediate = await host.read("codex", undefined, "a");
+      expect(immediate.models[0]?.reasoningDiscovery).toBe("unknown");
+      await vi.waitFor(async () => {
+        const result = await host.read("codex", undefined, "a");
+        expect(result.models[0]).toMatchObject({
+          reasoningDiscovery: "known",
+          supportedReasoningEfforts: [],
+        });
       });
       host.clock.now += 31 * SECOND;
       await host.read("codex", undefined, "a");
@@ -320,8 +344,14 @@ describe("provider model catalog store", () => {
         catalogAnswer(command.selectedModel ? modelList("a") : unknown),
       );
       await host.read("codex");
-      const discovered = (await host.read("codex", undefined, "a")).models[0];
-      expect(discovered?.reasoningDiscovery).toBe("known");
+      await host.read("codex", undefined, "a");
+      let discovered:
+        | Awaited<ReturnType<typeof host.read>>["models"][number]
+        | undefined;
+      await vi.waitFor(async () => {
+        discovered = (await host.read("codex", undefined, "a")).models[0];
+        expect(discovered?.reasoningDiscovery).toBe("known");
+      });
       host.clock.now += 2 * MINUTE;
       await host.read("codex");
       await vi.waitFor(() => expect(host.listRequests()).toHaveLength(3));
@@ -358,8 +388,11 @@ describe("provider model catalog store", () => {
         ),
       );
       await host.read("codex");
-      const discovered = (await host.read("codex", undefined, "a")).models[0];
-      expect(discovered?.supportedServiceTiers).toEqual([{ id: "fast" }]);
+      await host.read("codex", undefined, "a");
+      await vi.waitFor(async () => {
+        const discovered = (await host.read("codex", undefined, "a")).models[0];
+        expect(discovered?.supportedServiceTiers).toEqual([{ id: "fast" }]);
+      });
     });
   });
 
@@ -377,11 +410,16 @@ describe("provider model catalog store", () => {
       );
       await host.read("codex");
       host.clock.now += 2 * MINUTE;
-      const pending = host.read("codex", undefined, "a");
+      const immediate = await host.read("codex", undefined, "a");
+      expect(immediate.models[0]?.reasoningDiscovery).toBe("unknown");
       await vi.waitFor(() => expect(host.listRequests()).toHaveLength(3));
       await settleTimers();
       probe.resolve(catalogAnswer(modelList("a")));
-      expect((await pending).models[0]?.reasoningDiscovery).toBe("known");
+      await vi.waitFor(async () => {
+        expect((await host.read("codex")).models[0]?.reasoningDiscovery).toBe(
+          "known",
+        );
+      });
     });
   });
 
@@ -396,7 +434,8 @@ describe("provider model catalog store", () => {
       host.setAnswer(() => catalogAnswer(unknown));
       await host.read("codex");
       await host.read("codex", undefined, "a");
-      expect(host.listRequests()).toHaveLength(2);
+      await vi.waitFor(() => expect(host.listRequests()).toHaveLength(2));
+      await settleTimers();
       host.clock.now += 31 * SECOND;
       await host.read("codex", undefined, "a");
       expect(host.listRequests()).toHaveLength(2);
@@ -423,13 +462,18 @@ describe("provider model catalog store", () => {
         host.listRequests().filter((command) => command.selectedModel === "a");
       await host.read("codex");
       await host.read("codex", undefined, "a");
+      await vi.waitFor(() => expect(probes()).toHaveLength(1));
+      await settleTimers();
       probeFails = false;
       host.clock.now += 10 * SECOND;
       await host.read("codex", undefined, "a");
       expect(probes()).toHaveLength(1);
       host.clock.now += 21 * SECOND;
-      const recovered = await host.read("codex", undefined, "a");
-      expect(recovered.models[0]?.reasoningDiscovery).toBe("known");
+      await host.read("codex", undefined, "a");
+      await vi.waitFor(async () => {
+        const recovered = await host.read("codex", undefined, "a");
+        expect(recovered.models[0]?.reasoningDiscovery).toBe("known");
+      });
       expect(probes()).toHaveLength(2);
     });
   });
@@ -449,7 +493,7 @@ describe("provider model catalog store", () => {
         command.selectedModel ? probe.promise : catalogAnswer(unknown),
       );
       await host.read("codex");
-      const pending = host.read("codex", undefined, "a");
+      await host.read("codex", undefined, "a");
       await vi.waitFor(() => expect(host.listRequests()).toHaveLength(2));
       const live = modelList("a").map((model) => ({
         ...model,
@@ -466,7 +510,7 @@ describe("provider model catalog store", () => {
         selectedOnlyModels: [],
       });
       probe.resolve(catalogAnswer(modelList("a")));
-      await pending;
+      await settleTimers();
       expect((await host.read("codex")).models).toEqual(live);
     });
   });
@@ -491,14 +535,19 @@ describe("provider model catalog store", () => {
           (await host.read("codex", undefined, "a")).models[0]
             ?.supportedReasoningEfforts,
         ).toEqual([]);
+        await vi.waitFor(() => expect(host.listRequests()).toHaveLength(2));
+        await settleTimers();
         await host.read("codex", undefined, "a");
         expect(host.listRequests()).toHaveLength(2);
         host.clock.now += 31 * SECOND;
         host.setAnswer(() => catalogAnswer(modelList("a")));
-        expect(
-          (await host.read("codex", undefined, "a")).models[0]
-            ?.supportedReasoningEfforts.length,
-        ).toBeGreaterThan(0);
+        await host.read("codex", undefined, "a");
+        await vi.waitFor(async () => {
+          expect(
+            (await host.read("codex", undefined, "a")).models[0]
+              ?.supportedReasoningEfforts.length,
+          ).toBeGreaterThan(0);
+        });
         expect(host.listRequests()).toHaveLength(3);
       });
     },

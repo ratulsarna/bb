@@ -374,6 +374,9 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
       threadEventGrammar.clearThread(threadId);
     },
     onStderr: options.onStderr,
+    ...(options.maxIdleProviderProcesses === undefined
+      ? {}
+      : { maxIdleProcesses: options.maxIdleProviderProcesses }),
     skillRoots,
     workspacePath: options.workspacePath,
   });

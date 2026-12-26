@@ -83,6 +83,7 @@ import {
   setProviderEnabled,
 } from "../services/system/provider-management.js";
 import { getProviderStates } from "../services/system/provider-states.js";
+import { invalidateAllProviderHealth } from "../services/system/provider-health-requests.js";
 import { getProviderUsageLimits } from "../services/system/usage-limits.js";
 import {
   listCustomThemeNames,
@@ -279,6 +280,7 @@ export function registerSystemRoutes(
       null,
     );
     deps.lifecycleDedupers.providerModelCatalogs.markAllStale();
+    invalidateAllProviderHealth(deps);
     deps.hub.notifySystem(["config-changed"]);
     return context.json(await machineEnvironmentView(deps.db));
   });
@@ -292,6 +294,7 @@ export function registerSystemRoutes(
       );
     await deleteMachineEnvironmentVariable(deps.db, payload.name, null);
     deps.lifecycleDedupers.providerModelCatalogs.markAllStale();
+    invalidateAllProviderHealth(deps);
     deps.hub.notifySystem(["config-changed"]);
     return context.json(await machineEnvironmentView(deps.db));
   });
@@ -308,6 +311,7 @@ export function registerSystemRoutes(
       );
     await replaceMachineEnvironment(deps.db, deps.config.dataDir, payload);
     deps.lifecycleDedupers.providerModelCatalogs.markAllStale();
+    invalidateAllProviderHealth(deps);
     deps.hub.notifySystem(["config-changed"]);
     return context.json(await machineEnvironmentView(deps.db));
   });

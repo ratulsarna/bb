@@ -1972,6 +1972,7 @@ describe("dispatchCommand", () => {
     const streamProviderInstallation = vi.fn(() =>
       createProviderCliInstallEventStream(events),
     );
+    const invalidateShellEnv = vi.fn();
     const command: CommandOf<"provider.installation.run"> = {
       type: "provider.installation.run",
       contributedEnv: [],
@@ -1994,6 +1995,7 @@ describe("dispatchCommand", () => {
         },
         fetchPluginHostArtifact: fetchDispatchTestArtifact,
         ...unexpectedProviderMaintenance,
+        invalidateShellEnv,
         runtimeManager: manager,
         providerInstallationRun: async () => ({
           available: true,
@@ -2025,6 +2027,7 @@ describe("dispatchCommand", () => {
     );
 
     expect(result).toEqual({ events });
+    expect(invalidateShellEnv).toHaveBeenCalledOnce();
     expect(streamProviderInstallation).toHaveBeenCalledWith(
       expect.objectContaining({
         providerId: "codex",

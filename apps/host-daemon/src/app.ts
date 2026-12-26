@@ -84,7 +84,7 @@ interface SessionState {
 const INTERACTIVE_INTERRUPT_RETRY_DELAY_MS = 1_000;
 const INTERACTIVE_INTERRUPT_MAX_RETRY_DELAY_MS = 60_000;
 const IDLE_PROVIDER_SESSION_REAP_INTERVAL_MS = 5 * 60 * 1000;
-const RUNTIME_SHELL_ENV_REFRESH_TTL_MS = 10_000;
+export const RUNTIME_SHELL_ENV_REFRESH_TTL_MS = 5 * 60_000;
 const ENDED_INTERACTIVE_REQUEST_REASON =
   "The question was closed while the host was disconnected";
 
@@ -935,6 +935,9 @@ export async function createHostDaemonApp(
     refreshShellEnv: async (args) => {
       await runtimeShellEnvCache.refresh(args);
     },
+    invalidateShellEnv: () => {
+      runtimeShellEnvCache.invalidate();
+    },
     resolveInteractiveRequest: async (request) => {
       interactiveRequestRegistry.resolve(request);
     },
@@ -972,6 +975,7 @@ export async function createHostDaemonApp(
     onServerMoved: (notice) => serverMove.handleServerMoved(notice),
     onMachineEnvironment: (environment) => {
       if (machineEnvironment.replace(environment.entries)) {
+        runtimeShellEnvCache.invalidate();
         void runtimeManager.invalidateProviderMaintenanceRuntime();
       }
     },

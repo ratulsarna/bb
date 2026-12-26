@@ -15,9 +15,11 @@ export interface RuntimeShellEnvCacheOptions {
 
 export interface RuntimeShellEnvRefreshArgs {
   allowStale: boolean;
+  force?: boolean;
 }
 
 export interface RuntimeShellEnvCache {
+  invalidate(): void;
   refresh(args: RuntimeShellEnvRefreshArgs): Promise<RuntimeShellEnv>;
 }
 
@@ -26,7 +28,7 @@ export function createRuntimeShellEnvCache(
 ): RuntimeShellEnvCache {
   const resolveShellEnv = options.resolveShellEnv;
   let hasResolvedEnv = options.resolvedAtMs !== undefined;
-  const startupFreshUntil =
+  let startupFreshUntil =
     options.resolvedAtMs === undefined
       ? -Infinity
       : options.resolvedAtMs + options.ttlMs;
@@ -37,21 +39,39 @@ export function createRuntimeShellEnvCache(
   });
 
   return {
-    async refresh({ allowStale }) {
-      if (!resolveShellEnv || options.now() < startupFreshUntil) {
+    invalidate() {
+      startupFreshUntil = -Infinity;
+      cache.clear();
+    },
+
+    async refresh({ allowStale, force }) {
+      const forceRefresh = force === true;
+      if (!resolveShellEnv) {
         return options.readShellEnv();
       }
-      const resolved = cache.run("shell", async () => {
-        try {
-          await options.applyShellEnv(await resolveShellEnv());
-          hasResolvedEnv = true;
-          return options.readShellEnv();
-        } catch (error) {
-          if (allowStale && hasResolvedEnv) options.onRefreshError(error);
-          throw error;
-        }
-      });
-      if (allowStale && hasResolvedEnv) {
+      if (!forceRefresh && options.now() < startupFreshUntil) {
+        return options.readShellEnv();
+      }
+      if (forceRefresh) {
+        startupFreshUntil = -Infinity;
+      }
+      const resolved = cache.run(
+        "shell",
+        async () => {
+          try {
+            await options.applyShellEnv(await resolveShellEnv());
+            hasResolvedEnv = true;
+            return options.readShellEnv();
+          } catch (error) {
+            if (allowStale && !forceRefresh && hasResolvedEnv) {
+              options.onRefreshError(error);
+            }
+            throw error;
+          }
+        },
+        forceRefresh ? { refresh: true } : undefined,
+      );
+      if (allowStale && !forceRefresh && hasResolvedEnv) {
         resolved.catch(() => undefined);
         return options.readShellEnv();
       }

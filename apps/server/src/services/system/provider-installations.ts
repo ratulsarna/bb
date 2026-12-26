@@ -20,6 +20,7 @@ import { invalidateEnvironmentProviderMachineAvailability } from "../environment
 import { listSystemProviderInfos } from "./execution-options.js";
 import { resolveHostProviderEnv } from "../plugins/plugin-agent-contributions.js";
 import { resolveBridgeLaunchForProviderId } from "./provider-bridge-launch.js";
+import { invalidateProviderHealthForHost } from "./provider-health-requests.js";
 import { mapProviderMaintenanceRequests } from "./provider-maintenance-concurrency.js";
 
 export const PROVIDER_INSTALLATION_STATUS_TIMEOUT_MS = 70_000;
@@ -101,6 +102,7 @@ export function forgetHostDerivedState(
 ): void {
   deps.providerRegistry.forgetInstalledForHost(hostId);
   deps.lifecycleDedupers.providerModelCatalogs.markHostStale(hostId);
+  invalidateProviderHealthForHost(deps, hostId);
   invalidateEnvironmentProviderMachineAvailability();
 }
 
