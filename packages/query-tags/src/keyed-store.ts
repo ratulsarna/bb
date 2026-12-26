@@ -29,6 +29,7 @@ export interface KeyedView<Entity> {
   write(item: unknown, prior: unknown, current: Entity): Entity;
   render(item: unknown, entity: Entity): unknown;
   shows?(entity: Entity, queryKey: QueryKey): boolean;
+  matches?(item: unknown, entity: Entity): boolean;
 }
 
 type AnyView = KeyedView<unknown>;
@@ -83,6 +84,7 @@ interface Store {
   batching: number;
   dirtyIds: Map<Collection, Set<string>>;
   dirtyViews: Set<Query>;
+  cleanViews: Set<Query>;
 }
 
 const stores = new WeakMap<QueryClient, Store>();
@@ -145,17 +147,55 @@ function changed(
   });
 }
 
+function hasActiveLayer(collection: Collection, id: string): boolean {
+  const { layers } = collection;
+  for (let index = 0; index < layers.length; index += 1) {
+    if (layers[index]!.ids.has(id)) return true;
+  }
+  return false;
+}
+
+function changedOne(
+  store: Store,
+  collection: Collection,
+  id: string,
+  notifyOnlyExistingViews = false,
+): void {
+  collection.visible.delete(id);
+  if (notifyOnlyExistingViews) {
+    const views = collection.views.get(id);
+    if (views === undefined || views.size === 0) return;
+  }
+  if (store.batching > 0) {
+    let pending = store.dirtyIds.get(collection);
+    if (pending === undefined) {
+      pending = new Set<string>();
+      store.dirtyIds.set(collection, pending);
+    }
+    pending.add(id);
+    return;
+  }
+  const views = collection.views.get(id);
+  if (views === undefined || views.size === 0) return;
+  const dirty = new Set([id]);
+  notifyManager.batch(() => {
+    for (const view of views) rematerialize(store, view, dirty);
+  });
+}
+
 function writeBase(
   store: Store,
   collection: Collection,
   id: string,
   update: (current: unknown) => unknown,
-): void {
+  notifyOnlyExistingViews = false,
+): boolean {
   const current = collection.base.get(id);
   const next = update(current);
-  if (next === undefined || next === current) return;
+  if (next === undefined || next === current) return false;
   collection.base.set(id, next);
-  changed(store, collection, [id]);
+  changedOne(store, collection, id, notifyOnlyExistingViews);
+  return true;
 }
 
 function dropAccepted(
@@ -163,6 +203,7 @@ function dropAccepted(
   id: string,
   acceptedBefore: number,
 ): boolean {
+  if (collection.layers.length === 0) return false;
   let dropped = false;
   collection.layers = collection.layers.filter((layer) => {
     if (
@@ -184,13 +225,29 @@ function ingest(
   id: string,
   item: unknown,
   readStart: number,
-): void {
-  const { collection } = skeleton;
+  previousItem: unknown,
+  notifyOnlyExistingViews: boolean,
+): boolean {
+  const { collection, view } = skeleton;
+  const hadBase = collection.base.has(id);
   const fresh = readStart > (collection.acknowledgedAt.get(id) ?? -1);
-  writeBase(store, collection, id, (current) =>
-    skeleton.view.read(item, current, fresh),
+  const changedBase = writeBase(
+    store,
+    collection,
+    id,
+    (current) => view.read(item, current, fresh),
+    notifyOnlyExistingViews,
   );
-  if (dropAccepted(collection, id, readStart)) changed(store, collection, [id]);
+  if (dropAccepted(collection, id, readStart)) {
+    changedOne(store, collection, id, notifyOnlyExistingViews);
+  }
+  if (hasActiveLayer(collection, id)) return false;
+  const entity = collection.base.get(id);
+  if (entity === undefined) return true;
+  if (view.matches !== undefined) return view.matches(item, entity);
+  if (!hadBase) return true;
+  if (changedBase && fresh) return true;
+  return !changedBase && Object.is(previousItem, item);
 }
 
 function materializeItem(
@@ -287,44 +344,40 @@ function rematerialize(
   if (next !== query.state.data) query.setState({ data: next });
 }
 
-function skeletonIds(skeleton: Skeleton | undefined): Set<string> {
-  const ids = new Set<string>();
-  for (const entries of skeleton?.slots.values() ?? [])
-    for (const { id } of entries) if (id !== null) ids.add(id);
-  return ids;
-}
-
 function setSkeleton(
   store: Store,
   query: Query,
   skeleton: Skeleton | undefined,
 ): void {
   const previous = store.skeletons.get(query);
-  const previousIds = skeletonIds(previous);
-  const nextIds = skeletonIds(skeleton);
   if (skeleton === undefined) {
     store.skeletons.delete(query);
     store.materialized.delete(query);
   } else store.skeletons.set(query, skeleton);
   const collection = skeleton?.collection ?? previous?.collection;
   if (collection === undefined) return;
-  for (const id of nextIds) {
-    let views = collection.views.get(id);
-    if (views === undefined) {
-      views = new Set();
-      collection.views.set(id, views);
+  const nextIds = skeleton?.slotsById;
+  if (nextIds !== undefined) {
+    for (const id of nextIds.keys()) {
+      let views = collection.views.get(id);
+      if (views === undefined) {
+        views = new Set();
+        collection.views.set(id, views);
+      }
+      views.add(query);
     }
-    views.add(query);
   }
-  for (const id of previousIds) {
-    if (nextIds.has(id)) continue;
-    const views = collection.views.get(id);
-    views?.delete(query);
-    if (views === undefined || views.size === 0) {
-      collection.views.delete(id);
-      collection.base.delete(id);
-      collection.visible.delete(id);
-      dropAccepted(collection, id, Number.POSITIVE_INFINITY);
+  if (previous !== undefined) {
+    for (const id of previous.slotsById.keys()) {
+      if (nextIds?.has(id)) continue;
+      const views = collection.views.get(id);
+      views?.delete(query);
+      if (views === undefined || views.size === 0) {
+        collection.views.delete(id);
+        collection.base.delete(id);
+        collection.visible.delete(id);
+        dropAccepted(collection, id, Number.POSITIVE_INFINITY);
+      }
     }
   }
 }
@@ -390,17 +443,20 @@ function batch(store: Store, run: () => void): void {
   }
   if (store.batching > 0) return;
   const full = new Set(store.dirtyViews);
+  const clean = new Set(store.cleanViews);
   const partial = new Map<Query, Set<string>>();
   for (const [collection, ids] of store.dirtyIds)
     for (const id of ids)
       for (const view of collection.views.get(id) ?? []) {
-        if (full.has(view)) continue;
+        if (full.has(view) || clean.has(view)) continue;
         const viewIds = partial.get(view) ?? new Set<string>();
         viewIds.add(id);
         partial.set(view, viewIds);
       }
   store.dirtyIds.clear();
   store.dirtyViews.clear();
+  store.cleanViews.clear();
+  if (full.size === 0 && partial.size === 0) return;
   notifyManager.batch(() => {
     for (const view of full) rematerialize(store, view);
     for (const [view, ids] of partial) rematerialize(store, view, ids);
@@ -422,40 +478,108 @@ function onViewWritten(
   const collection = collectionOf(store, view.collection);
   const target = { view, collection };
   const previous = store.skeletons.get(query);
-  const materialized = manual ? store.materialized.get(query) : undefined;
+  const previousMaterialized = store.materialized.get(query);
+  const materialized = manual ? previousMaterialized : undefined;
   const readStart = manual ? -1 : (store.fetchStartedAt.get(query) ?? 0);
   const receipt = manual ? undefined : store.receipts.get(query);
   if (receipt !== undefined) store.receipts.delete(query);
+  const topLevelBatch = store.batching === 0;
+  let needsRematerialize = !topLevelBatch;
   batch(store, () => {
     const nextSlots = new Map<string, Entry[]>();
     const slotsById = new Map<string, Set<string>>();
+    const nextMaterialized: Materialized = new Map();
     for (const slot of slots) {
+      const previousSlotMaterialized = previousMaterialized?.get(slot.key);
+      const visible = new Map<string, unknown>();
       const entries: Entry[] = [];
       for (const item of slot.items) {
         const id = view.keyOf(item);
         entries.push({ id: id ?? null, item });
         if (id === undefined) continue;
+        if (!needsRematerialize) {
+          if (slotsById.has(id) || visible.has(id)) {
+            needsRematerialize = true;
+          } else {
+            visible.set(id, item);
+          }
+        }
         const prior = priorItem(materialized, slot.key, id);
         if (prior !== undefined) {
-          if (prior !== item)
-            writeBase(store, collection, id, (current) =>
-              current === undefined
-                ? current
-                : view.write(item, prior, current),
+          if (prior !== item) {
+            needsRematerialize = true;
+            writeBase(
+              store,
+              collection,
+              id,
+              (current) =>
+                current === undefined
+                  ? current
+                  : view.write(item, prior, current),
+              topLevelBatch,
             );
-          continue;
+          } else if (!needsRematerialize && hasActiveLayer(collection, id)) {
+            needsRematerialize = true;
+          }
+        } else {
+          const start = receipt === undefined ? readStart : receipt.get(id);
+          if (start !== undefined) {
+            if (
+              !ingest(
+                store,
+                target,
+                id,
+                item,
+                start,
+                previousSlotMaterialized?.get(id),
+                topLevelBatch,
+              )
+            ) {
+              needsRematerialize = true;
+            }
+          } else if (!collection.base.has(id)) {
+            if (
+              !ingest(
+                store,
+                target,
+                id,
+                item,
+                readStart,
+                previousSlotMaterialized?.get(id),
+                topLevelBatch,
+              )
+            ) {
+              needsRematerialize = true;
+            }
+          } else if (!needsRematerialize) {
+            if (hasActiveLayer(collection, id)) {
+              needsRematerialize = true;
+            } else {
+              const entity = collection.base.get(id);
+              const matches =
+                entity === undefined
+                  ? true
+                  : view.matches !== undefined
+                    ? view.matches(item, entity)
+                    : Object.is(previousSlotMaterialized?.get(id), item);
+              if (!matches) needsRematerialize = true;
+            }
+          }
         }
-        const start = receipt === undefined ? readStart : receipt.get(id);
-        if (start !== undefined) ingest(store, target, id, item, start);
-        else if (!collection.base.has(id))
-          ingest(store, target, id, item, readStart);
+        if (!needsRematerialize && view.shows !== undefined) {
+          const entity = collection.base.get(id);
+          if (entity !== undefined && !view.shows(entity, query.queryKey)) {
+            needsRematerialize = true;
+          }
+        }
       }
       const previousEntries = previous?.slots.get(slot.key);
-      const visible = materialized?.get(slot.key);
+      const priorVisible = materialized?.get(slot.key);
       const kept =
-        previousEntries !== undefined && visible !== undefined
-          ? keepHiddenEntries(previousEntries, entries, visible)
+        previousEntries !== undefined && priorVisible !== undefined
+          ? keepHiddenEntries(previousEntries, entries, priorVisible)
           : entries;
+      if (kept !== entries) needsRematerialize = true;
       if (!manual)
         for (const insertion of keptInsertions(
           store,
@@ -463,14 +587,20 @@ function onViewWritten(
           slot.key,
           readStart,
         ))
-          if (!kept.some(({ id }) => id === insertion.entry.id))
+          if (!kept.some(({ id }) => id === insertion.entry.id)) {
             kept.push(insertion.entry);
+            needsRematerialize = true;
+          }
       nextSlots.set(slot.key, kept);
+      if (!needsRematerialize) nextMaterialized.set(slot.key, visible);
       for (const { id } of kept) {
         if (id === null) continue;
-        const slotKeys = slotsById.get(id) ?? new Set<string>();
+        let slotKeys = slotsById.get(id);
+        if (slotKeys === undefined) {
+          slotKeys = new Set();
+          slotsById.set(id, slotKeys);
+        }
         slotKeys.add(slot.key);
-        slotsById.set(id, slotKeys);
       }
     }
     setSkeleton(store, query, {
@@ -480,7 +610,12 @@ function onViewWritten(
       slots: nextSlots,
       slotsById,
     });
-    store.dirtyViews.add(query);
+    if (needsRematerialize) {
+      store.dirtyViews.add(query);
+    } else {
+      store.materialized.set(query, nextMaterialized);
+      store.cleanViews.add(query);
+    }
   });
 }
 
@@ -511,6 +646,7 @@ function storeOf(client: QueryClient): Store {
     batching: 0,
     dirtyIds: new Map(),
     dirtyViews: new Set(),
+    cleanViews: new Set(),
   };
   stores.set(client, store);
   client.getQueryCache().subscribe((event) => {
