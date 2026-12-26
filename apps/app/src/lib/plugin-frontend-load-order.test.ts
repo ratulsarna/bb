@@ -635,4 +635,34 @@ describe("reconcilePluginFrontends load scheduling", () => {
       }),
     ).toBe(false);
   });
+
+  it("flushes the slot batch immediately when the active page-owning plugin registers", async () => {
+    const imports = makeDeferredImports();
+    const flushSlotBatch = vi.fn();
+    const state = createPluginFrontendReconcileState();
+    const deps = makeDeps(
+      [candidate("pipeline", 100), candidate("thread-list", 200)],
+      {
+        importModule: imports.importModule,
+        priorityPluginIds: () => ["pipeline", "thread-list"],
+        restoredLazyParts: () => [
+          { kind: "nav-panel-page", pluginId: "pipeline", path: "board" },
+        ],
+        flushSlotBatch,
+      },
+    );
+
+    const done = reconcilePluginFrontends(state, deps);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    expect(imports.started).toEqual([
+      "/api/v1/plugins/pipeline/assets/app.js?h=h",
+      "/api/v1/plugins/thread-list/assets/app.js?h=h",
+    ]);
+
+    await imports.resolveNext();
+    expect(flushSlotBatch).toHaveBeenCalledTimes(1);
+
+    await imports.resolveNext();
+    await done;
+  });
 });

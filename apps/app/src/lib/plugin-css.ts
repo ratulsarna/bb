@@ -13,6 +13,7 @@ interface PluginCssRecord {
   consumers: number;
   cleanupEpoch: number;
   cleanupTimer: ReturnType<typeof setTimeout> | null;
+  lazyCss: boolean;
   loadedUrl: string | null;
   pendingHideStyle: HTMLStyleElement | null;
   pendingHideTimer: ReturnType<typeof setTimeout> | null;
@@ -23,7 +24,14 @@ interface PluginCssRecord {
   settleWaiters: Array<{ url: string; resolve: () => void }>;
 }
 
+interface PrefetchedCssEntry {
+  link: HTMLLinkElement | null;
+  status: "pending" | "loaded" | "failed";
+  waiters: Array<() => void>;
+}
+
 const recordsByPluginId = new Map<string, PluginCssRecord>();
+const prefetchedByScopedUrl = new Map<string, PrefetchedCssEntry>();
 
 function recordFor(pluginId: string): PluginCssRecord {
   const existing = recordsByPluginId.get(pluginId);
@@ -32,6 +40,7 @@ function recordFor(pluginId: string): PluginCssRecord {
     consumers: 0,
     cleanupEpoch: 0,
     cleanupTimer: null,
+    lazyCss: false,
     loadedUrl: null,
     pendingHideStyle: null,
     pendingHideTimer: null,
@@ -157,7 +166,7 @@ function activateStylesheet(
   removeLink(record.pendingStylesheet);
 
   const previous = record.stylesheet;
-  if (previous === null && record.loadedUrl !== url) {
+  if (previous === null && record.lazyCss && record.loadedUrl !== url) {
     installPendingHide(pluginId, record);
   }
   const link = document.createElement("link");
@@ -233,14 +242,68 @@ function hostTailwindUrl(url: string): string {
 }
 
 export function prefetchPluginCss(url: string): void {
+  const scopedUrl = hostTailwindUrl(url);
+  const existing = prefetchedByScopedUrl.get(scopedUrl);
+  if (
+    existing !== undefined &&
+    (existing.status === "pending" || existing.status === "loaded")
+  ) {
+    return;
+  }
   const link = document.createElement("link");
   link.rel = "preload";
   link.as = "style";
-  link.href = hostTailwindUrl(url);
+  link.href = scopedUrl;
   link.setAttribute(CSS_PREFETCH_MARKER, "");
-  link.onload = () => link.remove();
-  link.onerror = () => link.remove();
+  const entry: PrefetchedCssEntry = {
+    link,
+    status: "pending",
+    waiters: [],
+  };
+  prefetchedByScopedUrl.set(scopedUrl, entry);
+  const finish = (status: "loaded" | "failed") => {
+    link.remove();
+    entry.link = null;
+    entry.status = status;
+    if (status === "failed" && prefetchedByScopedUrl.get(scopedUrl) === entry) {
+      prefetchedByScopedUrl.delete(scopedUrl);
+    }
+    const waiters = entry.waiters.splice(0);
+    for (const resolve of waiters) resolve();
+  };
+  link.onload = () => finish("loaded");
+  link.onerror = () => finish("failed");
   document.head.appendChild(link);
+}
+
+function attachPrefetchedPreload(
+  pluginId: string,
+  record: PluginCssRecord,
+  scopedUrl: string,
+): boolean {
+  const prefetched = prefetchedByScopedUrl.get(scopedUrl);
+  if (prefetched === undefined) return false;
+  if (prefetched.status === "loaded") {
+    record.loadedUrl = scopedUrl;
+    if (record.consumers > 0) activateStylesheet(pluginId, record, scopedUrl);
+    return true;
+  }
+  if (prefetched.status === "pending") {
+    prefetched.waiters.push(() => {
+      if (record.url !== scopedUrl) return;
+      if (prefetched.status === "loaded") {
+        record.loadedUrl = scopedUrl;
+        if (record.consumers > 0) {
+          activateStylesheet(pluginId, record, scopedUrl);
+        }
+      } else {
+        warnLoadFailure(pluginId, scopedUrl);
+      }
+      settle(record, (waiting) => waiting === scopedUrl);
+    });
+    return true;
+  }
+  return false;
 }
 
 export interface ApplyPluginCssOptions {
@@ -257,6 +320,7 @@ export function applyPluginCss(
   if (url === null) {
     cancelDeferredDeactivate(record);
     record.url = null;
+    record.lazyCss = false;
     record.loadedUrl = null;
     removeLink(record.preload);
     record.preload = null;
@@ -268,12 +332,15 @@ export function applyPluginCss(
 
   url = hostTailwindUrl(url);
   if (record.url === url) {
+    if (preload) record.lazyCss = false;
     if (record.consumers > 0) {
       activateStylesheet(pluginId, record, url);
       return whenStylesheetSettled(record, url);
     }
     if (preload) {
-      startPreload(pluginId, record, url);
+      if (!attachPrefetchedPreload(pluginId, record, url)) {
+        startPreload(pluginId, record, url);
+      }
       return whenStylesheetSettled(record, url);
     }
     return Promise.resolve();
@@ -281,6 +348,7 @@ export function applyPluginCss(
 
   cancelDeferredDeactivate(record);
   record.url = url;
+  record.lazyCss = !preload;
   record.loadedUrl = linkUrl(record.stylesheet) === url ? url : null;
   removeLink(record.preload);
   record.preload = null;
@@ -291,7 +359,9 @@ export function applyPluginCss(
   }
   deactivateStylesheet(record);
   if (preload) {
-    startPreload(pluginId, record, url);
+    if (!attachPrefetchedPreload(pluginId, record, url)) {
+      startPreload(pluginId, record, url);
+    }
     return whenStylesheetSettled(record, url);
   }
   return Promise.resolve();
@@ -344,6 +414,12 @@ export function resetPluginCssForTest(): void {
     settle(record, () => true);
   }
   recordsByPluginId.clear();
+  for (const entry of prefetchedByScopedUrl.values()) {
+    removeLink(entry.link);
+    entry.link = null;
+    for (const resolve of entry.waiters.splice(0)) resolve();
+  }
+  prefetchedByScopedUrl.clear();
   for (const link of document.head.querySelectorAll(
     `link[${CSS_MARKER}], link[${CSS_PRELOAD_MARKER}], link[${CSS_PREFETCH_MARKER}], style[${CSS_PENDING_HIDE_MARKER}]`,
   )) {

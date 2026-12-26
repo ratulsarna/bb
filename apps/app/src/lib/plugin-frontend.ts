@@ -81,7 +81,6 @@ import {
   type RestoredLazyPart,
 } from "./restored-lazy-parts";
 import { readStoredPanelTabs } from "./fixed-panel-tabs-state";
-import { preloadPluginSdkMembers } from "@/components/plugin/lazy-sdk-components";
 import { whenScreenPainted } from "./screen-paint";
 import {
   pluginSdkAppImplementation,
@@ -1452,7 +1451,10 @@ async function reconcileCandidate(
   state.activeGenerations.set(pluginId, activationResult.activation);
   deps.setRegistrations(pluginId, collected);
   deps.onPluginRegistered?.(pluginId, collected);
-  if (replacesActiveGeneration) deps.flushSlotBatch();
+  const ownsRestoredPage = restoredParts.some(
+    (part) => holdsPage(part) && namesPlugin(part, pluginId),
+  );
+  if (replacesActiveGeneration || ownsRestoredPage) deps.flushSlotBatch();
   state.records.set(pluginId, record);
   state.appliedHashes.set(pluginId, candidate.bundle.hash);
   publishDiagnostic(state, deps, {
@@ -1777,7 +1779,6 @@ export function bootPluginFrontends(): Promise<void> {
     installPluginRuntime();
     installPluginFrontendPageLifecycle();
     const restoredParts = browserReconcileDeps.restoredLazyParts();
-    if (restoredParts.some(holdsPage)) preloadPluginSdkMembers();
     startRestoredCoreContributionParts(restoredParts);
     await reconcilePluginFrontends(state, {
       ...browserReconcileDeps,

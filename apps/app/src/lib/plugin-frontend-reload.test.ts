@@ -1739,6 +1739,44 @@ describe("applyPluginCss", () => {
     expect(pendingHideStyles("timeout-plugin")).toHaveLength(0);
     releaseSlow();
   });
+
+  it("deduplicates prefetchPluginCss and reuses in-flight or completed prefetches without creating a second preload or hiding priority plugins", async () => {
+    const pendingHideStyles = (pluginId: string) =>
+      document.head.querySelectorAll(
+        `style[data-bb-plugin-css-pending="${pluginId}"]`,
+      );
+    const prefetchLinks = () =>
+      document.head.querySelectorAll("link[data-bb-plugin-css-prefetch]");
+
+    prefetchPluginCss("/assets/priority.css?h=p1");
+    prefetchPluginCss("/assets/priority.css?h=p1");
+    expect(prefetchLinks()).toHaveLength(1);
+
+    const pendingApply = applyPluginCss(
+      "priority-plugin",
+      "/assets/priority.css?h=p1",
+    );
+    expect(cssPreloads("priority-plugin")).toHaveLength(0);
+
+    let settled = false;
+    void pendingApply.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    fireLoad(prefetchLinks()[0] as HTMLLinkElement);
+    await pendingApply;
+    expect(settled).toBe(true);
+
+    const release = retainPluginCss("priority-plugin");
+    expect(pendingHideStyles("priority-plugin")).toHaveLength(0);
+    expect(cssLinks("priority-plugin")).toHaveLength(1);
+    release();
+
+    await applyPluginCss("priority-already-done", "/assets/priority.css?h=p1");
+    expect(cssPreloads("priority-already-done")).toHaveLength(0);
+  });
 });
 
 describe("createPluginFrontendReconcileScheduler", () => {
