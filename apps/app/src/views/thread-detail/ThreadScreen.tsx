@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -567,6 +568,80 @@ function FailedTurnNotice({
   );
 }
 
+interface MessageRowIdsSnapshot {
+  ids: ReadonlySet<string>;
+  rows: readonly TimelineRow[];
+}
+
+const messageRowIdsSnapshotCache = new WeakMap<object, MessageRowIdsSnapshot>();
+
+function isSameConversationRowIdSet(
+  left: ReadonlySet<string>,
+  right: ReadonlySet<string>,
+): boolean {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  for (const id of left) {
+    if (!right.has(id)) return false;
+  }
+  return true;
+}
+
+function isTailConversationTextDeltaOnly(
+  previousRows: readonly TimelineRow[],
+  nextRows: readonly TimelineRow[],
+): boolean {
+  const length = nextRows.length;
+  if (length === 0 || previousRows.length !== length) return false;
+  const lastIndex = length - 1;
+  const previousTail = previousRows[lastIndex]!;
+  const nextTail = nextRows[lastIndex]!;
+  if (
+    previousTail.kind !== "conversation" ||
+    nextTail.kind !== "conversation" ||
+    previousTail.id !== nextTail.id
+  ) {
+    return false;
+  }
+  for (let index = 0; index < lastIndex; index += 1) {
+    if (previousRows[index] !== nextRows[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function useStableMessageRowIds(
+  timelineRows: readonly TimelineRow[],
+): ReadonlySet<string> {
+  const [cacheKey] = useState(() => ({}));
+  const messageRowIds = useMemo(() => {
+    const previous = messageRowIdsSnapshotCache.get(cacheKey);
+    if (
+      previous !== undefined &&
+      (previous.rows === timelineRows ||
+        isTailConversationTextDeltaOnly(previous.rows, timelineRows))
+    ) {
+      return previous.ids;
+    }
+    const nextIds = new Set<string>();
+    for (const row of collectConversationRows(timelineRows)) {
+      nextIds.add(row.id);
+    }
+    return previous !== undefined &&
+      isSameConversationRowIdSet(previous.ids, nextIds)
+      ? previous.ids
+      : nextIds;
+  }, [cacheKey, timelineRows]);
+  useLayoutEffect(() => {
+    messageRowIdsSnapshotCache.set(cacheKey, {
+      ids: messageRowIds,
+      rows: timelineRows,
+    });
+  }, [cacheKey, messageRowIds, timelineRows]);
+  return messageRowIds;
+}
+
 export function ThreadScreen({
   composer,
   environment,
@@ -615,10 +690,7 @@ export function ThreadScreen({
     composer?.focusRequest ?? undefined,
   );
   const { timelineLoading, timelineRows } = timeline;
-  const messageRowIds = useMemo(
-    () => new Set(collectConversationRows(timelineRows).map((row) => row.id)),
-    [timelineRows],
-  );
+  const messageRowIds = useStableMessageRowIds(timelineRows);
   const failedTurn =
     thread.failedTurn !== null && !thread.failedTurn.retryQueued
       ? thread.failedTurn

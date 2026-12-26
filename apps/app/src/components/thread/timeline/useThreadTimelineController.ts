@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   useQueryClient,
   type QueryClient,
@@ -253,43 +260,48 @@ export function useThreadTimelineController({
     explicitSurfaceKey ?? threadId,
     latestTimeline,
   );
-  const [loadedTimelineTracker, setLoadedTimelineTracker] =
-    useState<LoadedTimelineTracker>(() => ({
-      latestTimeline,
-      loaded: reconcileLoadedTimeline({
-        current:
-          retainedLoadedTimeline(queryClient, surfaceKey) ??
-          buildEmptyLoadedTimelineState(surfaceKey),
-        latestTimeline,
-        surfaceKey,
-      }),
-    }));
-  let loadedTimeline = loadedTimelineTracker.loaded;
-  if (
-    loadedTimelineTracker.latestTimeline !== latestTimeline ||
-    loadedTimeline.surfaceKey !== surfaceKey
-  ) {
-    loadedTimeline = reconcileLoadedTimeline({
+  const [manualLoadedTimeline, setManualLoadedTimeline] =
+    useState<LoadedTimelineTracker | null>(null);
+  const loadedTimeline = useMemo(() => {
+    if (
+      manualLoadedTimeline !== null &&
+      manualLoadedTimeline.latestTimeline === latestTimeline &&
+      manualLoadedTimeline.loaded.surfaceKey === surfaceKey
+    ) {
+      return manualLoadedTimeline.loaded;
+    }
+    return reconcileLoadedTimeline({
       current:
-        loadedTimeline.surfaceKey === surfaceKey
-          ? loadedTimeline
-          : (retainedLoadedTimeline(queryClient, surfaceKey) ?? loadedTimeline),
+        retainedLoadedTimeline(queryClient, surfaceKey) ??
+        buildEmptyLoadedTimelineState(surfaceKey),
       latestTimeline,
       surfaceKey,
     });
-    setLoadedTimelineTracker({ latestTimeline, loaded: loadedTimeline });
-  }
-  useEffect(() => {
+  }, [latestTimeline, manualLoadedTimeline, queryClient, surfaceKey]);
+  const latestTrackerRef = useRef<LoadedTimelineTracker>({
+    latestTimeline,
+    loaded: loadedTimeline,
+  });
+  useLayoutEffect(() => {
+    latestTrackerRef.current = { latestTimeline, loaded: loadedTimeline };
     retainLoadedTimeline(queryClient, loadedTimeline);
-  }, [loadedTimeline, queryClient]);
+  }, [latestTimeline, loadedTimeline, queryClient]);
   const updateLoadedTimeline = useCallback(
     (update: (current: LoadedTimelineState) => LoadedTimelineState) => {
-      setLoadedTimelineTracker((current) => {
-        const loaded = update(current.loaded);
-        return loaded === current.loaded ? current : { ...current, loaded };
-      });
+      const current = latestTrackerRef.current;
+      const loaded = update(current.loaded);
+      if (loaded === current.loaded) {
+        return;
+      }
+      const next: LoadedTimelineTracker = {
+        latestTimeline: current.latestTimeline,
+        loaded,
+      };
+      latestTrackerRef.current = next;
+      retainLoadedTimeline(queryClient, loaded);
+      setManualLoadedTimeline(next);
     },
-    [],
+    [queryClient],
   );
   const [isLoadingOlderTimelineRows, setIsLoadingOlderTimelineRows] =
     useState(false);

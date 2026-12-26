@@ -162,4 +162,82 @@ describe("highlightMarkdownCode", () => {
     highlightMarkdownCode({ code: countBlock(1), language: "js" });
     expect(highlight).toHaveBeenCalledTimes(1);
   });
+
+  it("matches full highlight byte-for-byte while streaming multi-line TypeScript, Python, and SQL blocks in O(L)", () => {
+    const tsLines = [
+      "export interface StreamSample {",
+      "  id: string;",
+      "  /* multi-line",
+      "     block comment */",
+      "  label: string;",
+      "}",
+      "const template = `hello",
+      "  ${String(42)}",
+      "  world`;",
+      "const chained = value",
+      "  .trim()",
+      "  .toLowerCase();",
+      ...Array.from(
+        { length: 40 },
+        (_, i) => `export const line_${i}: number = ${i} + 1;`,
+      ),
+    ];
+    let totalHighlightedChars = 0;
+    const actualHighlight = vi.mocked(highlight).getMockImplementation()!;
+    vi.mocked(highlight).mockImplementation((code, options) => {
+      totalHighlightedChars += code.length;
+      return actualHighlight(code, options);
+    });
+    vi.mocked(highlight).mockClear();
+
+    let streamedHtml = "";
+    for (let i = 1; i <= tsLines.length; i += 1) {
+      const partial = tsLines.slice(0, i).join("\n");
+      streamedHtml = highlightMarkdownCode({ code: partial, language: "ts" });
+    }
+    const fullTs = tsLines.join("\n");
+    const expectedTs = actualHighlight(fullTs, { lang: "typescript" });
+    expect(streamedHtml).toBe(expectedTs);
+    expect(totalHighlightedChars).toBeLessThan(fullTs.length * 3);
+
+    const trailingNlTs = `${fullTs}\n`;
+    expect(highlightMarkdownCode({ code: trailingNlTs, language: "ts" })).toBe(
+      actualHighlight(trailingNlTs, { lang: "typescript" }),
+    );
+
+    const pyLines = [
+      '"""',
+      "multi-line docstring",
+      '"""',
+      "# comment",
+      "def greet(name):",
+      '    return f"hi {name}"',
+    ];
+    let pyHtml = "";
+    for (let i = 1; i <= pyLines.length; i += 1) {
+      pyHtml = highlightMarkdownCode({
+        code: pyLines.slice(0, i).join("\n"),
+        language: "py",
+      });
+    }
+    expect(pyHtml).toBe(
+      actualHighlight(pyLines.join("\n"), { lang: "python" }),
+    );
+
+    const sqlLines = [
+      "/* query header",
+      "   continued */",
+      "-- line comment",
+      "SELECT id, name",
+      "FROM items;",
+    ];
+    let sqlHtml = "";
+    for (let i = 1; i <= sqlLines.length; i += 1) {
+      sqlHtml = highlightMarkdownCode({
+        code: sqlLines.slice(0, i).join("\n"),
+        language: "sql",
+      });
+    }
+    expect(sqlHtml).toBe(actualHighlight(sqlLines.join("\n"), { lang: "sql" }));
+  });
 });

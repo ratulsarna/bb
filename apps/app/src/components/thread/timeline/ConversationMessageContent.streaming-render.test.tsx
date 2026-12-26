@@ -284,4 +284,43 @@ describe("assistant streaming Markdown rendering", () => {
     fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(source));
   });
+
+  it("defers Radix dropdown and tooltip primitives while streaming and opens menu on click or settle", async () => {
+    const view = render(
+      assistant("Streaming line 1\n", true, undefined, true),
+      {
+        wrapper: TestQueryClientProvider,
+      },
+    );
+    const menuTrigger = screen.getByRole("button", { name: "Message actions" });
+    expect(menuTrigger.getAttribute("data-state")).toBeNull();
+    expect(menuTrigger.getAttribute("aria-controls")).toBeNull();
+
+    view.rerender(
+      assistant("Streaming line 1\nStreaming line 2\n", true, undefined, true),
+    );
+    expect(
+      screen
+        .getByRole("button", { name: "Message actions" })
+        .getAttribute("data-state"),
+    ).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Message actions" }));
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("button", { name: "Message actions" })
+          .getAttribute("data-state"),
+      ).toBe("open");
+    });
+
+    view.rerender(
+      assistant("Streaming line 1\nStreaming line 2\n", false, undefined, true),
+    );
+    expect(
+      screen
+        .getByRole("button", { name: "Message actions" })
+        .getAttribute("data-state"),
+    ).not.toBeNull();
+  });
 });

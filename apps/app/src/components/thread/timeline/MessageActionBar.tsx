@@ -61,6 +61,7 @@ interface MessageActionBarProps {
   mobileActionDisplay: "inline" | "overflow";
   actions: MessageActions;
   metadata?: ReactNode;
+  streaming?: boolean;
 }
 
 interface MessageActionRowMetrics {
@@ -305,6 +306,7 @@ export function MessageActionBar({
   mobileActionDisplay,
   actions: source,
   metadata,
+  streaming = false,
 }: MessageActionBarProps) {
   const actions = useMessageActions(source);
   const isCompactViewport = useIsCompactViewport();
@@ -314,6 +316,8 @@ export function MessageActionBar({
   >();
   const isCompactTouch = isCompactViewport && isPointerCoarse;
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [radixActivated, setRadixActivated] = useState(false);
+  const mountRadix = !streaming || radixActivated || isMenuOpen;
   const mobileDirectActionClass =
     mobileActionDisplay === "inline"
       ? MOBILE_INLINE_ACTION_CLASS
@@ -333,10 +337,16 @@ export function MessageActionBar({
       ? TOUCH_MESSAGE_ACTION_ROW_METRICS
       : DESKTOP_MESSAGE_ACTION_ROW_METRICS,
   });
-  const slotRef = (node: HTMLDivElement | null) => {
-    measureSlotRef(node);
-    setCollisionBoundary(findMessageActionTooltipCollisionBoundary(node));
-  };
+  const slotRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      measureSlotRef(node);
+      const nextBoundary = findMessageActionTooltipCollisionBoundary(node);
+      setCollisionBoundary((current) =>
+        current === nextBoundary ? current : nextBoundary,
+      );
+    },
+    [measureSlotRef],
+  );
   const inlineCount = usesOverflowOnly ? 0 : fittedInlineCount;
   const overflowedInline = inlineCandidates.slice(
     isCompactViewport ? 0 : inlineCount,
@@ -356,6 +366,59 @@ export function MessageActionBar({
     "relative w-full",
     alignment === "end" && BUBBLE_ALIGN_INSET_CLASS,
   );
+  const triggerClassName = cn(
+    ACTION_BUTTON_CLASS,
+    HOVER_REVEAL_CLASS,
+    MOBILE_INLINE_ACTION_CLASS,
+    inlineCount > 0 && OVERFLOW_TRIGGER_TIGHTEN_CLASS,
+    "data-[state=open]:text-foreground data-[state=open]:opacity-100",
+  );
+
+  if (!mountRadix) {
+    const activateRadix = () => {
+      setRadixActivated(true);
+    };
+    const inlineActionClassName = isCompactTouch
+      ? cn(HOVER_REVEAL_CLASS, MOBILE_INLINE_ACTION_CLASS)
+      : cn(HOVER_REVEAL_CLASS, mobileDirectActionClass);
+
+    return (
+      <div
+        ref={slotRef}
+        className={cn(slotClass, "h-5 max-md:pointer-coarse:h-7")}
+        onPointerEnter={activateRadix}
+        onFocus={activateRadix}
+      >
+        <div className={rowPositionClass}>
+          {alignment === "end" ? metadata : null}
+          <div ref={rowRef} className={ACTION_ROW_CLASS}>
+            {inlineCandidates.slice(0, inlineCount).map((action) => (
+              <InlineMessageAction
+                key={action.key}
+                action={action}
+                className={inlineActionClassName}
+              />
+            ))}
+            <button
+              type="button"
+              className={triggerClassName}
+              aria-label="Message actions"
+              aria-haspopup="menu"
+              aria-expanded={false}
+              data-no-sidebar-swipe=""
+              onClick={() => {
+                setRadixActivated(true);
+                setIsMenuOpen(true);
+              }}
+            >
+              <Icon name="MoreHorizontal" className="size-3" />
+            </button>
+          </div>
+          {alignment === "start" ? metadata : null}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <TooltipProvider delayDuration={300}>
@@ -385,17 +448,15 @@ export function MessageActionBar({
                   />
                 ))
             )}
-            <DropdownMenu modal={false} onOpenChange={setIsMenuOpen}>
+            <DropdownMenu
+              modal={false}
+              open={isMenuOpen}
+              onOpenChange={setIsMenuOpen}
+            >
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
-                  className={cn(
-                    ACTION_BUTTON_CLASS,
-                    HOVER_REVEAL_CLASS,
-                    MOBILE_INLINE_ACTION_CLASS,
-                    inlineCount > 0 && OVERFLOW_TRIGGER_TIGHTEN_CLASS,
-                    "data-[state=open]:text-foreground data-[state=open]:opacity-100",
-                  )}
+                  className={triggerClassName}
                   aria-label="Message actions"
                   data-no-sidebar-swipe=""
                 >
