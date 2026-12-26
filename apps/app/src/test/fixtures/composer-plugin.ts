@@ -8,6 +8,7 @@ import {
   setBuiltinPluginIds,
   setPluginSlotRegistrations,
 } from "@/lib/plugin-slots";
+import { settleLazyModules } from "@/test/lazy-modules";
 import { makePluginRegistrationSet } from "./plugins";
 
 const COMPOSER_APP_MODULE = resolve(
@@ -26,11 +27,15 @@ let registrations: Promise<ComposerRegistrations> | null = null;
 function loadComposerRegistrations(): Promise<ComposerRegistrations> {
   registrations ??= (async () => {
     installPluginRuntime();
-    const module: { default?: unknown } = await import(
-      /* @vite-ignore */ COMPOSER_APP_MODULE
-    );
+    const module: {
+      default?: unknown;
+      preloadComposerEditor?: () => Promise<void>;
+    } = await import(/* @vite-ignore */ COMPOSER_APP_MODULE);
     if (!isPluginAppDefinition(module.default)) {
       throw new Error("composer's app.tsx exports no plugin app definition");
+    }
+    if (module.preloadComposerEditor !== undefined) {
+      await settleLazyModules(module.preloadComposerEditor());
     }
     return collectPluginAppRegistrations(module.default).composers;
   })();

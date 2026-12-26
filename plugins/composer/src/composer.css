@@ -140,7 +140,10 @@
 
   [data-promptbox][data-promptbox-collapsed]:not([data-promptbox-voice-active])
     [data-promptbox-editor-content]
-    .ProseMirror[contenteditable] {
+    .ProseMirror[contenteditable],
+  [data-promptbox][data-promptbox-collapsed]:not([data-promptbox-voice-active])
+    [data-promptbox-editor-content]
+    textarea {
     width: 100%;
     min-height: 0 !important;
     max-height: 1.7em;

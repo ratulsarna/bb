@@ -138,6 +138,7 @@ import { isModifierSubmitKeyEvent } from "./modifier-submit-key";
 
 import { ComposerSendMenu } from "./ComposerSendMenu";
 import { isImeComposing, isNonImeKey } from "@/lib/ime-keyboard";
+import { BootComposerReadyContext } from "./boot-handoff";
 
 const PROMPTBOX_MIN_HEIGHT = 68;
 const DEFAULT_MENTION_TRIGGER = "@";
@@ -2896,6 +2897,10 @@ export function PromptBoxInternal({
       popups,
     ],
   );
+  const notifyBootEditorReady = useContext(BootComposerReadyContext);
+  useLayoutEffect(() => {
+    notifyBootEditorReady?.(composerEditor);
+  }, [notifyBootEditorReady, composerEditor]);
   const showStop = Boolean(
     isRunning && onStop && !canSubmit && !isAttaching && !showVoiceActionGroup,
   );
