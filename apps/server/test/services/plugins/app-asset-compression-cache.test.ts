@@ -58,4 +58,39 @@ describe("plugin app asset compression cache", () => {
     await expect(get()).resolves.toEqual(Buffer.from("compressed"));
     expect(attempts).toBe(2);
   });
+
+  it("enforces maxBytes across entries and updates accounting on hash replacement", async () => {
+    const cache = createAppAssetCompressionCache(10, { maxBytes: 10 });
+    let compressionCount = 0;
+    const get = (assetKey: string, hash: string, size: number) =>
+      cache.getOrCreate({
+        assetKey,
+        compress: async () => {
+          compressionCount += 1;
+          return Buffer.alloc(size, compressionCount);
+        },
+        encoding: "br",
+        hash,
+      });
+
+    await get("a", "h1", 6);
+    await get("b", "h1", 4);
+    expect(compressionCount).toBe(2);
+
+    await get("a", "h1", 6);
+    await get("b", "h1", 4);
+    expect(compressionCount).toBe(2);
+
+    await get("b", "h2", 4);
+    expect(compressionCount).toBe(3);
+    await get("a", "h1", 6);
+    expect(compressionCount).toBe(3);
+
+    await get("c", "h1", 4);
+    expect(compressionCount).toBe(4);
+    await get("a", "h1", 6);
+    expect(compressionCount).toBe(4);
+    await get("b", "h2", 4);
+    expect(compressionCount).toBe(5);
+  });
 });

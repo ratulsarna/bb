@@ -247,7 +247,6 @@ function createThreadListEntry(
     environmentHostId: args.environmentHostId,
     environmentName: null,
     hasPendingInteraction: false,
-    startupContext: null,
   };
 }
 

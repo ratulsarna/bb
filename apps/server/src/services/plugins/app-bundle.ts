@@ -66,10 +66,12 @@ interface PluginCssBytes {
 interface PluginAppChunk {
   path: string;
   digest: string;
+  byteLength: number;
 }
 
 interface PluginAppAssets {
   jsPath: string;
+  jsBytes: number;
   chunks: ReadonlyMap<string, PluginAppChunk>;
   css: PluginCssBytes | null;
   ownedRootCss: PluginCssBytes | null;
@@ -81,35 +83,49 @@ export type PluginCssScope = "legacy" | "owned-root" | "plugin-attribute";
 
 export interface PluginAppAsset {
   hash: string;
+  byteLength(options: { hostTailwind: boolean; scope: PluginCssScope }): number;
   read(options: {
     hostTailwind: boolean;
     scope: PluginCssScope;
   }): Promise<Buffer>;
 }
 
+function selectPluginCssBytes(
+  assets: PluginAppAssets,
+  css: PluginCssBytes,
+  options: { hostTailwind: boolean; scope: PluginCssScope },
+): Buffer {
+  const ownedRoot = assets.ownedRootCss ?? css;
+  const selected =
+    options.scope === "plugin-attribute"
+      ? (assets.pluginAttributeCss ?? ownedRoot)
+      : options.scope === "owned-root"
+        ? ownedRoot
+        : css;
+  return options.hostTailwind
+    ? selected.withoutHostTailwind
+    : selected.original;
+}
+
 export function pluginAppAsset(
   assets: PluginAppAssets,
   kind: "js" | "css",
 ): PluginAppAsset | undefined {
-  if (kind === "js")
-    return { hash: assets.hash, read: () => readFile(assets.jsPath) };
+  if (kind === "js") {
+    return {
+      hash: assets.hash,
+      byteLength: () => assets.jsBytes,
+      read: () => readFile(assets.jsPath),
+    };
+  }
   const css = assets.css;
   return css === null
     ? undefined
     : {
         hash: assets.hash,
-        read: async ({ hostTailwind, scope }) => {
-          const ownedRoot = assets.ownedRootCss ?? css;
-          const selected =
-            scope === "plugin-attribute"
-              ? (assets.pluginAttributeCss ?? ownedRoot)
-              : scope === "owned-root"
-                ? ownedRoot
-                : css;
-          return hostTailwind
-            ? selected.withoutHostTailwind
-            : selected.original;
-        },
+        byteLength: (options) =>
+          selectPluginCssBytes(assets, css, options).byteLength,
+        read: async (options) => selectPluginCssBytes(assets, css, options),
       };
 }
 
@@ -121,6 +137,7 @@ export function pluginAppChunk(
   if (chunk === undefined) return undefined;
   return {
     hash: assets.hash,
+    byteLength: () => chunk.byteLength,
     read: async () => {
       const bytes = await readFile(chunk.path);
       if (sha256(bytes) !== chunk.digest) {
@@ -563,10 +580,15 @@ export async function loadPluginAppBundle(
     },
     assets: {
       jsPath,
+      jsBytes: js.byteLength,
       chunks: new Map(
         chunkSources.map((chunk) => [
           chunk.file.slice(PLUGIN_APP_CHUNK_DIRECTORY.length + 1),
-          { path: chunk.path, digest: sha256(chunk.bytes) },
+          {
+            path: chunk.path,
+            digest: sha256(chunk.bytes),
+            byteLength: chunk.bytes.byteLength,
+          },
         ]),
       ),
       css,

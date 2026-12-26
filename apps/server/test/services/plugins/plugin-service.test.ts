@@ -1126,6 +1126,155 @@ describe("plugin service", () => {
     },
   );
 
+  it("skips reading manifest_json on marketplace cache hits and reloads when updated", () => {
+    upsertPluginMarketplace(db, {
+      name: "acme",
+      sourceKind: "https",
+      manifestUrl: "https://plugins.acme.test/marketplace.json",
+      sourceGitRef: null,
+      sourceGitSubdirectory: null,
+      sourceGitCommit: null,
+      manifestJson: JSON.stringify({
+        schemaVersion: 2,
+        name: "acme",
+        displayName: "Acme",
+        categories: [
+          {
+            id: "acme-tools",
+            displayName: "Acme tools v1",
+            description: "Tools from Acme.",
+          },
+        ],
+        plugins: [
+          {
+            id: "cached-tool",
+            displayName: "Cached tool",
+            description: "A cached tool.",
+            icon: "Zap",
+            category: "acme-tools",
+            author: { name: "Acme" },
+            source: { npm: { package: "bb-plugin-cached-tool" } },
+          },
+        ],
+      }),
+      statsJson: null,
+      etag: '"v1"',
+      lastModified: null,
+      lastSuccessfulRefreshAt: 1,
+      lastAttemptedRefreshAt: 1,
+      lastError: null,
+    });
+    upsertInstalledPlugin(db, {
+      id: "cached-tool",
+      source: "npm:bb-plugin-cached-tool@1.0.0",
+      provenance: {
+        kind: "catalog",
+        marketplace: "acme",
+        entryId: "cached-tool",
+      },
+      sourceIntent: {
+        kind: "npm",
+        packageName: "bb-plugin-cached-tool",
+        registry: "https://registry.npmjs.org",
+        requestedSpec: "1.0.0",
+        specKind: "exact",
+      },
+      exactResolution: {
+        kind: "npm",
+        version: "1.0.0",
+        integrity: "sha256-cached-tool",
+      },
+      updateState: {
+        lastCheckAt: null,
+        availableCompatibleVersion: null,
+        newestIncompatibleVersion: null,
+        statusDetail: null,
+      },
+      activeArtifactId: null,
+      rootDir: "/managed/cached-tool",
+      version: "1.0.0",
+      enabled: false,
+    });
+
+    const manifestQueries: string[] = [];
+    const originalPrepare = db.$client.prepare.bind(db.$client);
+    const prepareSpy = vi.spyOn(db.$client, "prepare").mockImplementation(((
+      source: string,
+    ) => {
+      if (source.includes("manifest_json")) {
+        manifestQueries.push(source);
+      }
+      return originalPrepare(source);
+    }) as typeof db.$client.prepare);
+
+    try {
+      expect(
+        service.list().find((entry) => entry.id === "cached-tool")?.category,
+      ).toBe("Acme tools v1");
+      expect(manifestQueries).toHaveLength(1);
+
+      manifestQueries.length = 0;
+      for (let i = 0; i < 3; i += 1) {
+        expect(
+          service.list().find((entry) => entry.id === "cached-tool")?.category,
+        ).toBe("Acme tools v1");
+      }
+      expect(manifestQueries).toHaveLength(0);
+
+      upsertPluginMarketplace(db, {
+        name: "acme",
+        sourceKind: "https",
+        manifestUrl: "https://plugins.acme.test/marketplace.json",
+        sourceGitRef: null,
+        sourceGitSubdirectory: null,
+        sourceGitCommit: null,
+        manifestJson: JSON.stringify({
+          schemaVersion: 2,
+          name: "acme",
+          displayName: "Acme",
+          categories: [
+            {
+              id: "acme-tools",
+              displayName: "Acme tools v2",
+              description: "Updated tools from Acme.",
+            },
+          ],
+          plugins: [
+            {
+              id: "cached-tool",
+              displayName: "Cached tool",
+              description: "A cached tool.",
+              icon: "Zap",
+              category: "acme-tools",
+              author: { name: "Acme" },
+              source: { npm: { package: "bb-plugin-cached-tool" } },
+            },
+          ],
+        }),
+        statsJson: null,
+        etag: '"v2"',
+        lastModified: null,
+        lastSuccessfulRefreshAt: 2,
+        lastAttemptedRefreshAt: 2,
+        lastError: null,
+      });
+
+      manifestQueries.length = 0;
+      expect(
+        service.list().find((entry) => entry.id === "cached-tool")?.category,
+      ).toBe("Acme tools v2");
+      expect(manifestQueries).toHaveLength(1);
+
+      manifestQueries.length = 0;
+      expect(
+        service.list().find((entry) => entry.id === "cached-tool")?.category,
+      ).toBe("Acme tools v2");
+      expect(manifestQueries).toHaveLength(0);
+    } finally {
+      prepareSpy.mockRestore();
+    }
+  });
+
   it("times out a hung factory and reports error", async () => {
     const rootDir = await writePlugin(workDir, {
       name: "bb-plugin-hang",

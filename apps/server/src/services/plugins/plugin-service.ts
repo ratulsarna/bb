@@ -88,8 +88,9 @@ import {
   pluginScheduleKey,
   listInstalledPlugins,
   listPendingGitPluginArtifacts,
-  getPluginMarketplace,
-  listPluginMarketplaces,
+  getPluginMarketplaceManifestJson,
+  getPluginMarketplaceMetadata,
+  listPluginMarketplaceMetadata,
   listPluginSchedules,
   listThreadPluginMetadataRows,
   getPluginSourceInstall,
@@ -102,7 +103,7 @@ import {
   setInstalledPluginEnabled,
   setPluginSafeMode,
   type InstalledPluginRow,
-  type PluginMarketplaceRow,
+  type PluginMarketplaceMetadataRow,
 } from "@bb/db";
 import { toHostRecord } from "../lib/entity-lookup.js";
 import {
@@ -730,7 +731,7 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
   const now = deps.now ?? Date.now;
   const marketplaceManifestCache = new Map<
     string,
-    { manifestJson: string; manifest: MarketplaceManifest | null }
+    { updatedAt: number; manifest: MarketplaceManifest | null }
   >();
   let lastNotifiedProviderRegistrationRevision =
     deps.providerRegistry?.getRegistrationRevision() ?? 0;
@@ -1301,7 +1302,7 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
     if (row.provenance !== "catalog" || row.catalogEntryId === null) {
       return { kind: "release" };
     }
-    const marketplace = getPluginMarketplace(
+    const marketplace = getPluginMarketplaceMetadata(
       deps.db,
       row.catalogMarketplaceName ?? CURATED_PLUGIN_MARKETPLACE_NAME,
     );
@@ -1319,16 +1320,25 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
   }
 
   function cachedMarketplaceManifest(
-    marketplace: PluginMarketplaceRow,
+    marketplace: Pick<PluginMarketplaceMetadataRow, "name" | "updatedAt">,
   ): MarketplaceManifest | null {
     const cached = marketplaceManifestCache.get(marketplace.name);
-    if (cached?.manifestJson === marketplace.manifestJson) {
+    if (cached?.updatedAt === marketplace.updatedAt) {
       return cached.manifest;
+    }
+    const manifestJson = getPluginMarketplaceManifestJson(
+      deps.db,
+      marketplace.name,
+    );
+    if (manifestJson === undefined) {
+      marketplaceManifestCache.delete(marketplace.name);
+      return null;
     }
     let manifest: MarketplaceManifest | null = null;
     try {
-      manifest = parseStoredMarketplaceManifest(marketplace, (message) =>
-        logger.warn(message),
+      manifest = parseStoredMarketplaceManifest(
+        { name: marketplace.name, manifestJson },
+        (message) => logger.warn(message),
       );
     } catch (error) {
       logger.warn(
@@ -1336,7 +1346,7 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
       );
     }
     marketplaceManifestCache.set(marketplace.name, {
-      manifestJson: marketplace.manifestJson,
+      updatedAt: marketplace.updatedAt,
       manifest,
     });
     return manifest;
@@ -1364,7 +1374,7 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
       marketplaceManifestCache.clear();
       return { metadataByPluginId, publisherLabels };
     }
-    const marketplaces = listPluginMarketplaces(deps.db);
+    const marketplaces = listPluginMarketplaceMetadata(deps.db);
     const marketplaceByName = new Map(
       marketplaces.map((marketplace) => [marketplace.name, marketplace]),
     );

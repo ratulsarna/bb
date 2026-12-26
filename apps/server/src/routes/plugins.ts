@@ -22,7 +22,10 @@ import type {
   PluginWireLookup,
 } from "../services/plugins/plugin-service.js";
 import type { LoadedPlugin } from "../services/plugins/plugin-service-internal.js";
-import type { PluginCssScope } from "../services/plugins/app-bundle.js";
+import type {
+  PluginAppAsset,
+  PluginCssScope,
+} from "../services/plugins/app-bundle.js";
 import type {
   PluginMentionTrigger,
   PluginWebSocketRouteRecord,
@@ -141,7 +144,8 @@ function pluginCssScope(requested: string | undefined): PluginCssScope {
 const compressBrotli = promisify(brotliCompress);
 const compressGzip = promisify(gzip);
 const MIN_COMPRESSED_APP_ASSET_BYTES = 1_024;
-const MAX_CACHED_APP_ASSETS = 64;
+const MAX_CACHED_APP_ASSETS = 256;
+const MAX_CACHED_APP_ASSET_BYTES = 32 * 1024 * 1024;
 const APP_ASSET_ENCODINGS = [
   {
     encoding: "br",
@@ -158,9 +162,27 @@ const APP_ASSET_ENCODINGS = [
   },
 ] as const;
 
+class PluginAppAssetReadError extends Error {
+  constructor(cause: unknown) {
+    super("bundle file missing", { cause });
+  }
+}
+
+async function readAppAssetBytes(
+  asset: PluginAppAsset,
+  readOptions: { hostTailwind: boolean; scope: PluginCssScope },
+): Promise<Buffer> {
+  try {
+    return await asset.read(readOptions);
+  } catch (error) {
+    throw new PluginAppAssetReadError(error);
+  }
+}
+
 async function appAssetResponse(
   context: Context,
-  bytes: Buffer,
+  asset: PluginAppAsset,
+  readOptions: { hostTailwind: boolean; scope: PluginCssScope },
   args: {
     assetKey: string;
     cache: AppAssetCompressionCache;
@@ -171,11 +193,19 @@ async function appAssetResponse(
 ): Promise<Response> {
   const responseHeaders: Record<string, string> = {
     "cache-control": args.cacheControl,
-    "content-length": String(bytes.length),
     "content-type": args.contentType,
   };
-  if (bytes.length < MIN_COMPRESSED_APP_ASSET_BYTES) {
-    return context.body(new Uint8Array(bytes), 200, responseHeaders);
+  if (asset.byteLength(readOptions) < MIN_COMPRESSED_APP_ASSET_BYTES) {
+    try {
+      const bytes = await readAppAssetBytes(asset, readOptions);
+      responseHeaders["content-length"] = String(bytes.length);
+      return context.body(new Uint8Array(bytes), 200, responseHeaders);
+    } catch (error) {
+      if (error instanceof PluginAppAssetReadError) {
+        return context.json({ ok: false, error: "bundle file missing" }, 404);
+      }
+      throw error;
+    }
   }
 
   responseHeaders.vary = "Accept-Encoding";
@@ -184,18 +214,35 @@ async function appAssetResponse(
     APP_ASSET_ENCODINGS,
   )[0];
   if (candidate === undefined) {
-    return context.body(new Uint8Array(bytes), 200, responseHeaders);
+    try {
+      const bytes = await readAppAssetBytes(asset, readOptions);
+      responseHeaders["content-length"] = String(bytes.length);
+      return context.body(new Uint8Array(bytes), 200, responseHeaders);
+    } catch (error) {
+      if (error instanceof PluginAppAssetReadError) {
+        return context.json({ ok: false, error: "bundle file missing" }, 404);
+      }
+      throw error;
+    }
   }
 
-  const compressed = await args.cache.getOrCreate({
-    assetKey: args.assetKey,
-    compress: () => candidate.compress(bytes),
-    encoding: candidate.encoding,
-    hash: args.contentHash,
-  });
-  responseHeaders["content-encoding"] = candidate.encoding;
-  responseHeaders["content-length"] = String(compressed.length);
-  return context.body(new Uint8Array(compressed), 200, responseHeaders);
+  try {
+    const compressed = await args.cache.getOrCreate({
+      assetKey: args.assetKey,
+      compress: async () =>
+        candidate.compress(await readAppAssetBytes(asset, readOptions)),
+      encoding: candidate.encoding,
+      hash: args.contentHash,
+    });
+    responseHeaders["content-encoding"] = candidate.encoding;
+    responseHeaders["content-length"] = String(compressed.length);
+    return context.body(new Uint8Array(compressed), 200, responseHeaders);
+  } catch (error) {
+    if (error instanceof PluginAppAssetReadError) {
+      return context.json({ ok: false, error: "bundle file missing" }, 404);
+    }
+    throw error;
+  }
 }
 
 function parsePluginMentionTrigger(
@@ -429,6 +476,7 @@ export function registerPluginRoutes(
 ): void {
   const appAssetCompressionCache = createAppAssetCompressionCache(
     MAX_CACHED_APP_ASSETS,
+    { maxBytes: MAX_CACHED_APP_ASSET_BYTES },
   );
   const upgradePluginWebSocket = upgradeWebSocket?.(async (context) => {
     declineWebSocketCompression(context);
@@ -642,19 +690,18 @@ export function registerPluginRoutes(
       spec.kind === "css"
         ? pluginCssScope(context.req.query("css-scope"))
         : "legacy";
-    let bytes: Buffer;
-    try {
-      bytes = await asset.read({ hostTailwind, scope });
-    } catch {
-      return context.json({ ok: false, error: "bundle file missing" }, 404);
-    }
-    return appAssetResponse(context, bytes, {
-      assetKey: `${hash}:${spec.kind}:${hostTailwind}:${scope}`,
-      cache: appAssetCompressionCache,
-      contentType: spec.contentType,
-      cacheControl: "public, max-age=31536000, immutable",
-      contentHash: asset.hash,
-    });
+    return appAssetResponse(
+      context,
+      asset,
+      { hostTailwind, scope },
+      {
+        assetKey: `${hash}:${spec.kind}:${hostTailwind}:${scope}`,
+        cache: appAssetCompressionCache,
+        contentType: spec.contentType,
+        cacheControl: "public, max-age=31536000, immutable",
+        contentHash: asset.hash,
+      },
+    );
   });
 
   app.get("/plugin-app-assets/:hash/chunks/:file", async (context) => {
@@ -666,19 +713,18 @@ export function registerPluginRoutes(
     if (!asset) {
       return context.json({ ok: false, error: "unknown plugin asset" }, 404);
     }
-    let bytes: Buffer;
-    try {
-      bytes = await asset.read({ hostTailwind: false, scope: "legacy" });
-    } catch {
-      return context.json({ ok: false, error: "bundle file missing" }, 404);
-    }
-    return appAssetResponse(context, bytes, {
-      assetKey: `${hash}:chunk:${file}`,
-      cache: appAssetCompressionCache,
-      contentType: APP_ASSET_CONTENT_TYPES["app.js"].contentType,
-      cacheControl: "public, max-age=31536000, immutable",
-      contentHash: asset.hash,
-    });
+    return appAssetResponse(
+      context,
+      asset,
+      { hostTailwind: false, scope: "legacy" },
+      {
+        assetKey: `${hash}:chunk:${file}`,
+        cache: appAssetCompressionCache,
+        contentType: APP_ASSET_CONTENT_TYPES["app.js"].contentType,
+        cacheControl: "public, max-age=31536000, immutable",
+        contentHash: asset.hash,
+      },
+    );
   });
 
   app.get("/plugins/:id/assets/icons/:file", (context) => {
@@ -735,23 +781,22 @@ export function registerPluginRoutes(
       spec.kind === "css"
         ? pluginCssScope(context.req.query("css-scope"))
         : "legacy";
-    let bytes: Buffer;
-    try {
-      bytes = await asset.read({ hostTailwind, scope });
-    } catch {
-      return context.json({ ok: false, error: "bundle file missing" }, 404);
-    }
     const cacheControl = hashedAssetCacheControl(
       context.req.query("h"),
       asset.hash,
     );
-    return appAssetResponse(context, bytes, {
-      assetKey: `${context.req.param("id")}:${spec.kind}:${hostTailwind}:${scope}`,
-      cache: appAssetCompressionCache,
-      contentType: spec.contentType,
-      cacheControl,
-      contentHash: asset.hash,
-    });
+    return appAssetResponse(
+      context,
+      asset,
+      { hostTailwind, scope },
+      {
+        assetKey: `${context.req.param("id")}:${spec.kind}:${hostTailwind}:${scope}`,
+        cache: appAssetCompressionCache,
+        contentType: spec.contentType,
+        cacheControl,
+        contentHash: asset.hash,
+      },
+    );
   });
 
   app.get("/plugins/:id/logs", async (context) => {

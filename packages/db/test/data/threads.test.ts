@@ -12,6 +12,7 @@ import {
   countNonDeletedAssignedChildThreads,
   getThread,
   getThreadExecutionOverride,
+  getThreadStartupContext,
   hasActiveThreadAttention,
   setThreadExecutionOverride,
   listRuntimeHostThreadIds,
@@ -1631,5 +1632,58 @@ describe("thread originKind", () => {
     });
 
     expect(own.map((thread) => thread.id)).toEqual([ownFork.id]);
+  });
+
+  it("omits startup_context from pending-interaction thread list queries while preserving full thread reads", () => {
+    const { db, project } = setup();
+    const startupContext = JSON.stringify({
+      kind: "pending",
+      note: "x".repeat(4_096),
+    });
+    const thread = createThread(db, noopNotifier, {
+      createdByUserId: getOwnerUserId(db),
+      projectId: project.id,
+      providerId: "codex",
+      title: "With startup context",
+      startupContext,
+    });
+
+    const executedSql: string[] = [];
+    const originalPrepare = db.$client.prepare.bind(db.$client);
+    const prepareSpy = vi
+      .spyOn(db.$client, "prepare")
+      .mockImplementation(((source: string) => {
+        executedSql.push(source);
+        return originalPrepare(source);
+      }) as typeof db.$client.prepare);
+
+    try {
+      const forProjects = listThreadsWithPendingInteractionStateForProjects(
+        db,
+        {
+          archived: false,
+          projectIds: [project.id],
+        },
+      );
+      const listed = listThreadsWithPendingInteractionState(db, {
+        projectId: project.id,
+      });
+
+      expect(forProjects).toHaveLength(1);
+      expect(listed).toHaveLength(1);
+      expect(forProjects[0]?.id).toBe(thread.id);
+      expect(forProjects[0]?.title).toBe("With startup context");
+      expect("startupContext" in (forProjects[0] ?? {})).toBe(false);
+      expect("startupContext" in (listed[0] ?? {})).toBe(false);
+      expect(executedSql.length).toBeGreaterThan(0);
+      for (const query of executedSql) {
+        expect(query).not.toContain("startup_context");
+      }
+    } finally {
+      prepareSpy.mockRestore();
+    }
+
+    expect(getThread(db, thread.id)?.startupContext).toBe(startupContext);
+    expect(getThreadStartupContext(db, thread.id)).toBe(startupContext);
   });
 });
