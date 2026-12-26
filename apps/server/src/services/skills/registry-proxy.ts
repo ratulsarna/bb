@@ -27,27 +27,126 @@ import {
 
 const MAX_SEARCH_RESULTS = 200;
 const GITHUB_SKILL_PATH_CACHE_TTL_MS = 30 * 60 * 1000;
+const GITHUB_SKILL_PATH_CACHE_MAX_ENTRIES = 64;
+const GITHUB_SKILL_PATH_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+const GITHUB_SKILL_PATH_CACHE_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
 const GITHUB_REPOSITORY_STARS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const GITHUB_REPOSITORY_STARS_FAILURE_TTL_MS = 5 * 60 * 1000;
+const GITHUB_REPOSITORY_STARS_CACHE_MAX_ENTRIES = 1_024;
 const REGISTRY_ENTRY_CACHE_TTL_MS = 30 * 60 * 1000;
+const REGISTRY_ENTRY_CACHE_MAX_ENTRIES = 512;
 const REGISTRY_DETAIL_CACHE_TTL_MS = 30 * 60 * 1000;
+const REGISTRY_DETAIL_CACHE_MAX_ENTRIES = 256;
+const REGISTRY_DETAIL_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+const REGISTRY_DETAIL_CACHE_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
 const REGISTRY_FETCH_TIMEOUT_MS = 10_000;
+
+function estimateSkillDetailBytes(detail: RegistrySkillDetail): number {
+  let bytes =
+    256 +
+    (detail.id.length +
+      detail.source.length +
+      detail.skillId.length +
+      (detail.hash?.length ?? 0)) *
+      2;
+  if (detail.files !== null) {
+    for (const file of detail.files) {
+      bytes += 96 + (file.path.length + file.contents.length) * 2;
+    }
+  }
+  return bytes;
+}
+
+function estimateStringListBytes(paths: readonly string[]): number {
+  let bytes = 64;
+  for (const path of paths) {
+    bytes += 48 + path.length * 2;
+  }
+  return bytes;
+}
 
 const registryDetailCache = new Map<
   string,
-  { detail: RegistrySkillDetail; expiresAt: number }
+  { bytes: number; detail: RegistrySkillDetail; expiresAt: number }
 >();
+let registryDetailCacheBytes = 0;
+
+function deleteRegistryDetailCacheEntry(id: string): void {
+  const existing = registryDetailCache.get(id);
+  if (existing === undefined) return;
+  registryDetailCache.delete(id);
+  registryDetailCacheBytes -= existing.bytes;
+}
+
+function setRegistryDetailCacheEntry(
+  id: string,
+  detail: RegistrySkillDetail,
+  now: number,
+): void {
+  for (const [key, entry] of registryDetailCache) {
+    if (entry.expiresAt <= now) deleteRegistryDetailCacheEntry(key);
+  }
+  deleteRegistryDetailCacheEntry(id);
+  const bytes = estimateSkillDetailBytes(detail);
+  if (bytes > REGISTRY_DETAIL_CACHE_MAX_ENTRY_BYTES) return;
+  while (
+    registryDetailCache.size >= REGISTRY_DETAIL_CACHE_MAX_ENTRIES ||
+    registryDetailCacheBytes + bytes > REGISTRY_DETAIL_CACHE_MAX_BYTES
+  ) {
+    const oldest = registryDetailCache.keys().next();
+    if (oldest.done) break;
+    deleteRegistryDetailCacheEntry(oldest.value);
+  }
+  registryDetailCache.set(id, {
+    bytes,
+    detail,
+    expiresAt: now + REGISTRY_DETAIL_CACHE_TTL_MS,
+  });
+  registryDetailCacheBytes += bytes;
+}
+
 const registryEntryMemo = createAsyncTtlMemo<string, RegistrySkill>({
   ttlMs: REGISTRY_ENTRY_CACHE_TTL_MS,
+  maxEntries: REGISTRY_ENTRY_CACHE_MAX_ENTRIES,
 });
 const githubSkillPathMemo = createAsyncTtlMemo<string, string[]>({
   ttlMs: GITHUB_SKILL_PATH_CACHE_TTL_MS,
+  maxEntries: GITHUB_SKILL_PATH_CACHE_MAX_ENTRIES,
+  maxBytes: GITHUB_SKILL_PATH_CACHE_MAX_BYTES,
+  maxEntryBytes: GITHUB_SKILL_PATH_CACHE_MAX_ENTRY_BYTES,
+  measureBytes: estimateStringListBytes,
 });
 const githubRepositoryStarsCache = new Map<
   string,
   { stars: number | null; expiresAt: number }
 >();
 const githubRepositoryStarsRequests = new Map<string, Promise<number | null>>();
+
+function setGithubRepositoryStarsCacheEntry(
+  cacheKey: string,
+  stars: number | null,
+  now: number,
+): void {
+  for (const [key, entry] of githubRepositoryStarsCache) {
+    if (entry.expiresAt <= now) githubRepositoryStarsCache.delete(key);
+  }
+  githubRepositoryStarsCache.delete(cacheKey);
+  while (
+    githubRepositoryStarsCache.size >= GITHUB_REPOSITORY_STARS_CACHE_MAX_ENTRIES
+  ) {
+    const oldest = githubRepositoryStarsCache.keys().next();
+    if (oldest.done) break;
+    githubRepositoryStarsCache.delete(oldest.value);
+  }
+  githubRepositoryStarsCache.set(cacheKey, {
+    stars,
+    expiresAt:
+      now +
+      (stars === null
+        ? GITHUB_REPOSITORY_STARS_FAILURE_TTL_MS
+        : GITHUB_REPOSITORY_STARS_CACHE_TTL_MS),
+  });
+}
 
 function registryFetch(
   input: string | URL,
@@ -240,20 +339,20 @@ export async function fetchRegistryRepositoryStars(
   if (repo === null) return null;
   const cacheKey = repo.toLowerCase();
   const cached = githubRepositoryStarsCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) return cached.stars;
+  if (cached !== undefined) {
+    if (cached.expiresAt > Date.now()) {
+      githubRepositoryStarsCache.delete(cacheKey);
+      githubRepositoryStarsCache.set(cacheKey, cached);
+      return cached.stars;
+    }
+    githubRepositoryStarsCache.delete(cacheKey);
+  }
 
   const inFlight = githubRepositoryStarsRequests.get(cacheKey);
   if (inFlight) return inFlight;
 
   const cacheStars = (stars: number | null): number | null => {
-    githubRepositoryStarsCache.set(cacheKey, {
-      stars,
-      expiresAt:
-        Date.now() +
-        (stars === null
-          ? GITHUB_REPOSITORY_STARS_FAILURE_TTL_MS
-          : GITHUB_REPOSITORY_STARS_CACHE_TTL_MS),
-    });
+    setGithubRepositoryStarsCacheEntry(cacheKey, stars, Date.now());
     return stars;
   };
 
@@ -295,7 +394,14 @@ export async function fetchRegistrySkillDetail(
 ): Promise<RegistrySkillDetail> {
   const id = `${source}/${skillId}`;
   const cached = registryDetailCache.get(id);
-  if (cached && cached.expiresAt > Date.now()) return cached.detail;
+  if (cached !== undefined) {
+    if (cached.expiresAt > Date.now()) {
+      registryDetailCache.delete(id);
+      registryDetailCache.set(id, cached);
+      return cached.detail;
+    }
+    deleteRegistryDetailCacheEntry(id);
+  }
   const authenticated = await fetchAuthenticatedRegistryDetail(source, skillId);
   const authenticatedIsLoadable =
     authenticated !== null && hasLoadableSkillContent(authenticated);
@@ -312,10 +418,7 @@ export async function fetchRegistrySkillDetail(
         hash: null,
         files: publicFiles,
       } satisfies RegistrySkillDetail);
-  registryDetailCache.set(id, {
-    detail,
-    expiresAt: Date.now() + REGISTRY_DETAIL_CACHE_TTL_MS,
-  });
+  setRegistryDetailCacheEntry(id, detail, Date.now());
   return detail;
 }
 

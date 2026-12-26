@@ -9,7 +9,13 @@ import {
 } from "@bb/domain";
 import { terminalServerMessageSchema } from "@bb/server-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { NotificationHub } from "../../src/ws/hub.js";
+import {
+  NotificationHub,
+  serializeServerMessage,
+  setServerMessageValidationForTest,
+  type ServerChangedMessage,
+} from "../../src/ws/hub.js";
+import { serverMessageSchema } from "@bb/server-contract";
 import { createMockHubSocket } from "../helpers/mock-hub-socket.js";
 import { TRANSPORT_TEST_BRIDGE_LAUNCH } from "../helpers/provider-registry.js";
 
@@ -893,6 +899,45 @@ describe("NotificationHub events-appended thread-list coalescing", () => {
     hub.notifyThread("thread-1", ["events-appended"]);
     hub.notifyThread("thread-1", ["events-appended"]);
     expect(seen).toEqual([["events-appended"], ["events-appended"]]);
+  });
+
+  it("skips Zod validation in production mode while enforcing schema validation in test mode", () => {
+    const validMessage: ServerChangedMessage = {
+      type: "changed",
+      entity: "thread",
+      id: "thread-1",
+      changes: ["events-appended"],
+    };
+    const invalidChanges: ThreadChangeKind[] = [];
+    appendRawChangeKind(invalidChanges, "not-a-real-change-kind");
+    const invalidMessage: ServerChangedMessage = {
+      type: "changed",
+      entity: "thread",
+      id: "thread-1",
+      changes: invalidChanges,
+    };
+
+    const safeParseSpy = vi.spyOn(serverMessageSchema, "safeParse");
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      setServerMessageValidationForTest(true);
+      expect(serializeServerMessage(validMessage)).toBe(
+        JSON.stringify(validMessage),
+      );
+      expect(serializeServerMessage(invalidMessage)).toBeNull();
+      expect(safeParseSpy).toHaveBeenCalledTimes(2);
+
+      safeParseSpy.mockClear();
+      setServerMessageValidationForTest(false);
+      expect(serializeServerMessage(validMessage)).toBe(
+        JSON.stringify(validMessage),
+      );
+      expect(safeParseSpy).not.toHaveBeenCalled();
+    } finally {
+      setServerMessageValidationForTest(process.env.NODE_ENV !== "production");
+      errorSpy.mockRestore();
+      safeParseSpy.mockRestore();
+    }
   });
 });
 

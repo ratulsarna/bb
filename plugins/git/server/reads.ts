@@ -31,6 +31,8 @@ import { ByteBudgetCache } from "../host/byte-budget-cache.js";
 
 const READ_CACHE_TTL_MS = 3_000;
 const READ_CACHE_MAX_ENTRIES = 1_024;
+const READ_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+const READ_CACHE_MAX_ENTRY_BYTES = 8 * 1024 * 1024;
 const HOST_CALL_TIMEOUT_MS = 30_000;
 const LAST_READS_MAX_BYTES = 32 * 1024 * 1024;
 
@@ -144,10 +146,15 @@ function readKey(
 
 type WatchedQueryKeys = Pick<ReadonlySet<string>, "has">;
 
-function createReadMemo<T extends { outcome: string }>() {
+function createReadMemo<T extends { outcome: string }>(
+  measureBytes?: (value: T) => number,
+) {
   const memo = createAsyncTtlMemo<string, T>({
     ttlMs: (value) => (value.outcome === "available" ? READ_CACHE_TTL_MS : 0),
     maxEntries: READ_CACHE_MAX_ENTRIES,
+    maxBytes: READ_CACHE_MAX_BYTES,
+    maxEntryBytes: READ_CACHE_MAX_ENTRY_BYTES,
+    ...(measureBytes === undefined ? {} : { measureBytes }),
   });
   return {
     read(
@@ -370,8 +377,12 @@ export function createGitReads(
   freshness: (environmentId: string, shared: boolean) => GitReadFreshness,
 ): GitReads {
   const host = createHostClient(bb);
-  const statusCache = createReadMemo<GitStatusResult>();
-  const filesCache = createReadMemo<GitRepoFilesResult>();
+  const statusCache = createReadMemo<GitStatusResult>((value) =>
+    value.outcome === "available" ? approximateBytes(value) : 0,
+  );
+  const filesCache = createReadMemo<GitRepoFilesResult>((value) =>
+    value.outcome === "available" ? approximateBytes(value) : 0,
+  );
   const lastFiles = new ByteBudgetCache<LastRead<AvailableRepoFiles>>(
     LAST_READS_MAX_BYTES,
   );

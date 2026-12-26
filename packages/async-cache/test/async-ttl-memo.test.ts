@@ -192,4 +192,36 @@ describe("createAsyncTtlMemo", () => {
     memo.clear();
     await expect(memo.run("a", async () => "A2")).resolves.toBe("A2");
   });
+
+  it("evicts least recently used entries to stay within maxBytes and skips oversized values", async () => {
+    const memo = createAsyncTtlMemo<string, string>({
+      ttlMs: 60_000,
+      maxEntries: 100,
+      maxBytes: 10,
+      maxEntryBytes: 6,
+      measureBytes: (value) => value.length,
+    });
+    const loadA = vi.fn(async () => "aaaaa");
+    const loadB = vi.fn(async () => "bbbbb");
+    const loadC = vi.fn(async () => "ccccc");
+    const loadHuge = vi.fn(async () => "1234567");
+
+    await memo.run("a", loadA);
+    await memo.run("b", loadB);
+    expect(await memo.run("a", loadA)).toBe("aaaaa");
+    await memo.run("c", loadC);
+
+    expect(await memo.run("a", loadA)).toBe("aaaaa");
+    expect(loadA).toHaveBeenCalledTimes(1);
+    expect(await memo.run("b", loadB)).toBe("bbbbb");
+    expect(loadB).toHaveBeenCalledTimes(2);
+
+    expect(await memo.run("huge", loadHuge)).toBe("1234567");
+    expect(await memo.run("huge", loadHuge)).toBe("1234567");
+    expect(loadHuge).toHaveBeenCalledTimes(2);
+
+    memo.invalidateWhere((key) => key === "b");
+    expect(await memo.run("b", loadB)).toBe("bbbbb");
+    expect(loadB).toHaveBeenCalledTimes(3);
+  });
 });

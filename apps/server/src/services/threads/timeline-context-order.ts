@@ -69,6 +69,7 @@ type TimelineOrderingContextRow = ReturnType<
 >[number];
 
 interface TimelineOrderingContextLog {
+  bytes: number;
   dataVersion: number;
   generation: number;
   rows: TimelineOrderingContextRow[];
@@ -77,6 +78,7 @@ interface TimelineOrderingContextLog {
 }
 
 interface TimelineGroupingContextEntry {
+  bytes: number;
   context: TimelineGroupingContext;
   dataVersion: number;
   generation: number;
@@ -84,23 +86,120 @@ interface TimelineGroupingContextEntry {
   threadId: string;
 }
 
+interface TimelineGroupingContextBucket {
+  bytes: number;
+  entries: TimelineGroupingContextEntry[];
+}
+
+interface BoundedMapState<TValue extends { bytes: number }> {
+  entries: Map<string, TValue>;
+  totalBytes: number;
+}
+
 const GROUPING_CONTEXT_KEY_LIMIT = 128;
 const GROUPING_CONTEXT_ENTRIES_PER_KEY = 4;
 const GROUPING_CONTEXT_REUSE_SEQUENCE_SPAN = 1024;
+const ORDERING_CONTEXT_LOGS_MAX_BYTES = 8 * 1024 * 1024;
+const ORDERING_CONTEXT_LOG_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
+const ORDERING_CONTEXTS_MAX_BYTES = 8 * 1024 * 1024;
+const ORDERING_CONTEXT_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
+const ORDERING_CONTEXT_ROW_OVERHEAD_BYTES = 192;
+const ORDERING_CONTEXT_LOG_OVERHEAD_BYTES = 128;
+const GROUPING_CONTEXT_OVERHEAD_BYTES = 256;
 
 const orderingContexts = new WeakMap<
   DbConnection,
-  Map<string, TimelineGroupingContextEntry[]>
+  BoundedMapState<TimelineGroupingContextBucket>
 >();
 
 const orderingContextLogs = new WeakMap<
   DbConnection,
-  Map<string, TimelineOrderingContextLog>
+  BoundedMapState<TimelineOrderingContextLog>
 >();
+
+function estimateOrderingContextRowBytes(
+  row: TimelineOrderingContextRow,
+): number {
+  return (
+    ORDERING_CONTEXT_ROW_OVERHEAD_BYTES +
+    row.type.length * 2 +
+    (row.turnId?.length ?? 0) * 2 +
+    (row.parentToolCallId?.length ?? 0) * 2 +
+    (row.requestId?.length ?? 0) * 2 +
+    (row.clientRequestId?.length ?? 0) * 2
+  );
+}
+
+function estimateGroupingContextBytes(
+  context: TimelineGroupingContext,
+): number {
+  let bytes = GROUPING_CONTEXT_OVERHEAD_BYTES;
+  for (const block of context.turnBlocks) {
+    bytes += 96 + block.turnId.length * 2;
+  }
+  bytes += context.acceptedTurnIds.size * 128;
+  bytes += context.clientRequestIdsBySequence.size * 96;
+  for (const [requestId, request] of context.clientRequests) {
+    bytes +=
+      160 +
+      requestId.length * 2 +
+      (request.acceptedSequences.length + request.requestedSequences.length) *
+        8;
+  }
+  return bytes;
+}
+
+function deleteBoundedEntry<TValue extends { bytes: number }>(
+  state: BoundedMapState<TValue>,
+  key: string,
+): TValue | undefined {
+  const existing = state.entries.get(key);
+  if (existing === undefined) return undefined;
+  state.entries.delete(key);
+  state.totalBytes -= existing.bytes;
+  return existing;
+}
+
+function setBoundedEntry<TValue extends { bytes: number }>(
+  state: BoundedMapState<TValue>,
+  key: string,
+  value: TValue,
+  maxBytes: number,
+  maxEntryBytes: number,
+): void {
+  deleteBoundedEntry(state, key);
+  if (value.bytes > maxEntryBytes) return;
+  state.entries.set(key, value);
+  state.totalBytes += value.bytes;
+  while (
+    state.entries.size > GROUPING_CONTEXT_KEY_LIMIT ||
+    state.totalBytes > maxBytes
+  ) {
+    const oldest = state.entries.keys().next();
+    if (oldest.done) break;
+    deleteBoundedEntry(state, oldest.value);
+  }
+}
 
 export function clearTimelineOrderingContextCache(db: DbConnection): void {
   orderingContexts.delete(db);
   orderingContextLogs.delete(db);
+}
+
+export function getTimelineOrderingContextCacheStats(db: DbConnection): {
+  contextBytes: number;
+  contextKeys: number;
+  logBytes: number;
+  logKeys: number;
+} {
+  const contexts = orderingContexts.get(db);
+  const logs = orderingContextLogs.get(db);
+  return {
+    contextBytes: contexts?.totalBytes ?? 0,
+    contextKeys: contexts?.entries.size ?? 0,
+    logBytes: logs?.totalBytes ?? 0,
+    logKeys: logs?.entries.size ?? 0,
+  };
 }
 
 export function forgetTimelineGroupingContexts(
@@ -109,14 +208,18 @@ export function forgetTimelineGroupingContexts(
 ): void {
   const contexts = orderingContexts.get(db);
   if (contexts !== undefined) {
-    for (const [key, entries] of contexts) {
-      if (entries[0]?.threadId === threadId) contexts.delete(key);
+    for (const [key, bucket] of contexts.entries) {
+      if (bucket.entries[0]?.threadId === threadId) {
+        deleteBoundedEntry(contexts, key);
+      }
     }
   }
   const logs = orderingContextLogs.get(db);
   if (logs !== undefined) {
-    for (const [key, log] of logs) {
-      if (log.threadId === threadId) logs.delete(key);
+    for (const [key, log] of logs.entries) {
+      if (log.threadId === threadId) {
+        deleteBoundedEntry(logs, key);
+      }
     }
   }
 }
@@ -144,17 +247,17 @@ function listOrderingContextRows(
 ): readonly TimelineOrderingContextRow[] {
   let logs = orderingContextLogs.get(db);
   if (logs === undefined) {
-    logs = new Map();
+    logs = { entries: new Map(), totalBytes: 0 };
     orderingContextLogs.set(db, logs);
   }
-  let log = logs.get(key);
-  logs.delete(key);
+  let log = deleteBoundedEntry(logs, key);
   if (
     log === undefined ||
     log.generation !== generation ||
     log.dataVersion !== dataVersion
   ) {
     log = {
+      bytes: ORDERING_CONTEXT_LOG_OVERHEAD_BYTES,
       dataVersion,
       generation,
       rows: [],
@@ -163,19 +266,24 @@ function listOrderingContextRows(
     };
   }
   if (log.throughSequence < args.maxSeq) {
-    log.rows.push(
-      ...listTimelineOrderingContext(db, {
-        maxSeq: args.maxSeq,
-        sequenceStart: log.throughSequence + 1,
-        threadId: args.threadId,
-      }),
-    );
+    const appended = listTimelineOrderingContext(db, {
+      maxSeq: args.maxSeq,
+      sequenceStart: log.throughSequence + 1,
+      threadId: args.threadId,
+    });
+    for (const row of appended) {
+      log.rows.push(row);
+      log.bytes += estimateOrderingContextRowBytes(row);
+    }
     log.throughSequence = args.maxSeq;
   }
-  logs.set(key, log);
-  if (logs.size > GROUPING_CONTEXT_KEY_LIMIT) {
-    logs.delete(logs.keys().next().value!);
-  }
+  setBoundedEntry(
+    logs,
+    key,
+    log,
+    ORDERING_CONTEXT_LOGS_MAX_BYTES,
+    ORDERING_CONTEXT_LOG_MAX_ENTRY_BYTES,
+  );
   const cut = sequenceCut(log.rows, args.maxSeq);
   return cut === log.rows.length ? log.rows : log.rows.slice(0, cut);
 }
@@ -223,46 +331,77 @@ function findReusableEntry(
   return undefined;
 }
 
+function buildBucket(
+  entries: TimelineGroupingContextEntry[],
+): TimelineGroupingContextBucket {
+  let bytes = 0;
+  const kept: TimelineGroupingContextEntry[] = [];
+  for (const entry of entries) {
+    if (kept.length >= GROUPING_CONTEXT_ENTRIES_PER_KEY) break;
+    if (bytes + entry.bytes > ORDERING_CONTEXT_MAX_ENTRY_BYTES) {
+      if (kept.length === 0) break;
+      continue;
+    }
+    kept.push(entry);
+    bytes += entry.bytes;
+  }
+  return { bytes, entries: kept };
+}
+
 export function getTimelineGroupingContext(
   db: DbConnection,
   args: TimelineGroupingContextArgs,
 ): TimelineGroupingContext {
   let cache = orderingContexts.get(db);
   if (cache === undefined) {
-    cache = new Map();
+    cache = { entries: new Map(), totalBytes: 0 };
     orderingContexts.set(db, cache);
   }
   const key = JSON.stringify([args.threadId, args.sequenceStart]);
   const generation = getThreadEventRewriteGeneration(args.threadId);
   const dataVersion = getDatabaseDataVersion(db);
-  const entries = (cache.get(key) ?? []).filter(
+  const existing = deleteBoundedEntry(cache, key);
+  const entries = (existing?.entries ?? []).filter(
     (entry) =>
       entry.generation === generation && entry.dataVersion === dataVersion,
   );
-  cache.delete(key);
   const reusable = findReusableEntry(db, args, entries);
   if (reusable !== undefined) {
-    cache.set(key, [
+    const bucket = buildBucket([
       reusable,
       ...entries.filter((entry) => entry !== reusable),
     ]);
+    if (bucket.entries.length > 0) {
+      setBoundedEntry(
+        cache,
+        key,
+        bucket,
+        ORDERING_CONTEXTS_MAX_BYTES,
+        ORDERING_CONTEXT_MAX_ENTRY_BYTES,
+      );
+    }
     return reusable.context;
   }
   const context = computeTimelineGroupingContext(
     listOrderingContextRows(db, args, key, generation, dataVersion),
   );
-  cache.set(key, [
-    {
-      context,
-      dataVersion,
-      generation,
-      maxSeq: args.maxSeq,
-      threadId: args.threadId,
-    },
-    ...entries.slice(0, GROUPING_CONTEXT_ENTRIES_PER_KEY - 1),
-  ]);
-  if (cache.size > GROUPING_CONTEXT_KEY_LIMIT) {
-    cache.delete(cache.keys().next().value!);
+  const entry: TimelineGroupingContextEntry = {
+    bytes: estimateGroupingContextBytes(context),
+    context,
+    dataVersion,
+    generation,
+    maxSeq: args.maxSeq,
+    threadId: args.threadId,
+  };
+  const bucket = buildBucket([entry, ...entries]);
+  if (bucket.entries.length > 0) {
+    setBoundedEntry(
+      cache,
+      key,
+      bucket,
+      ORDERING_CONTEXTS_MAX_BYTES,
+      ORDERING_CONTEXT_MAX_ENTRY_BYTES,
+    );
   }
   return context;
 }

@@ -9,7 +9,9 @@ import {
 } from "@bb/db";
 import {
   clearTimelineOrderingContextCache,
+  forgetTimelineGroupingContexts,
   getTimelineGroupingContext,
+  getTimelineOrderingContextCacheStats,
 } from "../../../src/services/threads/timeline-context-order.js";
 import {
   appendRows,
@@ -327,6 +329,41 @@ describe("timeline grouping context cache", () => {
     expect(changedContexts).toBeGreaterThan(SEEDS * 10);
     expect(prunedRows).toBeGreaterThan(0);
   }, 60_000);
+
+  it("evicts entries on forgetTimelineGroupingContexts and enforces byte budgets", () => {
+    withTestThread((testThread) => {
+      const specs: RowSpec[] = [];
+      for (let i = 0; i < 40; i += 1) {
+        const turnId = `turn-budget-${i}-${"t".repeat(120)}`;
+        const requestId = `req-budget-${i}-${"r".repeat(120)}`;
+        specs.push(
+          userRequest(requestId),
+          turnStarted(turnId),
+          accepted(requestId, turnId),
+          turnCompleted(turnId),
+        );
+      }
+      const maxSeq = appendRows(testThread, specs);
+      getTimelineGroupingContext(testThread.db, {
+        maxSeq,
+        sequenceStart: 0,
+        threadId: testThread.thread.id,
+      });
+      const loaded = getTimelineOrderingContextCacheStats(testThread.db);
+      expect(loaded.contextKeys).toBe(1);
+      expect(loaded.logKeys).toBe(1);
+      expect(loaded.contextBytes).toBeGreaterThan(0);
+      expect(loaded.logBytes).toBeGreaterThan(0);
+
+      forgetTimelineGroupingContexts(testThread.db, testThread.thread.id);
+      expect(getTimelineOrderingContextCacheStats(testThread.db)).toEqual({
+        contextBytes: 0,
+        contextKeys: 0,
+        logBytes: 0,
+        logKeys: 0,
+      });
+    });
+  });
 });
 
 const RANDOM_TURN_IDS = ["turn-a", "turn-b", "turn-c"] as const;
