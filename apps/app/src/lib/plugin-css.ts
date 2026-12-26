@@ -5,13 +5,17 @@ import { keepPluginScopeAttributes } from "./plugin-scope-attributes";
 const CSS_MARKER = "data-bb-plugin-css";
 const CSS_PRELOAD_MARKER = "data-bb-plugin-css-preload";
 const CSS_PREFETCH_MARKER = "data-bb-plugin-css-prefetch";
+const CSS_PENDING_HIDE_MARKER = "data-bb-plugin-css-pending";
 const CSS_RELEASE_GRACE_MS = 1_500;
+const CSS_PENDING_HIDE_TIMEOUT_MS = 1_500;
 
 interface PluginCssRecord {
   consumers: number;
   cleanupEpoch: number;
   cleanupTimer: ReturnType<typeof setTimeout> | null;
   loadedUrl: string | null;
+  pendingHideStyle: HTMLStyleElement | null;
+  pendingHideTimer: ReturnType<typeof setTimeout> | null;
   pendingStylesheet: HTMLLinkElement | null;
   preload: HTMLLinkElement | null;
   stylesheet: HTMLLinkElement | null;
@@ -29,6 +33,8 @@ function recordFor(pluginId: string): PluginCssRecord {
     cleanupEpoch: 0,
     cleanupTimer: null,
     loadedUrl: null,
+    pendingHideStyle: null,
+    pendingHideTimer: null,
     pendingStylesheet: null,
     preload: null,
     stylesheet: null,
@@ -37,6 +43,34 @@ function recordFor(pluginId: string): PluginCssRecord {
   };
   recordsByPluginId.set(pluginId, created);
   return created;
+}
+
+function escapeAttributeValue(value: string): string {
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(value);
+  }
+  return value.replace(/[^a-zA-Z0-9_-]/g, "\\$&");
+}
+
+function clearPendingHide(record: PluginCssRecord): void {
+  if (record.pendingHideTimer !== null) {
+    clearTimeout(record.pendingHideTimer);
+    record.pendingHideTimer = null;
+  }
+  record.pendingHideStyle?.remove();
+  record.pendingHideStyle = null;
+}
+
+function installPendingHide(pluginId: string, record: PluginCssRecord): void {
+  if (record.pendingHideStyle !== null) return;
+  const style = document.createElement("style");
+  style.setAttribute(CSS_PENDING_HIDE_MARKER, pluginId);
+  style.textContent = `[data-bb-plugin="${escapeAttributeValue(pluginId)}"]{visibility:hidden!important}`;
+  record.pendingHideStyle = style;
+  document.head.appendChild(style);
+  record.pendingHideTimer = setTimeout(() => {
+    clearPendingHide(record);
+  }, CSS_PENDING_HIDE_TIMEOUT_MS);
 }
 
 function linkUrl(link: HTMLLinkElement | null): string | null {
@@ -123,6 +157,9 @@ function activateStylesheet(
   removeLink(record.pendingStylesheet);
 
   const previous = record.stylesheet;
+  if (previous === null && record.loadedUrl !== url) {
+    installPendingHide(pluginId, record);
+  }
   const link = document.createElement("link");
   link.rel = "stylesheet";
   link.href = url;
@@ -134,15 +171,22 @@ function activateStylesheet(
       record.stylesheet = link;
       record.pendingStylesheet = null;
       record.loadedUrl = url;
+      clearPendingHide(record);
     } else {
       link.remove();
-      if (record.pendingStylesheet === link) record.pendingStylesheet = null;
+      if (record.pendingStylesheet === link) {
+        record.pendingStylesheet = null;
+        clearPendingHide(record);
+      }
     }
     settle(record, (waiting) => waiting === url);
   };
   link.onerror = () => {
     link.remove();
-    if (record.pendingStylesheet === link) record.pendingStylesheet = null;
+    if (record.pendingStylesheet === link) {
+      record.pendingStylesheet = null;
+      clearPendingHide(record);
+    }
     if (record.url === url) warnLoadFailure(pluginId, url);
     settle(record, (waiting) => waiting === url);
   };
@@ -150,6 +194,7 @@ function activateStylesheet(
 }
 
 function deactivateStylesheet(record: PluginCssRecord): void {
+  clearPendingHide(record);
   removeLink(record.pendingStylesheet);
   removeLink(record.stylesheet);
   record.pendingStylesheet = null;
@@ -252,7 +297,10 @@ export function applyPluginCss(
   return Promise.resolve();
 }
 
-export function preloadRegisteredPluginCss(pluginId: string): void {
+export function preloadRegisteredPluginCss(
+  pluginId: string,
+  speculative = false,
+): void {
   const record = recordsByPluginId.get(pluginId);
   if (
     record === undefined ||
@@ -262,7 +310,7 @@ export function preloadRegisteredPluginCss(pluginId: string): void {
   ) {
     return;
   }
-  startPreload(pluginId, record, record.url);
+  startPreload(pluginId, record, record.url, speculative);
 }
 
 export function retainPluginCss(pluginId: string): () => void {
@@ -297,7 +345,7 @@ export function resetPluginCssForTest(): void {
   }
   recordsByPluginId.clear();
   for (const link of document.head.querySelectorAll(
-    `link[${CSS_MARKER}], link[${CSS_PRELOAD_MARKER}], link[${CSS_PREFETCH_MARKER}]`,
+    `link[${CSS_MARKER}], link[${CSS_PRELOAD_MARKER}], link[${CSS_PREFETCH_MARKER}], style[${CSS_PENDING_HIDE_MARKER}]`,
   )) {
     link.remove();
   }

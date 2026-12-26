@@ -714,6 +714,7 @@ export interface PluginFrontendReconcileDeps {
     pluginId: string,
     registrations: PluginRegistrationSet,
   ) => void;
+  preloadRegisteredCss?: (pluginId: string, speculative?: boolean) => void;
   mountTimeoutMs?: number;
   cssReadyTimeoutMs?: number;
   diagnosticsChanged?: () => void;
@@ -1149,7 +1150,19 @@ async function reconcileCandidates(
       },
     );
   }
-  if (deferredCandidates.length === 0 || state.discarded) return;
+  if (deferredCandidates.length === 0 || state.discarded) {
+    if (!state.discarded && deps.preloadRegisteredCss !== undefined) {
+      for (const candidate of ordered) {
+        if (
+          !priorityPluginIds.includes(candidate.pluginId) &&
+          candidate.bundle.cssUrl !== null
+        ) {
+          deps.preloadRegisteredCss(candidate.pluginId, true);
+        }
+      }
+    }
+    return;
+  }
   priorityLoaded();
   await deps.whenScreenPainted();
   if (state.discarded) return;
@@ -1163,6 +1176,19 @@ async function reconcileCandidates(
   };
   state.deferredQueue = queue;
   let isFirstDeferredTurn = true;
+  let warmedEagerNavCss = false;
+  const warmEagerNavCss = () => {
+    if (warmedEagerNavCss || deps.preloadRegisteredCss === undefined) return;
+    warmedEagerNavCss = true;
+    for (const candidate of ordered) {
+      if (
+        !priorityPluginIds.includes(candidate.pluginId) &&
+        candidate.bundle.cssUrl !== null
+      ) {
+        deps.preloadRegisteredCss(candidate.pluginId, true);
+      }
+    }
+  };
   try {
     while (queue.pending.length > 0 && !state.discarded) {
       const next = queue.pending[0]!;
@@ -1178,6 +1204,7 @@ async function reconcileCandidates(
         );
         isFirstDeferredTurn = false;
         if (state.discarded) break;
+        warmEagerNavCss();
       } else {
         isFirstDeferredTurn = false;
       }
@@ -1570,6 +1597,7 @@ const browserReconcileDeps: PluginFrontendReconcileDeps = {
       hasShellChromeRegistrations(registrations),
     );
   },
+  preloadRegisteredCss: preloadRegisteredPluginCss,
   resetCrashedSlots: resetCrashedPluginSlots,
   setRegistrations: setPluginSlotRegistrations,
   removeRegistrations: removePluginSlotRegistrations,
@@ -1637,35 +1665,111 @@ export function promotePluginFrontendsForPathname(pathname: string): void {
   });
 }
 
-let pageLifecycleListenersInstalled = false;
+type HistoryMethodKey = "pushState" | "replaceState";
+
+function wrapHistoryMethod(
+  history: History,
+  method: HistoryMethodKey,
+  onAfterCall: () => void,
+): () => void {
+  const previous = history[method];
+  const hadOwnProperty = Object.prototype.hasOwnProperty.call(history, method);
+  let active = true;
+  const wrapped: History[HistoryMethodKey] = function (
+    this: History,
+    ...args: Parameters<History[HistoryMethodKey]>
+  ) {
+    const result = Reflect.apply(previous, this, args);
+    if (active) {
+      try {
+        onAfterCall();
+      } catch {}
+    }
+    return result;
+  };
+  history[method] = wrapped;
+  return () => {
+    if (!active) return;
+    active = false;
+    if (history[method] !== wrapped) return;
+    if (
+      !hadOwnProperty &&
+      previous === Object.getPrototypeOf(history)?.[method]
+    ) {
+      delete (history as Partial<Record<HistoryMethodKey, unknown>>)[method];
+    } else {
+      history[method] = previous;
+    }
+  };
+}
+
+export function installPluginFrontendNavigationObserver(
+  targetWindow: Window,
+  onPathnameChange: (pathname: string) => void,
+): () => void {
+  let active = true;
+  let lastPathname = targetWindow.location.pathname;
+  const onPathnameMaybeChanged = () => {
+    if (!active) return;
+    const nextPathname = targetWindow.location.pathname;
+    if (nextPathname === lastPathname) return;
+    lastPathname = nextPathname;
+    onPathnameChange(nextPathname);
+  };
+  targetWindow.addEventListener("popstate", onPathnameMaybeChanged);
+  const unwrapPushState = wrapHistoryMethod(
+    targetWindow.history,
+    "pushState",
+    onPathnameMaybeChanged,
+  );
+  const unwrapReplaceState = wrapHistoryMethod(
+    targetWindow.history,
+    "replaceState",
+    onPathnameMaybeChanged,
+  );
+  return () => {
+    if (!active) return;
+    active = false;
+    targetWindow.removeEventListener("popstate", onPathnameMaybeChanged);
+    unwrapPushState();
+    unwrapReplaceState();
+  };
+}
+
+let disposePageLifecycle: (() => void) | null = null;
+
+export function uninstallPluginFrontendPageLifecycle(): void {
+  disposePageLifecycle?.();
+  disposePageLifecycle = null;
+}
 
 function installPluginFrontendPageLifecycle(): void {
-  if (pageLifecycleListenersInstalled) return;
-  pageLifecycleListenersInstalled = true;
+  if (disposePageLifecycle !== null) return;
   const lifecycle = createPluginFrontendPageLifecycle({
     restore: () => schedulePluginFrontendReconcile(),
     discard: () => discardPluginFrontends(state, browserReconcileDeps),
   });
-  window.addEventListener("pagehide", (event) => lifecycle.onPageHide(event));
-  window.addEventListener("pageshow", (event) => lifecycle.onPageShow(event));
-  let lastPathname = window.location.pathname;
-  const onPathnameMaybeChanged = () => {
-    const nextPathname = window.location.pathname;
-    if (nextPathname === lastPathname) return;
-    lastPathname = nextPathname;
-    promotePluginFrontendsForPathname(nextPathname);
+  const onPageHide = (event: PageTransitionEvent) =>
+    lifecycle.onPageHide(event);
+  const onPageShow = (event: PageTransitionEvent) =>
+    lifecycle.onPageShow(event);
+  window.addEventListener("pagehide", onPageHide);
+  window.addEventListener("pageshow", onPageShow);
+  const disposeNavigation = installPluginFrontendNavigationObserver(
+    window,
+    promotePluginFrontendsForPathname,
+  );
+  disposePageLifecycle = () => {
+    window.removeEventListener("pagehide", onPageHide);
+    window.removeEventListener("pageshow", onPageShow);
+    disposeNavigation();
   };
-  window.addEventListener("popstate", onPathnameMaybeChanged);
-  const originalPushState = window.history.pushState.bind(window.history);
-  window.history.pushState = (...args) => {
-    originalPushState(...args);
-    onPathnameMaybeChanged();
-  };
-  const originalReplaceState = window.history.replaceState.bind(window.history);
-  window.history.replaceState = (...args) => {
-    originalReplaceState(...args);
-    onPathnameMaybeChanged();
-  };
+}
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    uninstallPluginFrontendPageLifecycle();
+  });
 }
 
 export function bootPluginFrontends(): Promise<void> {

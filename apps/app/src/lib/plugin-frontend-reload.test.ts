@@ -1705,11 +1705,18 @@ describe("applyPluginCss", () => {
   });
 
   it("registers CSS lazily without preloading when preload is false and activates it on retain", async () => {
+    vi.useFakeTimers();
+    const pendingHideStyles = (pluginId: string) =>
+      document.head.querySelectorAll(
+        `style[data-bb-plugin-css-pending="${pluginId}"]`,
+      );
+
     const settled = applyPluginCss("lazy-plugin", "/assets/lazy.css?h=v1", {
       preload: false,
     });
     expect(cssPreloads("lazy-plugin")).toHaveLength(0);
     expect(cssLinks("lazy-plugin")).toHaveLength(0);
+    expect(pendingHideStyles("lazy-plugin")).toHaveLength(0);
     await expect(settled).resolves.toBeUndefined();
 
     const release = retainPluginCss("lazy-plugin");
@@ -1717,7 +1724,20 @@ describe("applyPluginCss", () => {
     expect(cssLinks("lazy-plugin")[0]?.getAttribute("href")).toBe(
       `/assets/lazy.css?h=v1&host-tailwind=${HOST_TAILWIND_VERSION}&css-scope=plugin-attribute-v1`,
     );
+    expect(pendingHideStyles("lazy-plugin")).toHaveLength(1);
+
+    fireLoad(cssLinks("lazy-plugin")[0]);
+    expect(pendingHideStyles("lazy-plugin")).toHaveLength(0);
     release();
+
+    await applyPluginCss("timeout-plugin", "/assets/slow.css?h=v1", {
+      preload: false,
+    });
+    const releaseSlow = retainPluginCss("timeout-plugin");
+    expect(pendingHideStyles("timeout-plugin")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(pendingHideStyles("timeout-plugin")).toHaveLength(0);
+    releaseSlow();
   });
 });
 
