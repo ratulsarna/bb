@@ -1,5 +1,4 @@
 import { useSyncExternalStore } from "react";
-import { z } from "zod";
 
 export const PLUGIN_COMPOSER_ACTION_USAGE_STORAGE_KEY =
   "bb.pluginComposerActionUsage.v1";
@@ -8,10 +7,27 @@ const MAX_TRACKED_PLUGINS = 128;
 const MAX_USAGE_COUNT = 1_000_000_000;
 const EMPTY_USAGE_COUNTS: Readonly<Record<string, number>> = Object.freeze({});
 
-const usageCountsSchema = z.record(
-  z.string().min(1),
-  z.number().int().nonnegative().max(MAX_USAGE_COUNT),
-);
+function parseUsageCounts(
+  input: unknown,
+): Readonly<Record<string, number>> | null {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    return null;
+  }
+  const counts: Record<string, number> = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (
+      key.length === 0 ||
+      typeof value !== "number" ||
+      !Number.isInteger(value) ||
+      value < 0 ||
+      value > MAX_USAGE_COUNT
+    ) {
+      return null;
+    }
+    counts[key] = value;
+  }
+  return counts;
+}
 
 let initialized = false;
 let snapshot: Readonly<Record<string, number>> = EMPTY_USAGE_COUNTS;
@@ -30,8 +46,7 @@ function readUsageCounts(): Readonly<Record<string, number>> {
   } catch {
     return EMPTY_USAGE_COUNTS;
   }
-  const result = usageCountsSchema.safeParse(parsedValue);
-  return result.success ? result.data : EMPTY_USAGE_COUNTS;
+  return parseUsageCounts(parsedValue) ?? EMPTY_USAGE_COUNTS;
 }
 
 function getSnapshot(): Readonly<Record<string, number>> {

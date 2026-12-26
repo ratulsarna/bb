@@ -1,114 +1,176 @@
-import { z } from "zod";
 import { MAX_PANES, countPanes, listPanes } from "./ops";
-import type { LayoutNode, PaneNode, SplitLayout, SplitNode } from "./types";
+import type {
+  LayoutNode,
+  PaneContent,
+  PaneNode,
+  SplitLayout,
+  SplitNode,
+} from "./types";
 
 export const SPLIT_LAYOUT_SCHEMA_VERSION = 1;
 export const SPLIT_LAYOUT_STORAGE_KEY = "bb.splitLayout";
 
-const paneContentSchema = z.discriminatedUnion("kind", [
-  z
-    .object({
-      kind: z.literal("thread"),
-      projectId: z.string().min(1),
-      threadId: z.string().min(1),
-    })
-    .strict(),
-  z.object({ kind: z.literal("new-thread") }).strict(),
-  z
-    .object({
-      kind: z.literal("plugin-panel"),
-      pluginId: z.string().min(1),
-      panelPath: z.string().min(1),
-      subPath: z.string(),
-      search: z
-        .string()
-        .regex(/^\?[^#]*$/)
-        .optional(),
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("plugin-detail"),
-      pluginId: z.string().min(1),
-    })
-    .strict(),
-]);
+const SEARCH_PATTERN = /^\?[^#]*$/;
 
-const paneNodeSchema: z.ZodType<PaneNode> = z
-  .object({
-    type: z.literal("pane"),
-    paneId: z.string().min(1),
-    content: paneContentSchema,
-  })
-  .strict();
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
-const layoutNodeSchema: z.ZodType<LayoutNode> = z.lazy(() =>
-  z.union([paneNodeSchema, splitNodeSchema]),
-);
+function hasOnlyKeys(
+  record: Record<string, unknown>,
+  allowed: readonly string[],
+): boolean {
+  for (const key of Object.keys(record)) {
+    if (!allowed.includes(key)) return false;
+  }
+  return true;
+}
 
-const splitNodeSchema: z.ZodType<SplitNode> = z
-  .object({
-    type: z.literal("split"),
-    dir: z.enum(["row", "col"]),
-    sizes: z.array(z.number().positive()),
-    children: z.array(layoutNodeSchema).min(2),
-  })
-  .strict()
-  .superRefine((split, context) => {
-    if (split.sizes.length !== split.children.length) {
-      context.addIssue({
-        code: "custom",
-        message: "Split sizes must match its child count",
-        path: ["sizes"],
-      });
-    }
-    const total = split.sizes.reduce((sum, size) => sum + size, 0);
-    if (Math.abs(total - 1) > 1e-9) {
-      context.addIssue({
-        code: "custom",
-        message: "Split sizes must sum to 1",
-        path: ["sizes"],
-      });
-    }
-  });
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
 
-const splitLayoutSchema: z.ZodType<SplitLayout> = z
-  .object({
-    root: layoutNodeSchema,
-    focusedPaneId: z.string().min(1),
-  })
-  .strict()
-  .superRefine((layout, context) => {
-    const panes = listPanes(layout.root);
-    if (countPanes(layout.root) > MAX_PANES) {
-      context.addIssue({
-        code: "custom",
-        message: `A split layout supports at most ${MAX_PANES} panes`,
-        path: ["root"],
-      });
+function parsePaneContent(value: unknown): PaneContent | null {
+  if (!isPlainRecord(value)) return null;
+  const kind = value.kind;
+  switch (kind) {
+    case "thread": {
+      if (!hasOnlyKeys(value, ["kind", "projectId", "threadId"])) return null;
+      if (
+        !isNonEmptyString(value.projectId) ||
+        !isNonEmptyString(value.threadId)
+      ) {
+        return null;
+      }
+      return {
+        kind: "thread",
+        projectId: value.projectId,
+        threadId: value.threadId,
+      };
     }
-    if (!panes.some((pane) => pane.paneId === layout.focusedPaneId)) {
-      context.addIssue({
-        code: "custom",
-        message: "The focused pane must exist",
-        path: ["focusedPaneId"],
-      });
+    case "new-thread": {
+      if (!hasOnlyKeys(value, ["kind"])) return null;
+      return { kind: "new-thread" };
     }
-    if (new Set(panes.map((pane) => pane.paneId)).size !== panes.length) {
-      context.addIssue({
-        code: "custom",
-        message: "Pane IDs must be unique",
-        path: ["root"],
-      });
+    case "plugin-panel": {
+      if (
+        !hasOnlyKeys(value, [
+          "kind",
+          "pluginId",
+          "panelPath",
+          "subPath",
+          "search",
+        ])
+      ) {
+        return null;
+      }
+      if (
+        !isNonEmptyString(value.pluginId) ||
+        !isNonEmptyString(value.panelPath) ||
+        typeof value.subPath !== "string"
+      ) {
+        return null;
+      }
+      const search = value.search;
+      if (
+        search !== undefined &&
+        (typeof search !== "string" || !SEARCH_PATTERN.test(search))
+      ) {
+        return null;
+      }
+      return search === undefined
+        ? {
+            kind: "plugin-panel",
+            pluginId: value.pluginId,
+            panelPath: value.panelPath,
+            subPath: value.subPath,
+          }
+        : {
+            kind: "plugin-panel",
+            pluginId: value.pluginId,
+            panelPath: value.panelPath,
+            subPath: value.subPath,
+            search,
+          };
     }
-  });
+    case "plugin-detail": {
+      if (!hasOnlyKeys(value, ["kind", "pluginId"])) return null;
+      if (!isNonEmptyString(value.pluginId)) return null;
+      return { kind: "plugin-detail", pluginId: value.pluginId };
+    }
+    default:
+      return null;
+  }
+}
 
-const storedSplitLayoutSchema = z
-  .object({
-    version: z.literal(SPLIT_LAYOUT_SCHEMA_VERSION),
-    layout: splitLayoutSchema,
-  })
-  .strict();
+function parsePaneNode(value: Record<string, unknown>): PaneNode | null {
+  if (!hasOnlyKeys(value, ["type", "paneId", "content"])) return null;
+  if (!isNonEmptyString(value.paneId)) return null;
+  const content = parsePaneContent(value.content);
+  if (content === null) return null;
+  return { type: "pane", paneId: value.paneId, content };
+}
+
+function parseSplitNode(value: Record<string, unknown>): SplitNode | null {
+  if (!hasOnlyKeys(value, ["type", "dir", "sizes", "children"])) return null;
+  const dir = value.dir;
+  if (dir !== "row" && dir !== "col") return null;
+  if (!Array.isArray(value.sizes) || !Array.isArray(value.children)) {
+    return null;
+  }
+  if (
+    value.children.length < 2 ||
+    value.sizes.length !== value.children.length
+  ) {
+    return null;
+  }
+  const sizes: number[] = [];
+  let total = 0;
+  for (const size of value.sizes) {
+    if (typeof size !== "number" || !Number.isFinite(size) || size <= 0) {
+      return null;
+    }
+    sizes.push(size);
+    total += size;
+  }
+  if (Math.abs(total - 1) > 1e-9) return null;
+  const children: LayoutNode[] = [];
+  for (const child of value.children) {
+    const parsedChild = parseLayoutNode(child);
+    if (parsedChild === null) return null;
+    children.push(parsedChild);
+  }
+  return { type: "split", dir, sizes, children };
+}
+
+function parseLayoutNode(value: unknown): LayoutNode | null {
+  if (!isPlainRecord(value)) return null;
+  if (value.type === "pane") return parsePaneNode(value);
+  if (value.type === "split") return parseSplitNode(value);
+  return null;
+}
+
+function parseSplitLayout(value: unknown): SplitLayout | null {
+  if (!isPlainRecord(value)) return null;
+  if (!hasOnlyKeys(value, ["root", "focusedPaneId"])) return null;
+  if (!isNonEmptyString(value.focusedPaneId)) return null;
+  const root = parseLayoutNode(value.root);
+  if (root === null) return null;
+  const panes = listPanes(root);
+  if (countPanes(root) > MAX_PANES) return null;
+  if (!panes.some((pane) => pane.paneId === value.focusedPaneId)) return null;
+  if (new Set(panes.map((pane) => pane.paneId)).size !== panes.length) {
+    return null;
+  }
+  return { root, focusedPaneId: value.focusedPaneId };
+}
+
+function parseStoredSplitLayout(value: unknown): SplitLayout | null {
+  if (!isPlainRecord(value)) return null;
+  if (!hasOnlyKeys(value, ["version", "layout"])) return null;
+  if (value.version !== SPLIT_LAYOUT_SCHEMA_VERSION) return null;
+  return parseSplitLayout(value.layout);
+}
 
 export function serializeSplitLayout(layout: SplitLayout): string {
   return JSON.stringify({ version: SPLIT_LAYOUT_SCHEMA_VERSION, layout });
@@ -122,8 +184,7 @@ export function deserializeSplitLayout(
   }
   try {
     const parsed: unknown = JSON.parse(storedValue);
-    const result = storedSplitLayoutSchema.safeParse(parsed);
-    return result.success ? result.data.layout : null;
+    return parseStoredSplitLayout(parsed);
   } catch {
     return null;
   }

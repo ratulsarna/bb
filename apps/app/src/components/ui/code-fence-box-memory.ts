@@ -1,5 +1,7 @@
-import { z } from "zod";
-import { createLastKnownCache } from "@/lib/last-known-cache";
+import {
+  createLastKnownCache,
+  type LastKnownCacheSchema,
+} from "@/lib/last-known-cache";
 import { requestBrowserIdle } from "@/lib/plugin-frontend-boot-schedule";
 
 export interface CodeFenceBox {
@@ -9,24 +11,71 @@ export interface CodeFenceBox {
   marginBottom: number;
 }
 
-const codeFenceBoxSchema = z.object({
-  width: z.number(),
-  height: z.number(),
-  marginTop: z.number(),
-  marginBottom: z.number(),
-});
-
 const MESSAGE_LIMIT = 500;
 const WIDTHS_PER_FENCE = 3;
 const SAME_BOX_TOLERANCE_PX = 0.5;
 
+function parseCodeFenceBox(input: unknown): CodeFenceBox | null {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    return null;
+  }
+  const width = Reflect.get(input, "width");
+  const height = Reflect.get(input, "height");
+  const marginTop = Reflect.get(input, "marginTop");
+  const marginBottom = Reflect.get(input, "marginBottom");
+  if (
+    typeof width !== "number" ||
+    !Number.isFinite(width) ||
+    typeof height !== "number" ||
+    !Number.isFinite(height) ||
+    typeof marginTop !== "number" ||
+    !Number.isFinite(marginTop) ||
+    typeof marginBottom !== "number" ||
+    !Number.isFinite(marginBottom)
+  ) {
+    return null;
+  }
+  return { width, height, marginTop, marginBottom };
+}
+
+const codeFenceCacheSchema: LastKnownCacheSchema<{
+  seen: number;
+  fences: Record<string, CodeFenceBox[]>;
+}> = {
+  safeParse(input) {
+    if (typeof input !== "object" || input === null || Array.isArray(input)) {
+      return { success: false };
+    }
+    const seen = Reflect.get(input, "seen");
+    const rawFences = Reflect.get(input, "fences");
+    if (
+      typeof seen !== "number" ||
+      !Number.isFinite(seen) ||
+      typeof rawFences !== "object" ||
+      rawFences === null ||
+      Array.isArray(rawFences)
+    ) {
+      return { success: false };
+    }
+    const fences: Record<string, CodeFenceBox[]> = {};
+    for (const [key, rawBoxes] of Object.entries(rawFences)) {
+      if (!Array.isArray(rawBoxes)) return { success: false };
+      const boxes: CodeFenceBox[] = [];
+      for (const rawBox of rawBoxes) {
+        const box = parseCodeFenceBox(rawBox);
+        if (box === null) return { success: false };
+        boxes.push(box);
+      }
+      fences[key] = boxes;
+    }
+    return { success: true, data: { seen, fences } };
+  },
+};
+
 const cache = createLastKnownCache({
   prefix: "bb.code-fence-boxes",
   version: "1",
-  schema: z.object({
-    seen: z.number(),
-    fences: z.record(z.string(), z.array(codeFenceBoxSchema)),
-  }),
+  schema: codeFenceCacheSchema,
 });
 
 type MessageBoxes = Readonly<Record<string, CodeFenceBox[]>>;

@@ -2,7 +2,6 @@ import { useCallback } from "react";
 import { atom, useAtomValue, useSetAtom } from "jotai";
 import { atomWithStorage } from "jotai/utils";
 import { atomFamily } from "jotai-family";
-import { z } from "zod";
 import { createLocalStorageSyncStorage } from "@/lib/browser-storage";
 import { hasThreadId } from "@/lib/thread-id";
 
@@ -36,15 +35,35 @@ interface ThreadRecentItemsStorageKeyArgs {
   threadId: string;
 }
 
-const recentItemSchema = z
-  .object({
-    source: z.enum(["workspace", "thread-storage"]),
-    path: z.string().min(1),
-    openedAt: z.number().int().nonnegative(),
-  })
-  .strict();
-
-const recentItemsSchema = z.array(recentItemSchema);
+function parseRecentItems(value: unknown): ThreadRecentItem[] | null {
+  if (!Array.isArray(value)) return null;
+  const items: ThreadRecentItem[] = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      return null;
+    }
+    for (const key of Object.keys(item)) {
+      if (key !== "source" && key !== "path" && key !== "openedAt") {
+        return null;
+      }
+    }
+    const source = Reflect.get(item, "source");
+    const path = Reflect.get(item, "path");
+    const openedAt = Reflect.get(item, "openedAt");
+    if (
+      (source !== "workspace" && source !== "thread-storage") ||
+      typeof path !== "string" ||
+      path.length === 0 ||
+      typeof openedAt !== "number" ||
+      !Number.isInteger(openedAt) ||
+      openedAt < 0
+    ) {
+      return null;
+    }
+    items.push({ source, path, openedAt });
+  }
+  return items;
+}
 
 const EMPTY_RECENT_ITEMS: readonly ThreadRecentItem[] = [];
 
@@ -74,11 +93,11 @@ const recentItemsStorage = createLocalStorageSyncStorage<
     } catch {
       return initialValue;
     }
-    const result = recentItemsSchema.safeParse(parsedValue);
-    if (!result.success) {
+    const parsed = parseRecentItems(parsedValue);
+    if (parsed === null) {
       return initialValue;
     }
-    return result.data.slice(0, THREAD_RECENT_ITEMS_MAX_STORED);
+    return parsed.slice(0, THREAD_RECENT_ITEMS_MAX_STORED);
   },
   serialize: (value) => JSON.stringify(value),
 });

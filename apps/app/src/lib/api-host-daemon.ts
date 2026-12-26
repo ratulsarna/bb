@@ -6,16 +6,11 @@ import {
   type StatusResponse,
   type WorkspaceOpenTarget,
 } from "@bb/host-daemon-contract/local";
-import { z } from "zod";
 
 let client: ReturnType<typeof createHostDaemonLocalClient> | null = null;
 let clientPort: number | null = null;
 
 export interface HostDaemonStatusSnapshot extends StatusResponse {}
-
-const hostDaemonErrorResponseSchema = z.object({
-  message: z.string().min(1),
-});
 
 function getHostDaemonClient(port: number) {
   if (!client || clientPort !== port) {
@@ -89,11 +84,16 @@ async function readHostDaemonErrorMessage(
   }
 
   try {
-    const parsed = hostDaemonErrorResponseSchema.safeParse(
-      JSON.parse(trimmedText),
-    );
-    if (parsed.success) {
-      return parsed.data.message;
+    const parsed: unknown = JSON.parse(trimmedText);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      !Array.isArray(parsed)
+    ) {
+      const message = Reflect.get(parsed, "message");
+      if (typeof message === "string" && message.length > 0) {
+        return message;
+      }
     }
   } catch {
     return trimmedText;

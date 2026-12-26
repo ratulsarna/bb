@@ -2,23 +2,47 @@ import { useCallback } from "react";
 import { atom, useAtom } from "jotai";
 import { atomWithStorage } from "jotai/utils";
 import { atomFamily } from "jotai-family";
-import { z } from "zod";
 import { createLocalStorageSyncStorage } from "./browser-storage";
 
 const BROWSER_HISTORY_STORAGE_PREFIX = "bb.thread.browserHistory";
 const BROWSER_HISTORY_STORAGE_VERSION = "1";
 const BROWSER_HISTORY_MAX_ENTRIES = 24;
 
-const browserHistoryEntrySchema = z
-  .object({
-    url: z.string().min(1),
-    title: z.string().min(1).nullable(),
-    visitedAt: z.number().int().nonnegative(),
-  })
-  .strict();
-const browserHistorySchema = z.array(browserHistoryEntrySchema);
+export interface BrowserHistoryEntry {
+  url: string;
+  title: string | null;
+  visitedAt: number;
+}
 
-export type BrowserHistoryEntry = z.infer<typeof browserHistoryEntrySchema>;
+function parseBrowserHistory(value: unknown): BrowserHistoryEntry[] | null {
+  if (!Array.isArray(value)) return null;
+  const entries: BrowserHistoryEntry[] = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      return null;
+    }
+    for (const key of Object.keys(item)) {
+      if (key !== "url" && key !== "title" && key !== "visitedAt") {
+        return null;
+      }
+    }
+    const url = Reflect.get(item, "url");
+    const title = Reflect.get(item, "title");
+    const visitedAt = Reflect.get(item, "visitedAt");
+    if (
+      typeof url !== "string" ||
+      url.length === 0 ||
+      (title !== null && (typeof title !== "string" || title.length === 0)) ||
+      typeof visitedAt !== "number" ||
+      !Number.isInteger(visitedAt) ||
+      visitedAt < 0
+    ) {
+      return null;
+    }
+    entries.push({ url, title, visitedAt });
+  }
+  return entries;
+}
 
 interface RecordBrowserVisitArgs {
   url: string;
@@ -41,8 +65,7 @@ const browserHistoryStorage = createLocalStorageSyncStorage<
       return initialValue;
     }
     try {
-      const parsed = browserHistorySchema.safeParse(JSON.parse(storedValue));
-      return parsed.success ? parsed.data : initialValue;
+      return parseBrowserHistory(JSON.parse(storedValue)) ?? initialValue;
     } catch {
       return initialValue;
     }

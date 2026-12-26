@@ -1,5 +1,8 @@
-import type { z } from "zod";
 import { createJsonLocalStorage } from "@/lib/browser-storage";
+
+export interface LastKnownCacheSchema<T> {
+  safeParse(input: unknown): { success: true; data: T } | { success: false };
+}
 
 interface LastKnownCache<T> {
   key(...scope: ReadonlyArray<string | null>): string;
@@ -19,7 +22,7 @@ export function createLastKnownCache<T>({
 }: {
   prefix: string;
   version: string;
-  schema: z.ZodType<T>;
+  schema: LastKnownCacheSchema<T>;
   maxEntries?: number;
   obsoletePrefixes?: readonly string[];
 }): LastKnownCache<T> {
