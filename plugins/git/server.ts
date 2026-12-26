@@ -516,7 +516,12 @@ export default function gitPlugin(bb: BbPluginApi): void {
           "shared",
         );
         rememberFiles(environmentId, { target, ignoreWhitespace }, result);
-        return result;
+        if (result.outcome !== "available") return result;
+        const viewedRevisions =
+          result.files.length === 0
+            ? []
+            : await viewed.listForTarget(environmentId, target);
+        return { ...result, viewedRevisions };
       },
       async patches({ keys }, context) {
         const groups = new Map<string, { key: GitPatchKey; raw: string[] }>();

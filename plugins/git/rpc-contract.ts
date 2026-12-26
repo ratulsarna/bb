@@ -105,7 +105,10 @@ export const gitRpcContract = defineRpcContract({
       })
       .strict(),
     output: gitFilesResultSchema,
-    tags: ({ environmentId }) => [gitFilesTag(environmentId)],
+    tags: ({ environmentId }) => [
+      gitFilesTag(environmentId),
+      gitViewedTag(environmentId),
+    ],
   },
   patches: {
     experimental_description:

@@ -628,4 +628,89 @@ describe("DiffTab", () => {
       ]);
     });
   });
+
+  it("uses viewedRevisions from files without a serial viewed RPC and updates reactively on markViewed and clearViewed", async () => {
+    let viewed = [{ path: "a.ts", revision: "rev-a" }];
+    const viewedRpc = vi.fn(() => ({ files: viewed }));
+    const markViewed = vi.fn((input: { path: string; revision: string }) => {
+      viewed = [
+        ...viewed.filter((file) => file.path !== input.path),
+        { path: input.path, revision: input.revision },
+      ];
+      return { ok: true as const };
+    });
+    const clearViewed = vi.fn((input: { path?: string }) => {
+      viewed = viewed.filter((file) => file.path !== input.path);
+      return { ok: true as const };
+    });
+    const rendered = renderTab({
+      files: () => ({
+        outcome: "available",
+        files: [
+          makeDiffFileEntry({ path: "a.ts", revision: "rev-a" }),
+          makeDiffFileEntry({ path: "b.ts", revision: "rev-b" }),
+        ],
+        truncated: false,
+        shortstat: "",
+        mergeBaseRef: null,
+        initialPatches: [],
+        repos: [],
+        viewedRevisions: viewed,
+      }),
+      viewed: viewedRpc,
+      markViewed,
+      clearViewed,
+      patches: ({ keys }) =>
+        Object.fromEntries(
+          keys.map((key) => {
+            const path = JSON.parse(key)[3] as string;
+            return [
+              key,
+              {
+                outcome: "available" as const,
+                patch: { path, patch: `patch:${path}`, truncated: false },
+              },
+            ];
+          }),
+        ),
+    });
+
+    const aCheckbox = await screen.findByRole("checkbox", {
+      name: "Viewed a.ts",
+    });
+    const bCheckbox = screen.getByRole("checkbox", {
+      name: "Viewed b.ts",
+    });
+    expect(aCheckbox.getAttribute("aria-checked")).toBe("true");
+    expect(aCheckbox.hasAttribute("disabled")).toBe(false);
+    expect(bCheckbox.getAttribute("aria-checked")).toBe("false");
+    expect(viewedRpc).not.toHaveBeenCalled();
+
+    fireEvent.click(bCheckbox);
+    await waitFor(() =>
+      expect(bCheckbox.getAttribute("aria-checked")).toBe("true"),
+    );
+    expect(markViewed).toHaveBeenCalledWith({
+      environmentId: "env-1",
+      target: { type: "all", mergeBaseBranch: "main" },
+      path: "b.ts",
+      revision: "rev-b",
+    });
+
+    await rendered.experimental_invalidateRpc(["viewed:env-1"]);
+    await waitFor(() =>
+      expect(bCheckbox.getAttribute("aria-checked")).toBe("true"),
+    );
+
+    fireEvent.click(aCheckbox);
+    await waitFor(() =>
+      expect(aCheckbox.getAttribute("aria-checked")).toBe("false"),
+    );
+    expect(clearViewed).toHaveBeenCalledWith({
+      environmentId: "env-1",
+      target: { type: "all", mergeBaseBranch: "main" },
+      path: "a.ts",
+    });
+    expect(viewedRpc).not.toHaveBeenCalled();
+  });
 });

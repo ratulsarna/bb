@@ -305,6 +305,7 @@ export const gitFilesResultSchema = z.discriminatedUnion("outcome", [
   gitFilesSchema.extend({
     outcome: z.literal("available"),
     repos: z.array(gitDiffRepoSchema),
+    viewedRevisions: z.array(gitViewedFileSchema).optional(),
   }),
   notApplicableSchema,
   unavailableSchema,

@@ -195,6 +195,7 @@ export function GitDiffTabContent({
         fileFilter={fileFilter}
         filters={filters}
         initialPatches={result.initialPatches}
+        viewedRevisions={result.viewedRevisions}
         presentation={gitDiffPresentation}
         ignoreWhitespace={ignoreWhitespace}
         isPlaceholder={isPlaceholder}
