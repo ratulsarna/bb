@@ -107,8 +107,8 @@ describe("app-shell-plugin-preloads", () => {
 
     const html = renderPriorityPluginPreloadLinks(summary, "/");
     expect(html).toBe(
-      '<link rel="modulepreload" href="/api/v1/plugin-app-assets/aaaa000011112222/app.js">' +
-        '<link rel="modulepreload" href="/api/v1/plugin-app-assets/aaaa000011112222/chunks/shared.js">',
+      '<link rel="preload" as="script" crossorigin fetchpriority="low" href="/api/v1/plugin-app-assets/aaaa000011112222/app.js">' +
+        '<link rel="preload" as="script" crossorigin fetchpriority="low" href="/api/v1/plugin-app-assets/aaaa000011112222/chunks/shared.js">',
     );
     expect(html).not.toContain("bb--composer");
     expect(html).not.toContain("pipeline");
@@ -133,8 +133,8 @@ describe("app-shell-plugin-preloads", () => {
     expect(
       renderPriorityPluginPreloadLinks(summary, "/plugins/pipeline/board"),
     ).toBe(
-      '<link rel="modulepreload" href="/api/v1/plugin-app-assets/pipeline/app.js">' +
-        '<link rel="modulepreload" href="/api/v1/plugin-app-assets/thread-list/app.js">',
+      '<link rel="preload" as="script" crossorigin fetchpriority="low" href="/api/v1/plugin-app-assets/pipeline/app.js">' +
+        '<link rel="preload" as="script" crossorigin fetchpriority="low" href="/api/v1/plugin-app-assets/thread-list/app.js">',
     );
   });
 
@@ -219,14 +219,14 @@ describe("app-shell-plugin-preloads", () => {
     registerStaticAppRoutes(app, dir, () => '<meta name="bb" content="1">');
 
     const unauthRes = await app.request("/");
-    expect(await unauthRes.text()).not.toContain('rel="modulepreload"');
+    expect(await unauthRes.text()).not.toContain('rel="preload"');
 
     authenticated = true;
     const authRes = await app.request("/");
     const authHtml = await authRes.text();
     const firstEtag = authRes.headers.get("etag") ?? "";
     expect(authHtml).toContain(
-      '<link rel="modulepreload" href="/api/v1/plugin-app-assets/thread-list/app.js">',
+      '<link rel="preload" as="script" crossorigin fetchpriority="low" href="/api/v1/plugin-app-assets/thread-list/app.js">',
     );
 
     summary = makeSummary([

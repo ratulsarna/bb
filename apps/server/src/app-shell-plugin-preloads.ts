@@ -97,7 +97,8 @@ export function renderPriorityPluginPreloadLinks(
 
   return urls
     .map(
-      (url) => `<link rel="modulepreload" href="${escapeHtmlAttribute(url)}">`,
+      (url) =>
+        `<link rel="preload" as="script" crossorigin fetchpriority="low" href="${escapeHtmlAttribute(url)}">`,
     )
     .join("");
 }

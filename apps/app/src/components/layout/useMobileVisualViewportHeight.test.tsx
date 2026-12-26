@@ -139,32 +139,38 @@ describe("useMobileVisualViewportHeight", () => {
     const visualViewport = new FakeVisualViewport();
     visualViewport.offsetTop = 0;
     visualViewport.height = 874;
-    await withElementClientHeight(document.body, () => 874, async () => {
-      await withFakeVisualViewport(visualViewport, async () => {
-        const { rerender, unmount } = render(<VisualViewportShell />);
-        const previousShell = screen.getByTestId("shell");
-        rerender(<VisualViewportShell shellKey="thread" />);
-        const currentShell = screen.getByTestId("shell");
+    await withElementClientHeight(
+      document.body,
+      () => 874,
+      async () => {
+        await withFakeVisualViewport(visualViewport, async () => {
+          const { rerender, unmount } = render(<VisualViewportShell />);
+          const previousShell = screen.getByTestId("shell");
+          rerender(<VisualViewportShell shellKey="thread" />);
+          const currentShell = screen.getByTestId("shell");
 
-        act(() => {
-          screen.getByTestId("editor").focus();
-          visualViewport.height = 539;
-          visualViewport.dispatchEvent(new Event("resize"));
-        });
-        await waitFor(() => expect(currentShell.style.height).toBe("539px"));
-        expect(previousShell.isConnected).toBe(false);
-        expect(previousShell.style.height).toBe("");
+          act(() => {
+            screen.getByTestId("editor").focus();
+            visualViewport.height = 539;
+            visualViewport.dispatchEvent(new Event("resize"));
+          });
+          await waitFor(() => expect(currentShell.style.height).toBe("539px"));
+          expect(previousShell.isConnected).toBe(false);
+          expect(previousShell.style.height).toBe("");
 
-        act(() => {
-          screen.getByTestId("editor").blur();
-          visualViewport.height = 874;
-          visualViewport.dispatchEvent(new Event("resize"));
+          act(() => {
+            screen.getByTestId("editor").blur();
+            visualViewport.height = 874;
+            visualViewport.dispatchEvent(new Event("resize"));
+          });
+          await waitFor(() => expect(currentShell.style.height).toBe(""));
+          unmount();
+          expect(
+            document.body.style.getPropertyValue("--bb-shell-height"),
+          ).toBe("");
         });
-        await waitFor(() => expect(currentShell.style.height).toBe(""));
-        unmount();
-        expect(document.body.style.getPropertyValue("--bb-shell-height")).toBe("");
-      });
-    });
+      },
+    );
   });
 
   it("publishes the corrected height where a body-portaled panel can inherit it", async () => {
@@ -175,9 +181,7 @@ describe("useMobileVisualViewportHeight", () => {
       () => 560,
       async () => {
         await withFakeVisualViewport(visualViewport, async () => {
-          const { unmount } = render(
-            <VisualViewportShell portaledShelf />,
-          );
+          const { unmount } = render(<VisualViewportShell portaledShelf />);
           const shelf = await screen.findByTestId("secondary-panel-shelf");
 
           expect(shelf.parentElement).toBe(document.body);
@@ -576,5 +580,70 @@ describe("useMobileVisualViewportHeight", () => {
           expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
         }),
     );
+  });
+
+  it("defers body.clientHeight on desktop mount when window.innerHeight matches visualViewport.height", async () => {
+    const observers: {
+      callback: ResizeObserverCallback;
+      instance: ResizeObserver;
+      targets: Set<Element>;
+    }[] = [];
+    class StubResizeObserver {
+      private readonly targets = new Set<Element>();
+      constructor(callback: ResizeObserverCallback) {
+        observers.push({
+          callback,
+          instance: this as unknown as ResizeObserver,
+          targets: this.targets,
+        });
+      }
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
+    }
+    vi.stubGlobal("ResizeObserver", StubResizeObserver);
+
+    const visualViewport = new FakeVisualViewport();
+    visualViewport.offsetTop = 0;
+    visualViewport.height = window.innerHeight;
+    let bodyHeightReads = 0;
+    try {
+      await withElementClientHeight(
+        document.body,
+        () => {
+          bodyHeightReads += 1;
+          return window.innerHeight + 60;
+        },
+        async () =>
+          withFakeVisualViewport(visualViewport, async () => {
+            render(<VisualViewportShell />);
+            const shell = screen.getByTestId("shell");
+            expect(bodyHeightReads).toBe(0);
+            expect(shell.style.height).toBe("");
+
+            act(() => {
+              for (const { callback, instance, targets } of observers) {
+                if (targets.has(document.body)) {
+                  callback([], instance);
+                }
+              }
+            });
+
+            expect(bodyHeightReads).toBe(1);
+            expect(shell.style.height).toBe(`${window.innerHeight}px`);
+            expect(
+              document.body.style.getPropertyValue("--bb-shell-height"),
+            ).toBe(`${window.innerHeight}px`);
+          }),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

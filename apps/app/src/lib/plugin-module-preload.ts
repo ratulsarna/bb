@@ -1,11 +1,18 @@
 const preloadedUrls = new Set<string>();
 
-function hasExistingModulePreload(url: string): boolean {
+function hasExistingScriptPreload(url: string): boolean {
   if (typeof document === "undefined" || document.head === null) return false;
-  for (const link of document.head.querySelectorAll(
-    'link[rel="modulepreload"]',
-  )) {
-    if (link.getAttribute("href") === url) return true;
+  for (const link of document.head.querySelectorAll("link[href]")) {
+    if (link.getAttribute("href") !== url) continue;
+    const rel = link.getAttribute("rel");
+    if (rel === "modulepreload") return true;
+    if (
+      rel === "preload" &&
+      (link.getAttribute("as") === "script" ||
+        (link instanceof HTMLLinkElement && link.as === "script"))
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -13,7 +20,7 @@ function hasExistingModulePreload(url: string): boolean {
 export function prefetchPluginModule(url: string): void {
   if (preloadedUrls.has(url)) return;
   preloadedUrls.add(url);
-  if (hasExistingModulePreload(url)) return;
+  if (hasExistingScriptPreload(url)) return;
   const link = document.createElement("link");
   link.rel = "modulepreload";
   link.href = url;

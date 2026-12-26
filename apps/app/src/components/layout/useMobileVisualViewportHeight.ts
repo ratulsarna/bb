@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { observeSharedResize } from "@bb/shared-ui/lib/shared-resize-observer";
 
 type AppShellElement = HTMLDivElement;
 
@@ -146,7 +147,32 @@ function attachMobileVisualViewportHeight(
     scheduleContainingBlockUpdate();
   };
 
-  updateHeight();
+  let unobserveInitialContainingBlock: (() => void) | null = null;
+  const stopInitialContainingBlockObserver = () => {
+    unobserveInitialContainingBlock?.();
+    unobserveInitialContainingBlock = null;
+  };
+  const initialVisualViewportHeight = Math.round(visualViewport.height);
+  const needsImmediateSync =
+    visualViewport.scale !== 1 ||
+    visualViewport.offsetTop > 1 ||
+    window.scrollY > 0 ||
+    Math.abs(window.innerHeight - initialVisualViewportHeight) > 1;
+  if (needsImmediateSync || typeof ResizeObserver === "undefined") {
+    updateHeight();
+  } else {
+    unobserveInitialContainingBlock = observeSharedResize(viewportStyleRoot, {
+      read: () => {
+        shellContainingBlockHeight = document.body.clientHeight;
+        shellContainingBlockHeightStale = false;
+        return undefined;
+      },
+      write: () => {
+        stopInitialContainingBlockObserver();
+        updateHeight();
+      },
+    });
+  }
   visualViewport.addEventListener("resize", scheduleUpdate);
   visualViewport.addEventListener("scroll", handleVisualViewportScroll);
   window.addEventListener("resize", scheduleContainingBlockUpdate);
@@ -155,6 +181,7 @@ function attachMobileVisualViewportHeight(
   document.addEventListener("focusin", handleFocusIn);
 
   return () => {
+    stopInitialContainingBlockObserver();
     visualViewport.removeEventListener("resize", scheduleUpdate);
     visualViewport.removeEventListener("scroll", handleVisualViewportScroll);
     window.removeEventListener("resize", scheduleContainingBlockUpdate);
