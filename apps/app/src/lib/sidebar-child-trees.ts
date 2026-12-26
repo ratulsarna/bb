@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { isPromptDraftEmpty, parsePromptDraftStorage } from "@bb/client-core";
 import type { ThreadListEntry } from "@bb/domain";
 import type {
   SidebarBootstrapResponse,
@@ -15,8 +16,78 @@ import {
 import { readCompactSidebarNavigation } from "@/hooks/queries/compact-sidebar-pages";
 
 const MAX_EXPANDED_SIDEBAR_THREAD_IDS = 200;
+const PROMPT_DRAFT_STORAGE_PREFIX = "bb.promptbox.contents-";
+const PROMPT_DRAFT_STORAGE_SUFFIX = "-3";
+const NON_THREAD_DRAFT_PREFIXES = [
+  "automation-edit-",
+  "plugin-draft-",
+  "plugin-follow-up-",
+];
 const EMPTY_CHILD_COUNTS: Readonly<Record<string, number>> = Object.freeze({});
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+
+function extractThreadIdFromDraftStorageKey(key: string): string | null {
+  if (
+    !key.startsWith(PROMPT_DRAFT_STORAGE_PREFIX) ||
+    !key.endsWith(PROMPT_DRAFT_STORAGE_SUFFIX)
+  ) {
+    return null;
+  }
+  const middle = key.slice(
+    PROMPT_DRAFT_STORAGE_PREFIX.length,
+    key.length - PROMPT_DRAFT_STORAGE_SUFFIX.length,
+  );
+  if (
+    middle.length === 0 ||
+    middle === "draft" ||
+    NON_THREAD_DRAFT_PREFIXES.some((prefix) => middle.startsWith(prefix))
+  ) {
+    return null;
+  }
+  const threadMarkerIndex = middle.indexOf("-thr_");
+  const separatorIndex =
+    threadMarkerIndex !== -1 ? threadMarkerIndex : middle.indexOf("-");
+  if (separatorIndex <= 0 || separatorIndex >= middle.length - 1) {
+    return null;
+  }
+  try {
+    const threadId = decodeURIComponent(
+      middle.slice(separatorIndex + 1),
+    ).trim();
+    return threadId.length > 0 ? threadId : null;
+  } catch {
+    return null;
+  }
+}
+
+export function collectSavedPromptDraftThreadIds(): string[] {
+  if (typeof window === "undefined") return [];
+  let storage: Storage;
+  try {
+    storage = window.localStorage;
+  } catch {
+    return [];
+  }
+  const threadIds: string[] = [];
+  const seen = new Set<string>();
+  try {
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (key === null) continue;
+      const threadId = extractThreadIdFromDraftStorageKey(key);
+      if (threadId === null || seen.has(threadId)) continue;
+      const rawValue = storage.getItem(key);
+      if (rawValue === null) continue;
+      if (isPromptDraftEmpty(parsePromptDraftStorage(rawValue))) continue;
+      seen.add(threadId);
+      threadIds.push(threadId);
+      if (threadIds.length >= MAX_EXPANDED_SIDEBAR_THREAD_IDS) break;
+    }
+  } catch {
+    return threadIds;
+  }
+  return threadIds;
+}
 
 function isSidebarBootstrapData(
   value: unknown,
@@ -285,6 +356,20 @@ export function isSidebarSubtreeLoaded(
   threadId: string,
 ): boolean {
   return sidebarChildTreeStoreFor(queryClient).isLoaded(threadId);
+}
+
+export function hasUnloadedSidebarChildren(
+  queryClient: QueryClient,
+  navigation: SidebarBootstrapResponse | undefined,
+): boolean {
+  const childCounts = navigation?.childCounts;
+  if (childCounts === undefined) return false;
+  for (const [parentId, count] of Object.entries(childCounts)) {
+    if (count > 0 && !isSidebarSubtreeLoaded(queryClient, parentId)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function loadSidebarThreadSubtree(

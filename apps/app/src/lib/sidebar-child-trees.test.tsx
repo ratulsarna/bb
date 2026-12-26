@@ -14,6 +14,7 @@ import {
 import { sidebarNavigationQueryKey } from "@/hooks/queries/query-keys";
 import { useChildThreads } from "@/hooks/queries/thread-queries";
 import {
+  collectSavedPromptDraftThreadIds,
   getExpandedSidebarThreadIds,
   isSidebarSubtreeLoaded,
   loadSidebarThreadSubtree,
@@ -47,6 +48,7 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.clearAllMocks();
+  window.localStorage.clear();
 });
 
 describe("sidebar-child-trees", () => {
@@ -150,5 +152,49 @@ describe("sidebar-child-trees", () => {
     );
     await waitFor(() => expect(result.current.data).toEqual([child]));
     expect(listSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("collects non-empty saved thread draft ids from localStorage and skips empty or non-thread keys", () => {
+    window.localStorage.setItem(
+      "bb.promptbox.contents-proj_app-thr_draft_child-3",
+      JSON.stringify({
+        text: "unfinished reply",
+        mentions: [],
+        attachments: [],
+      }),
+    );
+    window.localStorage.setItem(
+      "bb.promptbox.contents-proj_app-thr_empty_child-3",
+      JSON.stringify({ text: "", mentions: [], attachments: [] }),
+    );
+    window.localStorage.setItem(
+      "bb.promptbox.contents-proj_app-thr_corrupt_child-3",
+      "not-valid-json",
+    );
+    window.localStorage.setItem(
+      "bb.promptbox.contents-draft-3",
+      JSON.stringify({
+        text: "new thread draft",
+        mentions: [],
+        attachments: [],
+      }),
+    );
+    window.localStorage.setItem(
+      "bb.promptbox.contents-automation-edit-auto_1-3",
+      JSON.stringify({ text: "auto draft", mentions: [], attachments: [] }),
+    );
+    window.localStorage.setItem(
+      "bb.promptbox.contents-plugin-draft-mykey-3",
+      JSON.stringify({ text: "plugin draft", mentions: [], attachments: [] }),
+    );
+    window.localStorage.setItem(
+      "bb.promptbox.contents-plugin-follow-up-mykey-3",
+      JSON.stringify({
+        text: "plugin follow-up",
+        mentions: [],
+        attachments: [],
+      }),
+    );
+    expect(collectSavedPromptDraftThreadIds()).toEqual(["thr_draft_child"]);
   });
 });

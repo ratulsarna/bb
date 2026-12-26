@@ -36,6 +36,7 @@ export function readSidebarThreadPage(
   query: SidebarThreadPageQuery & {
     includePinnedRoots?: boolean;
     expandedThreadIds?: readonly string[];
+    includeThreadIds?: readonly string[];
   },
 ) {
   if (query.sectionId !== undefined && query.unsectioned === "true") {
@@ -62,6 +63,7 @@ export function readSidebarThreadPage(
         ...(sectionId !== undefined ? { sectionId } : {}),
         includePinnedRoots: query.includePinnedRoots === true,
         expandedThreadIds: query.expandedThreadIds,
+        includeThreadIds: query.includeThreadIds,
       },
     );
     return {

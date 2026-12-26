@@ -536,4 +536,61 @@ describe("thread-list plugin", () => {
       includeAncestors: true,
     });
   });
+
+  it("shows draft rollup indicator on a collapsed parent when an included idle child has a saved draft", async () => {
+    setPreferencesMirrorStorageForTest(null);
+    const readParent = makeSidebarThread({
+      id: "thr_parent",
+      projectId: "proj_app",
+      title: "Parent thread",
+      status: "idle",
+      runtimeStatus: "idle",
+      createdAt: 8,
+      updatedAt: 8,
+      latestAttentionAt: 8,
+      lastReadAt: 10,
+    });
+    const draftChild = makeSidebarThread({
+      id: "thr_draft_child",
+      projectId: "proj_app",
+      title: "Idle draft child",
+      parentThreadId: "thr_parent",
+      status: "idle",
+      runtimeStatus: "idle",
+      createdAt: 7,
+      updatedAt: 7,
+      latestAttentionAt: 7,
+      lastReadAt: 10,
+    });
+    renderList(
+      { organizationMode: "chronological" },
+      {
+        sidebarThreads: {
+          projects: PROJECTS,
+          sections: SECTIONS,
+          threads: [
+            ...THREADS.filter(
+              (thread) =>
+                thread.id !== "thr_parent" && thread.id !== "thr_child",
+            ),
+            readParent,
+            draftChild,
+          ],
+        },
+        sidebarChildTrees: {
+          childCounts: { thr_parent: 4 },
+        },
+        sidebarDraftThreadIds: ["thr_draft_child"],
+      },
+    );
+
+    const expandButton = await screen.findByRole("button", {
+      name: "Expand Parent thread threads",
+    });
+    expect(expandButton.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Idle draft child")).toBeNull();
+    expect(
+      document.querySelector('[data-thread-status-glyph="draft"]'),
+    ).not.toBeNull();
+  });
 });

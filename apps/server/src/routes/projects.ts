@@ -285,7 +285,10 @@ function buildProjectsWithThreadsResponseFromRows(
 
 const MAX_EXPANDED_SIDEBAR_THREAD_IDS = 200;
 
-function parseExpandedSidebarThreadIds(value: string | undefined): string[] {
+function parseSidebarThreadIdList(
+  value: string | undefined,
+  paramName: string,
+): string[] {
   if (value === undefined || value.trim().length === 0) return [];
   const ids = value
     .split(",")
@@ -295,7 +298,7 @@ function parseExpandedSidebarThreadIds(value: string | undefined): string[] {
     throw new ApiError(
       400,
       "invalid_request",
-      `expanded accepts at most ${MAX_EXPANDED_SIDEBAR_THREAD_IDS} thread ids`,
+      `${paramName} accepts at most ${MAX_EXPANDED_SIDEBAR_THREAD_IDS} thread ids`,
     );
   }
   return [...new Set(ids)];
@@ -314,7 +317,14 @@ function buildSidebarBootstrapResponse(
     );
   }
   const publicProjects = listPublicProjects(deps.db);
-  const expandedThreadIds = parseExpandedSidebarThreadIds(query.expanded);
+  const expandedThreadIds = parseSidebarThreadIdList(
+    query.expanded,
+    "expanded",
+  );
+  const includeThreadIds = parseSidebarThreadIdList(
+    query.includeThreadIds,
+    "includeThreadIds",
+  );
   if (query.view === "compact") {
     const isSummary = query.children === "summary";
     const { rows, childCounts, nextCursor } = readSidebarThreadPage(deps, {
@@ -322,6 +332,7 @@ function buildSidebarBootstrapResponse(
       children: query.children,
       includePinnedRoots: isSummary,
       expandedThreadIds,
+      includeThreadIds,
     });
     const [personal, ...projects] = buildProjectsWithThreadsResponseFromRows(
       deps,
@@ -355,7 +366,7 @@ function buildSidebarBootstrapResponse(
   if (query.children === "summary") {
     const { threads, childCounts } = listSidebarBootstrapSummaryThreads(
       deps.db,
-      { expandedThreadIds },
+      { expandedThreadIds, includeThreadIds },
     );
     const [personal, ...projects] = buildProjectsWithThreadsResponseFromRows(
       deps,

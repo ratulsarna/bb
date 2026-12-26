@@ -144,6 +144,7 @@ export interface ProjectSidebarBootstrapArgs {
   limit?: number;
   children?: SidebarBootstrapChildrenMode;
   expanded?: readonly string[];
+  includeThreadIds?: readonly string[];
   signal?: AbortSignal;
 }
 
@@ -798,10 +799,16 @@ export function createProjectsArea(args: CreateSdkAreaArgs): ProjectsArea {
         input.expanded !== undefined && input.expanded.length > 0
           ? input.expanded.join(",")
           : undefined;
+      const includeThreadIdsValue =
+        input.includeThreadIds !== undefined &&
+        input.includeThreadIds.length > 0
+          ? input.includeThreadIds.join(",")
+          : undefined;
       const hasQuery =
         hasCompactFields ||
         input.children !== undefined ||
-        expandedValue !== undefined;
+        expandedValue !== undefined ||
+        includeThreadIdsValue !== undefined;
       return transport.readJson(
         transport.api.v1["sidebar-bootstrap"].$get(
           !hasQuery
@@ -821,6 +828,9 @@ export function createProjectsArea(args: CreateSdkAreaArgs): ProjectsArea {
                   ...(expandedValue === undefined
                     ? {}
                     : { expanded: expandedValue }),
+                  ...(includeThreadIdsValue === undefined
+                    ? {}
+                    : { includeThreadIds: includeThreadIdsValue }),
                 },
               },
           ...signalRequestArgs(input.signal),

@@ -359,6 +359,7 @@ Returns: `{ builtInGit: { status: "logged in" | "not logged in" | "overridden" |
   attention?: "ids";
   children?: "all" | "summary";
   expanded?: string[];
+  includeThreadIds?: string[];
   limit?: number;
   view?: "compact";
 }
@@ -600,6 +601,7 @@ Returns: `{ id: string; kind: "personal" | "standard"; name: string; gitRemoteUr
   attention?: "ids";
   children?: "all" | "summary";
   expanded?: string[];
+  includeThreadIds?: string[];
   limit?: number;
   view?: "compact";
 }

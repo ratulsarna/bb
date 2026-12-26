@@ -36,6 +36,7 @@ export interface SidebarCompactSummaryPageOptions {
   sectionId?: string | null;
   includePinnedRoots?: boolean;
   expandedThreadIds?: readonly string[];
+  includeThreadIds?: readonly string[];
 }
 
 export interface SidebarCompactSummaryPageResult extends SidebarSummaryThreadsResult {
@@ -257,7 +258,10 @@ function buildChildCountsForIncluded(
 
 export function listSidebarBootstrapSummaryThreads(
   db: DbConnection,
-  options: { expandedThreadIds?: readonly string[] } = {},
+  options: {
+    expandedThreadIds?: readonly string[];
+    includeThreadIds?: readonly string[];
+  } = {},
 ): SidebarSummaryThreadsResult {
   const rows = listVisibleSidebarTopology(db);
   if (rows.length === 0) {
@@ -279,6 +283,11 @@ export function listSidebarBootstrapSummaryThreads(
     ) {
       addAncestorChainWithinSection(graph, row.id, includedIds);
     }
+  }
+
+  for (const includedId of options.includeThreadIds ?? []) {
+    if (!graph.byId.has(includedId)) continue;
+    addAncestorChainWithinSection(graph, includedId, includedIds);
   }
 
   for (const expandedId of options.expandedThreadIds ?? []) {
@@ -325,6 +334,7 @@ export function listSidebarCompactSummaryPage(
     sectionId,
     includePinnedRoots = false,
     expandedThreadIds = [],
+    includeThreadIds = [],
   }: SidebarCompactSummaryPageOptions,
 ): SidebarCompactSummaryPageResult {
   const rows = listVisibleSidebarTopology(db);
@@ -380,6 +390,13 @@ export function listSidebarCompactSummaryPage(
     const sectionRootId = resolveSectionRootId(graph, row.id);
     if (!allowedRootIds.has(sectionRootId)) continue;
     addAncestorChainWithinSection(graph, row.id, includedIds);
+  }
+
+  for (const includedId of includeThreadIds) {
+    if (!graph.byId.has(includedId)) continue;
+    const sectionRootId = resolveSectionRootId(graph, includedId);
+    if (!allowedRootIds.has(sectionRootId)) continue;
+    addAncestorChainWithinSection(graph, includedId, includedIds);
   }
 
   for (const expandedId of expandedThreadIds) {

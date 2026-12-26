@@ -479,6 +479,7 @@ export const sidebarBootstrapQuerySchema = z
     limit: z.string().regex(/^\d+$/).optional(),
     children: sidebarBootstrapChildrenModeSchema.optional(),
     expanded: z.string().min(1).max(8_192).optional(),
+    includeThreadIds: z.string().min(1).max(8_192).optional(),
   })
   .refine(
     ({ view, attention, limit }) =>
@@ -486,9 +487,10 @@ export const sidebarBootstrapQuerySchema = z
     { message: "attention and limit require the compact view" },
   )
   .refine(
-    ({ children, expanded }) =>
-      expanded === undefined || children === "summary",
-    { message: "expanded requires children=summary" },
+    ({ children, expanded, includeThreadIds }) =>
+      (expanded === undefined && includeThreadIds === undefined) ||
+      children === "summary",
+    { message: "expanded and includeThreadIds require children=summary" },
   );
 export type SidebarBootstrapQuery = z.infer<typeof sidebarBootstrapQuerySchema>;
 

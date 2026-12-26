@@ -40,7 +40,14 @@ import {
   useSidebarNavigationThreadSelection,
   type SidebarNavigationThreadSelection,
 } from "./sidebar-navigation-query";
-import { isSidebarSubtreeLoaded } from "@/lib/sidebar-child-trees";
+import {
+  hasUnloadedSidebarChildren,
+  isSidebarSubtreeLoaded,
+} from "@/lib/sidebar-child-trees";
+import {
+  hasThreadSearchableQuery,
+  useThreadSearch,
+} from "./thread-search-queries";
 import {
   getCachedThreadLists,
   iterateThreadListCacheEntries,
@@ -142,6 +149,7 @@ interface BuildThreadSubsetListFiltersArgs {
 
 interface UseThreadMentionCandidatesArgs {
   enabled?: boolean;
+  query?: string;
 }
 
 type ThreadListItem = ThreadListResponse[number];
@@ -606,8 +614,11 @@ export function threadMentionCandidatesFallbackQueryOptions({
   });
 }
 
+const THREAD_MENTION_SEARCH_LIMIT = 20;
+
 export function useThreadMentionCandidates({
   enabled: enabledOption,
+  query,
 }: UseThreadMentionCandidatesArgs): UseThreadMentionCandidatesResult {
   const queryClient = useQueryClient();
   const enabled = enabledOption ?? true;
@@ -615,17 +626,61 @@ export function useThreadMentionCandidates({
   const sidebar = useSidebarNavigationThreadSelection(
     selectThreadMentionCandidates,
   );
+  const selectHasUnloadedChildren = useCallback(
+    (navigation: SidebarBootstrapResponse) =>
+      hasUnloadedSidebarChildren(queryClient, navigation),
+    [queryClient],
+  );
+  const hasUnloadedChildren =
+    useSidebarNavigationSelection(selectHasUnloadedChildren).data === true;
   const threadsQuery = useQuery(
     threadMentionCandidatesFallbackQueryOptions({
       queryClient,
       shouldFetch: shouldFetchSidebarThreadListFallback({ enabled, sidebar }),
     }),
   );
-  return resolveSidebarDerivedThreadList({
+  const baseResult = resolveSidebarDerivedThreadList({
     enabled,
     sidebar,
     fallback: threadsQuery,
   });
+  const trimmedQuery = query?.trim() ?? "";
+  const searchActive =
+    enabled && hasUnloadedChildren && hasThreadSearchableQuery(trimmedQuery);
+  const threadSearch = useThreadSearch({
+    active: searchActive,
+    limitPerGroup: THREAD_MENTION_SEARCH_LIMIT,
+    query: searchActive ? trimmedQuery : "",
+  });
+  const mergedData = useMemo(() => {
+    const searchThreads = searchActive
+      ? threadSearch.data?.active.results.map((result) => result.thread)
+      : undefined;
+    if (searchThreads === undefined || searchThreads.length === 0) {
+      return baseResult.data;
+    }
+    const mergedById = new Map<string, ThreadListItem>();
+    for (const thread of baseResult.data ?? []) {
+      addThreadMentionCandidate(mergedById, thread);
+    }
+    for (const thread of searchThreads) {
+      addThreadMentionCandidate(mergedById, thread);
+    }
+    return Array.from(mergedById.values());
+  }, [baseResult.data, searchActive, threadSearch.data]);
+
+  return {
+    data: mergedData,
+    isError: baseResult.isError,
+    isFetching:
+      baseResult.isFetching ||
+      (searchActive && (threadSearch.isDebouncing || threadSearch.isFetching)),
+    isLoading:
+      baseResult.isLoading ||
+      (searchActive &&
+        (mergedData?.length ?? 0) === 0 &&
+        (threadSearch.isDebouncing || threadSearch.isLoading)),
+  };
 }
 
 export function threadQueryOptions(

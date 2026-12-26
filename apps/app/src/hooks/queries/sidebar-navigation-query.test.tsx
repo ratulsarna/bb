@@ -168,6 +168,27 @@ describe("useSidebarNavigation", () => {
     },
   );
 
+  it("includes thread ids with saved composer drafts on summary bootstrap", async () => {
+    window.localStorage.setItem(
+      "bb.promptbox.contents-proj_felt-thr_draft_child-3",
+      JSON.stringify({ text: "saved draft", mentions: [], attachments: [] }),
+    );
+    vi.spyOn(sdk.system, "config").mockResolvedValue(makeSystemConfig());
+    vi.mocked(request).mockResolvedValue(BOOTSTRAP);
+    const { wrapper } = viewportHarness(false);
+    const { result } = renderHook(() => useSidebarNavigation(), { wrapper });
+    await waitFor(() => expect(result.current.data).toEqual(BOOTSTRAP));
+    expect(apiClient["sidebar-bootstrap"].$get).toHaveBeenCalledExactlyOnceWith(
+      {
+        query: {
+          children: "summary",
+          includeThreadIds: "thr_draft_child",
+        },
+      },
+      expect.anything(),
+    );
+  });
+
   it("keeps custom bootstrap and continuation pages separate from the default size", async () => {
     const continuation = makeThreadListEntry({
       id: "thr_twentyfive",

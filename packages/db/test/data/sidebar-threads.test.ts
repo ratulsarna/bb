@@ -80,6 +80,7 @@ describe("sidebar summary and subtree queries", () => {
       scope: { kind: "turn", turnId: "turn-bg" },
       type: "item/started",
       data: {
+        providerThreadId: "pt-bg",
         item: {
           id: "bg-1",
           type: "backgroundTask",
@@ -138,6 +139,16 @@ describe("sidebar summary and subtree queries", () => {
     expect(expandedIds.has(idleChild2.id)).toBe(true);
     expect(expandedIds.has(idleGrandchild.id)).toBe(true);
     expect(expandedIds.has(archivedChild.id)).toBe(false);
+
+    const withIncludedDraft = listSidebarBootstrapSummaryThreads(db, {
+      includeThreadIds: [idleGrandchild.id],
+    });
+    const withIncludedIds = new Set(withIncludedDraft.threads.map((t) => t.id));
+    expect(withIncludedIds.has(rootIdle.id)).toBe(true);
+    expect(withIncludedIds.has(idleChild1.id)).toBe(true);
+    expect(withIncludedIds.has(idleGrandchild.id)).toBe(true);
+    expect(withIncludedIds.has(idleChild2.id)).toBe(false);
+    expect(withIncludedDraft.childCounts[rootIdle.id]).toBe(3);
   });
 
   it("paginates compact summary roots without expanding idle subtrees and loads subtrees with ancestors", () => {
@@ -185,6 +196,16 @@ describe("sidebar summary and subtree queries", () => {
       [root1.id]: 2,
       [pinnedRoot.id]: 1,
     });
+
+    const page1WithIncluded = listSidebarCompactSummaryPage(db, {
+      cursor: null,
+      limit: 1,
+      includePinnedRoots: true,
+      includeThreadIds: [grandchild1a.id, child2a.id],
+    });
+    expect(new Set(page1WithIncluded.threads.map((t) => t.id))).toEqual(
+      new Set([root1.id, child1a.id, grandchild1a.id, pinnedRoot.id]),
+    );
 
     const page2 = listSidebarCompactSummaryPage(db, {
       cursor: page1.nextCursor,

@@ -27,22 +27,29 @@ import {
   writeCachedCompactSidebarBootstrap,
   writeCachedSidebarBootstrap,
 } from "@/lib/sidebar-bootstrap-cache";
-import { getExpandedSidebarThreadIds } from "@/lib/sidebar-child-trees";
+import {
+  collectSavedPromptDraftThreadIds,
+  getExpandedSidebarThreadIds,
+} from "@/lib/sidebar-child-trees";
 
 function fetchSidebarNavigation(
   signal?: AbortSignal,
   compact = false,
   limit = DEFAULT_SIDEBAR_THREAD_PAGE_LIMIT,
   expandedThreadIds: readonly string[] = [],
+  includeThreadIds: readonly string[] = [],
 ): Promise<SidebarBootstrapResponse> {
   const expanded =
     expandedThreadIds.length > 0 ? expandedThreadIds.join(",") : undefined;
+  const includeIds =
+    includeThreadIds.length > 0 ? includeThreadIds.join(",") : undefined;
   return request<SidebarBootstrapResponse>(
     apiClient["sidebar-bootstrap"].$get(
       {
         query: {
           children: "summary",
           ...(expanded === undefined ? {} : { expanded }),
+          ...(includeIds === undefined ? {} : { includeThreadIds: includeIds }),
           ...(compact
             ? {
                 view: "compact",
@@ -94,6 +101,7 @@ export function useSidebarNavigation(options?: SidebarNavigationOptions) {
         compact,
         limit,
         getExpandedSidebarThreadIds(queryClient),
+        collectSavedPromptDraftThreadIds(),
       );
       if (!compact) writeCachedSidebarBootstrap(response);
       else if (replayCompact) writeCachedCompactSidebarBootstrap(response);

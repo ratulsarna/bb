@@ -286,6 +286,48 @@ it("serves lazy child summary bootstrap, compact summary pages, and subtree expa
       (await app.request(`/api/v1/sidebar-bootstrap?expanded=${root1.id}`))
         .status,
     ).toBe(400);
+    expect(
+      (
+        await app.request(
+          `/api/v1/sidebar-bootstrap?includeThreadIds=${idleGrandchild.id}`,
+        )
+      ).status,
+    ).toBe(400);
+
+    const withIncludedRes = await app.request(
+      `/api/v1/sidebar-bootstrap?children=summary&includeThreadIds=${idleGrandchild.id}`,
+    );
+    expect(withIncludedRes.status).toBe(200);
+    const withIncluded = sidebarBootstrapResponseSchema.parse(
+      await withIncludedRes.json(),
+    );
+    const withIncludedIds = new Set(
+      withIncluded.personalProject.threads.map((thread) => thread.id),
+    );
+    expect(withIncludedIds.has(root1.id)).toBe(true);
+    expect(withIncludedIds.has(idleChild.id)).toBe(true);
+    expect(withIncludedIds.has(idleGrandchild.id)).toBe(true);
+    expect(withIncludedIds.has(root2IdleChild.id)).toBe(false);
+    expect(withIncluded.childCounts?.[root1.id]).toBe(3);
+
+    const compactWithIncludedRes = await app.request(
+      `/api/v1/sidebar-bootstrap?view=compact&children=summary&limit=1&includeThreadIds=${idleGrandchild.id},${root2IdleChild.id}`,
+    );
+    expect(compactWithIncludedRes.status).toBe(200);
+    const compactWithIncluded = sidebarBootstrapResponseSchema.parse(
+      await compactWithIncludedRes.json(),
+    );
+    expect(
+      new Set(compactWithIncluded.personalProject.threads.map((t) => t.id)),
+    ).toEqual(
+      new Set([
+        root1.id,
+        idleChild.id,
+        idleGrandchild.id,
+        activeChild.id,
+        pinned.id,
+      ]),
+    );
 
     const compactSummaryRes = await app.request(
       "/api/v1/sidebar-bootstrap?view=compact&children=summary&limit=1",
