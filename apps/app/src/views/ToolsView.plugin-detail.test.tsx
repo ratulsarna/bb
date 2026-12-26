@@ -34,7 +34,8 @@ import {
 } from "@/lib/plugin-slots";
 import { PluginsOverview } from "@/components/plugin/PluginsOverview";
 import { pluginDetailKeyFromRoute } from "@/components/plugin/plugin-detail-key";
-import { PluginDetailPaneView, PluginsView } from "./ToolsView";
+import { PluginDetailPaneView } from "./PluginDetailPaneView";
+import { PluginsView } from "./ToolsView";
 import { AppRoutes } from "../App";
 import {
   CatalogPluginDetail,
@@ -1162,9 +1163,11 @@ describe("BB Official plugin detail routing", () => {
       expect(screen.getAllByRole("button", { name: /^Close /u })).toHaveLength(
         1,
       );
-      expect(Array.from(document.querySelectorAll("[data-panel]"))).toEqual(
-        panels,
+      const openedPanels = Array.from(
+        document.querySelectorAll("[data-panel]"),
       );
+      expect(openedPanels).toHaveLength(2);
+      expect(openedPanels[0]).toBe(panels[0]);
       expect(screen.getByRole("textbox", { name: searchLabel })).toBe(search);
 
       const detailLocation = installed
@@ -1185,10 +1188,10 @@ describe("BB Official plugin detail routing", () => {
         if (installed) expect(search).toHaveProperty("value", "Local GitHub");
       });
       expect(Array.from(document.querySelectorAll("[data-panel]"))).toEqual(
-        panels,
+        openedPanels,
       );
-      expect(panels[0]?.getAttribute("data-panel-size")).toBe("100.0");
-      expect(panels[1]?.getAttribute("data-panel-size")).toBe("0.0");
+      expect(openedPanels[0]?.getAttribute("data-panel-size")).toBe("100.0");
+      expect(openedPanels[1]?.getAttribute("data-panel-size")).toBe("0.0");
       expect(screen.getByRole("textbox", { name: searchLabel })).toBe(search);
 
       fireEvent.click(screen.getByRole("button", { name: "Browser back" }));

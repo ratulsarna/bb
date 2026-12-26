@@ -115,3 +115,63 @@ it("merges each journey's used modules into one chunk without making another jou
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("splits sharedWith modules into their own chunk so unrelated routes do not import a full journey chunk", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "bb-journey-")));
+  try {
+    await Promise.all(
+      Object.entries({
+        "index.html": '<script type="module" src="/main.js"></script>',
+        "main.js":
+          'window.thread = () => import("./thread.js"); window.settings = () => import("./settings.js");',
+        "thread.js":
+          'import { pref } from "./pref.js"; import { timeline } from "./timeline.js"; export default pref + timeline;',
+        "settings.js": 'import { pref } from "./pref.js"; export default pref;',
+        "pref.js": "export const pref = Math.random();",
+        "timeline.js": "export const timeline = Math.random();",
+      }).map(([name, source]) => writeFile(join(root, name), source)),
+    );
+    const output = await build({
+      root,
+      configFile: false,
+      logLevel: "silent",
+      build: {
+        minify: false,
+        write: false,
+        rolldownOptions: {
+          output: {
+            advancedChunks: {
+              groups: journeyChunkGroups(root, [
+                {
+                  name: "thread-shared",
+                  entries: ["thread.js"],
+                  sharedWith: ["settings.js"],
+                },
+                { name: "thread-page", entries: ["thread.js"] },
+              ]),
+            },
+          },
+        },
+      },
+    });
+    const [result] = Array.isArray(output) ? output : [output];
+    if (result === undefined || !("output" in result)) {
+      throw new Error("expected a build result");
+    }
+    const chunks = result.output.filter(
+      (item): item is Rolldown.OutputChunk => item.type === "chunk",
+    );
+
+    const thread = chunkWith(chunks, "thread.js");
+    const settings = chunkWith(chunks, "settings.js");
+    const pref = chunkWith(chunks, "pref.js");
+    expect(chunkWith(chunks, "timeline.js")).toBe(thread);
+    expect(pref).not.toBe(thread);
+    expect(staticClosure(chunks, settings.fileName)).toContain(pref.fileName);
+    expect(staticClosure(chunks, settings.fileName)).not.toContain(
+      thread.fileName,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

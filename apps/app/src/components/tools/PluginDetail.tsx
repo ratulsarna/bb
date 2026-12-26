@@ -76,10 +76,15 @@ import {
 } from "@/hooks/queries/plugin-management-queries";
 import type { PluginListItem } from "@/hooks/queries/plugin-settings-queries";
 import {
+  pluginIsLocalSource,
+  pluginRemovalDescription,
+  pluginRemovalLabel,
+} from "./plugin-removal";
+import {
   getPluginFrontendDiagnostics,
   subscribePluginFrontendDiagnostics,
   type PluginFrontendDiagnostic,
-} from "@/lib/plugin-frontend";
+} from "@/lib/plugin-frontend-diagnostics";
 import { usePluginSlotKind } from "@/lib/plugin-slots";
 import { copyToClipboardWithToast, useClipboardCopy } from "@/lib/clipboard";
 import { getSettingsTargetPath } from "@/components/settings/settings-sections";
@@ -118,19 +123,7 @@ function copyMarketplaceLinkItems(
   ];
 }
 
-export function pluginIsLocalSource(plugin: PluginListItem): boolean {
-  return plugin.source.startsWith("path:");
-}
-
-export function pluginRemovalLabel(plugin: PluginListItem): string {
-  return pluginIsLocalSource(plugin) ? "Remove from bb" : "Uninstall";
-}
-
-export function pluginRemovalDescription(plugin: PluginListItem): string {
-  return pluginIsLocalSource(plugin)
-    ? `Remove "${plugin.id}" from bb and delete its settings, secrets, stored files, and schedules? Its source files stay on disk. To move it to another directory, install the new path instead; that keeps its settings.`
-    : `Uninstall "${plugin.id}" and delete its managed files, settings, secrets, stored files, and schedules?`;
-}
+export { pluginIsLocalSource, pluginRemovalDescription, pluginRemovalLabel };
 
 function PluginLocalSource({
   path,

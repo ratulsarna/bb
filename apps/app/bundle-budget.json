@@ -386,7 +386,10 @@
     "src/components/secondary-panel/ThreadSecondaryPanel.tsx": [
       "boot",
       "ThreadPage",
-      "NewThreadPage"
+      "NewThreadPage",
+      "SettingsPage",
+      "SettingsPluginDetailPage",
+      "ToolsPage"
     ],
     "src/components/sidebar/SidebarVisibilityCustomize.tsx": [
       "boot",
@@ -470,7 +473,10 @@
     "src/views/thread-detail/ThreadDetailView.tsx": [
       "boot",
       "NewThreadPage",
-      "PluginFrontend"
+      "PluginFrontend",
+      "SettingsPage",
+      "SettingsPluginDetailPage",
+      "ToolsPage"
     ],
     "src/components/plugin/PluginThreadChat.tsx": [
       "boot",
@@ -478,7 +484,13 @@
       "NewThreadPage",
       "PluginFrontend"
     ],
-    "src/views/RootComposeView.tsx": ["boot", "ThreadPage"],
+    "src/views/RootComposeView.tsx": [
+      "boot",
+      "ThreadPage",
+      "SettingsPage",
+      "SettingsPluginDetailPage",
+      "ToolsPage"
+    ],
     "src/components/ui/bottom-anchored-scroll-body.tsx": ["boot"],
     "src/lib/active-composer-handle.ts": ["boot"],
     "src/lib/plugin-composer-handle.ts": ["boot"],
@@ -616,7 +628,10 @@
       "boot",
       "ThreadPage",
       "NewThreadPage",
-      "PluginFrontend"
+      "PluginFrontend",
+      "SettingsPage",
+      "SettingsPluginDetailPage",
+      "ToolsPage"
     ],
     "src/components/plugin/PluginProviderModelPicker.tsx": [
       "boot",
@@ -669,6 +684,54 @@
     "src/components/pickers/ModelReasoningPicker.tsx": [
       "boot",
       "PluginFrontend"
+    ],
+    "src/views/ToolsView.tsx": [
+      "boot",
+      "SettingsPage",
+      "SettingsPluginDetailPage"
+    ],
+    "src/views/PluginDetailPaneView.tsx": ["boot", "SettingsPage", "ToolsPage"],
+    "src/components/settings/UpdatesSettingsSection.tsx": [
+      "boot",
+      "SettingsPage",
+      "SettingsPluginDetailPage",
+      "ToolsPage"
+    ],
+    "src/components/settings/MachinesSettingsSection.tsx": [
+      "boot",
+      "SettingsPage",
+      "SettingsPluginDetailPage",
+      "ToolsPage"
+    ],
+    "src/components/settings/ProjectsSettingsSection.tsx": [
+      "boot",
+      "SettingsPage",
+      "SettingsPluginDetailPage",
+      "ToolsPage"
+    ],
+    "src/components/settings/ProvidersSettingsSection.tsx": [
+      "boot",
+      "SettingsPage",
+      "SettingsPluginDetailPage",
+      "ToolsPage"
+    ],
+    "src/components/settings/KeyboardSettingsSection.tsx": [
+      "boot",
+      "SettingsPage",
+      "SettingsPluginDetailPage",
+      "ToolsPage"
+    ],
+    "src/components/settings/AppearanceSettingsTab.tsx": [
+      "boot",
+      "SettingsPage",
+      "SettingsPluginDetailPage",
+      "ToolsPage"
+    ],
+    "src/components/settings/FilesSettingsTab.tsx": [
+      "boot",
+      "SettingsPage",
+      "SettingsPluginDetailPage",
+      "ToolsPage"
     ]
   },
   "onDemandPackages": {
@@ -763,6 +826,95 @@
         "rehype-katex",
         "rehype-raw",
         "rehype-sanitize",
+        "shiki"
+      ]
+    },
+    "SettingsPage": {
+      "maxBytes": 448575,
+      "maxBrotliBytes": 131264,
+      "forbiddenPackages": [
+        "@dnd-kit/accessibility",
+        "@dnd-kit/core",
+        "@dnd-kit/sortable",
+        "@dnd-kit/utilities",
+        "@pierre/diffs",
+        "@pierre/theming",
+        "@pierre/trees",
+        "@shikijs/core",
+        "@shikijs/engine-javascript",
+        "@shikijs/engine-oniguruma",
+        "@shikijs/langs",
+        "@shikijs/vscode-textmate",
+        "@xterm/xterm",
+        "ansi-to-html",
+        "embla-carousel",
+        "katex",
+        "mermaid",
+        "oniguruma-to-es",
+        "react-markdown",
+        "react-resizable-panels",
+        "rehype-katex",
+        "rehype-raw",
+        "rehype-sanitize",
+        "remark-gfm",
+        "shiki"
+      ]
+    },
+    "SettingsPluginDetailPage": {
+      "maxBytes": 904524,
+      "maxBrotliBytes": 264061,
+      "forbiddenPackages": [
+        "@dnd-kit/accessibility",
+        "@dnd-kit/core",
+        "@dnd-kit/sortable",
+        "@dnd-kit/utilities",
+        "@pierre/diffs",
+        "@pierre/theming",
+        "@pierre/trees",
+        "@shikijs/core",
+        "@shikijs/engine-javascript",
+        "@shikijs/engine-oniguruma",
+        "@shikijs/langs",
+        "@shikijs/vscode-textmate",
+        "@xterm/xterm",
+        "ansi-to-html",
+        "katex",
+        "mermaid",
+        "oniguruma-to-es",
+        "react-resizable-panels",
+        "rehype-katex",
+        "rehype-raw",
+        "rehype-sanitize",
+        "shiki"
+      ]
+    },
+    "ToolsPage": {
+      "maxBytes": 795040,
+      "maxBrotliBytes": 237651,
+      "forbiddenPackages": [
+        "@dnd-kit/accessibility",
+        "@dnd-kit/core",
+        "@dnd-kit/sortable",
+        "@dnd-kit/utilities",
+        "@pierre/diffs",
+        "@pierre/theming",
+        "@pierre/trees",
+        "@shikijs/core",
+        "@shikijs/engine-javascript",
+        "@shikijs/engine-oniguruma",
+        "@shikijs/langs",
+        "@shikijs/vscode-textmate",
+        "@xterm/xterm",
+        "ansi-to-html",
+        "embla-carousel",
+        "katex",
+        "mermaid",
+        "oniguruma-to-es",
+        "react-markdown",
+        "rehype-katex",
+        "rehype-raw",
+        "rehype-sanitize",
+        "remark-gfm",
         "shiki"
       ]
     }

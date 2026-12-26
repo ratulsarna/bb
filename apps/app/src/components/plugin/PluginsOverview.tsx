@@ -4,7 +4,7 @@ import {
 } from "./plugin-provenance";
 import { useOpenNewThread } from "@/hooks/useOpenNewThread";
 import { usePluginCollectionParams } from "./management/usePluginCollectionParams";
-import { useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   ResourceInfiniteScrollSentinel,
@@ -20,14 +20,22 @@ import { cn } from "@bb/shared-ui/lib/utils";
 import { PluginCreateButton } from "./PluginCreateButton";
 import { CREATE_PLUGIN_PROMPT } from "@bb/client-core";
 import { TOOLS_PAGE_BAND_CLASSES } from "@bb/shared-ui/resource-list";
-import {
-  AddPluginDialog,
-  type AddPluginInitial,
-} from "@/components/plugin/management/AddPluginDialog";
+import type { AddPluginInitial } from "@/components/plugin/management/AddPluginDialog";
 import { BrowsePluginsTab } from "@/components/plugin/management/BrowsePluginsTab";
 import { PluginAttentionBanner } from "@/components/plugin/management/PluginAttentionBanner";
 import { InstalledPluginsTab } from "@/components/plugin/management/InstalledPluginsTab";
-import { PluginAuthorPage } from "@/components/plugin/management/PluginAuthorPage";
+
+const LazyPluginAuthorPage = lazy(() =>
+  import("@/components/plugin/management/PluginAuthorPage").then((module) => ({
+    default: module.PluginAuthorPage,
+  })),
+);
+
+const LazyAddPluginDialog = lazy(() =>
+  import("@/components/plugin/management/AddPluginDialog").then((module) => ({
+    default: module.AddPluginDialog,
+  })),
+);
 import {
   usePluginCatalogSearch,
   type PluginCatalogSearchEntry,
@@ -232,12 +240,14 @@ export function PluginsOverview({
           }
         />
       ) : (
-        <PluginAuthorPage
-          authorKey={authorKey}
-          onInstall={(initial) => setAddDialog({ open: true, initial })}
-          onUninstall={uninstallCatalogEntry}
-          onOpenPlugin={openPlugin}
-        />
+        <Suspense fallback={null}>
+          <LazyPluginAuthorPage
+            authorKey={authorKey}
+            onInstall={(initial) => setAddDialog({ open: true, initial })}
+            onUninstall={uninstallCatalogEntry}
+            onOpenPlugin={openPlugin}
+          />
+        </Suspense>
       );
   } else {
     content = (
@@ -321,13 +331,17 @@ export function PluginsOverview({
         </ResourceCollectionPage>
       )}
       <PluginRemovalDialog removal={removal} />
-      <AddPluginDialog
-        open={addDialog.open}
-        initial={addDialog.initial}
-        onOpenChange={(open) =>
-          setAddDialog((current) => ({ ...current, open }))
-        }
-      />
+      {addDialog.open ? (
+        <Suspense fallback={null}>
+          <LazyAddPluginDialog
+            open
+            initial={addDialog.initial}
+            onOpenChange={(open) =>
+              setAddDialog((current) => ({ ...current, open }))
+            }
+          />
+        </Suspense>
+      ) : null}
     </>
   );
 }

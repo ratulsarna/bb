@@ -56,7 +56,7 @@ describe("BrowseHeroCarousel", () => {
     );
   });
 
-  it("opens blank-seeded and closes through the openRequest channel", () => {
+  it("opens blank-seeded and closes through the openRequest channel", async () => {
     const { rerender } = render(
       <BrowseHeroCarousel autoplay={false} openRequest={null} />,
     );
@@ -68,7 +68,7 @@ describe("BrowseHeroCarousel", () => {
         openRequest={{ nonce: 1, seed: CREATE_PLUGIN_PROMPT }}
       />,
     );
-    expect(screen.getByTestId("real-composer")).toBeTruthy();
+    expect(await screen.findByTestId("real-composer")).toBeTruthy();
     expect(openComposer).toHaveBeenCalledWith(CREATE_PLUGIN_PROMPT);
     expect(screen.queryByRole("tab")).toBeNull();
 
@@ -120,7 +120,7 @@ describe("BrowseHeroCarousel", () => {
     expect(onComposingChange).toHaveBeenLastCalledWith(false);
   });
 
-  it("opens and re-seeds from external requests, ignoring stale nonces", () => {
+  it("opens and re-seeds from external requests, ignoring stale nonces", async () => {
     const first = BROWSE_ARCHETYPES[0]!;
     const second = BROWSE_ARCHETYPES[1]!;
     const { rerender } = render(
@@ -134,6 +134,7 @@ describe("BrowseHeroCarousel", () => {
         openRequest={{ nonce: 1, seed: briefPrompt(first) }}
       />,
     );
+    expect(await screen.findByTestId("real-composer")).toBeTruthy();
     expect(openComposer).toHaveBeenLastCalledWith(briefPrompt(first));
 
     rerender(

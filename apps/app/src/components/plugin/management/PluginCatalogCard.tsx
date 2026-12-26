@@ -17,7 +17,7 @@ import {
 } from "@/hooks/queries/plugin-install-job-queries";
 import type { AddPluginInitial } from "./AddPluginDialog";
 import { PluginCard, PluginCardGrid, PluginCardAuthor } from "./PluginCard";
-import { PluginMarketplaceBadges } from "./PluginMarketplaceListing";
+import { PluginMarketplaceBadges } from "./PluginMarketplaceBadges";
 import {
   catalogEntryDetailKey,
   catalogEntryInstallBlocker,

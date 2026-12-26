@@ -14,10 +14,12 @@ interface ModuleGraph {
 export interface JourneyChunk {
   name: string;
   entries: readonly string[];
+  sharedWith?: readonly string[];
 }
 
 export interface JourneyChunkGroup {
   name: (moduleId: string, graph: ModuleGraph) => string | null;
+  includeDependenciesRecursively?: boolean;
 }
 
 const EVERY_NAME = "*";
@@ -144,7 +146,7 @@ function newNames(
   return new Set([...names].filter((name) => !requested.has(name)));
 }
 
-function firstPartyClosure(
+function moduleClosure(
   graph: ModuleGraph,
   edgesOf: (moduleId: string, info: ModuleGraphInfo) => Edge[],
   entry: string,
@@ -153,7 +155,7 @@ function firstPartyClosure(
   const pending: [string, ReadonlySet<string>][] = [[entry, ALL_NAMES]];
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     const [id, names] = next;
-    if (id.startsWith("\0") || id.includes("/node_modules/")) continue;
+    if (id.startsWith("\0")) continue;
     const previous = requested.get(id);
     const added = newNames(previous, names);
     if (previous !== undefined && added.size === 0) continue;
@@ -210,17 +212,31 @@ export function assignJourneyChunks(
   const closureOf = (entry: string) => {
     let closure = closures.get(entry);
     if (closure === undefined) {
-      closure = firstPartyClosure(graph, edgesOf, entry);
+      closure = moduleClosure(graph, edgesOf, entry);
       closures.set(entry, closure);
     }
     return closure;
   };
+  const primaryJourneyEntries = new Set(
+    journeys
+      .filter((journey) => journey.sharedWith === undefined)
+      .flatMap((journey) => journey.entries),
+  );
   const assignment = new Map<string, string>();
   for (const journey of journeys) {
     const [first, ...rest] = journey.entries.map(closureOf);
     if (first === undefined) continue;
+    const sharedUnion =
+      journey.sharedWith === undefined
+        ? null
+        : new Set(journey.sharedWith.flatMap((entry) => [...closureOf(entry)]));
     for (const moduleId of first) {
       if (assignment.has(moduleId)) continue;
+      if (sharedUnion !== null) {
+        if (primaryJourneyEntries.has(moduleId) || !sharedUnion.has(moduleId)) {
+          continue;
+        }
+      }
       if (rest.every((closure) => closure.has(moduleId))) {
         assignment.set(moduleId, journey.name);
       }
@@ -233,11 +249,14 @@ export function journeyChunkGroups(
   rootDir: string,
   journeys: readonly JourneyChunk[],
 ): JourneyChunkGroup[] {
+  const resolveEntry = (entry: string) =>
+    normalizePath(resolve(rootDir, entry));
   const absolute = journeys.map((journey) => ({
     name: journey.name,
-    entries: journey.entries.map((entry) =>
-      normalizePath(resolve(rootDir, entry)),
-    ),
+    entries: journey.entries.map(resolveEntry),
+    ...(journey.sharedWith !== undefined
+      ? { sharedWith: journey.sharedWith.map(resolveEntry) }
+      : {}),
   }));
   let assignment: Map<string, string> | undefined;
   const chunkOf = (moduleId: string, graph: ModuleGraph) => {
@@ -247,5 +266,6 @@ export function journeyChunkGroups(
   return journeys.map(({ name }) => ({
     name: (moduleId, graph) =>
       chunkOf(moduleId, graph) === name ? name : null,
+    includeDependenciesRecursively: false,
   }));
 }

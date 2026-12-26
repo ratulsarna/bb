@@ -7,7 +7,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LocalOpenTargetSettingsSection } from "./SettingsView";
+import { LocalOpenTargetSettingsSection } from "@/components/settings/FilesSettingsTab";
 
 afterEach(() => {
   cleanup();
