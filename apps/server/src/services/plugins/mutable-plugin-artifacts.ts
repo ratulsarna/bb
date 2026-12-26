@@ -36,43 +36,93 @@ function hostBuildRecordPath(dataDir: string, pluginId: string): string {
   );
 }
 
+const STALE_CHECK_CONCURRENCY = 16;
+
+async function everyWithConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  check: (item: T) => Promise<boolean>,
+): Promise<boolean> {
+  let nextIndex = 0;
+  let passed = true;
+  const worker = async () => {
+    while (passed && nextIndex < items.length) {
+      const item = items[nextIndex];
+      nextIndex += 1;
+      if (item !== undefined && !(await check(item))) {
+        passed = false;
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, items.length) }, worker),
+  );
+  return passed;
+}
+
 export async function isMutableArtifactStale(
   rootDir: string,
   artifact: "app" | "host",
 ): Promise<boolean> {
   let artifactMtimeMs: number;
+  let rootMtimeMs: number;
   try {
-    artifactMtimeMs = (await stat(join(rootDir, "dist", `${artifact}.js`)))
-      .mtimeMs;
+    const [artifactStats, rootStats] = await Promise.all([
+      stat(join(rootDir, "dist", `${artifact}.js`)),
+      stat(rootDir),
+    ]);
+    artifactMtimeMs = artifactStats.mtimeMs;
+    rootMtimeMs = rootStats.mtimeMs;
   } catch {
     return true;
   }
+  if (rootMtimeMs > artifactMtimeMs) return true;
 
-  const pendingDirectories = [""];
+  let pendingDirectories = [""];
   while (pendingDirectories.length > 0) {
-    const relativeDirectory = pendingDirectories.pop();
-    if (relativeDirectory === undefined) break;
-    const directory = join(rootDir, relativeDirectory);
-    let entries;
-    try {
-      const directoryStats = await stat(directory);
-      if (directoryStats.mtimeMs > artifactMtimeMs) return true;
-      entries = await readdir(directory, { withFileTypes: true });
-    } catch {
-      return true;
-    }
+    const batchDirectories = pendingDirectories;
+    pendingDirectories = [];
+    const entriesToStat: Array<{ relativePath: string; isDirectory: boolean }> =
+      [];
+    const dirsReadOk = await everyWithConcurrency(
+      batchDirectories,
+      STALE_CHECK_CONCURRENCY,
+      async (relativeDirectory) => {
+        try {
+          const entries = await readdir(join(rootDir, relativeDirectory), {
+            withFileTypes: true,
+          });
+          for (const entry of entries) {
+            const relativePath = join(relativeDirectory, entry.name);
+            if (isIgnoredPluginDevPath(relativePath)) continue;
+            entriesToStat.push({
+              relativePath,
+              isDirectory: entry.isDirectory(),
+            });
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    );
+    if (!dirsReadOk) return true;
 
-    for (const entry of entries) {
-      const relativePath = join(relativeDirectory, entry.name);
-      if (isIgnoredPluginDevPath(relativePath)) continue;
-      try {
-        const entryStats = await stat(join(rootDir, relativePath));
-        if (entryStats.mtimeMs > artifactMtimeMs) return true;
-      } catch {
+    const entriesFresh = await everyWithConcurrency(
+      entriesToStat,
+      STALE_CHECK_CONCURRENCY,
+      async ({ relativePath, isDirectory }) => {
+        try {
+          const entryStats = await stat(join(rootDir, relativePath));
+          if (entryStats.mtimeMs > artifactMtimeMs) return false;
+        } catch {
+          return false;
+        }
+        if (isDirectory) pendingDirectories.push(relativePath);
         return true;
-      }
-      if (entry.isDirectory()) pendingDirectories.push(relativePath);
-    }
+      },
+    );
+    if (!entriesFresh) return true;
   }
   return false;
 }
@@ -117,17 +167,17 @@ export async function isMutablePluginHostReusable(args: {
   let artifact: Buffer;
   let artifactMtimeMs: number;
   try {
-    record = hostBuildRecordSchema.parse(
-      JSON.parse(
-        await readFile(
-          hostBuildRecordPath(args.dataDir, args.pluginId),
-          "utf8",
-        ),
-      ),
-    );
-    rawMeta = await readFile(join(distDir, "host.meta.json"), "utf8");
-    artifactMtimeMs = (await stat(join(distDir, "host.js"))).mtimeMs;
-    artifact = await readFile(join(distDir, "host.js"));
+    const [rawRecord, loadedMeta, artifactStats, loadedArtifact] =
+      await Promise.all([
+        readFile(hostBuildRecordPath(args.dataDir, args.pluginId), "utf8"),
+        readFile(join(distDir, "host.meta.json"), "utf8"),
+        stat(join(distDir, "host.js")),
+        readFile(join(distDir, "host.js")),
+      ]);
+    record = hostBuildRecordSchema.parse(JSON.parse(rawRecord));
+    rawMeta = loadedMeta;
+    artifactMtimeMs = artifactStats.mtimeMs;
+    artifact = loadedArtifact;
   } catch {
     return false;
   }
@@ -155,14 +205,20 @@ export async function isMutablePluginHostReusable(args: {
   ) {
     return false;
   }
-  for (const input of record.inputs) {
-    try {
-      const inputStats = await stat(input);
-      if (Math.max(inputStats.mtimeMs, inputStats.ctimeMs) > artifactMtimeMs)
+  const inputsReusable = await everyWithConcurrency(
+    record.inputs,
+    STALE_CHECK_CONCURRENCY,
+    async (input) => {
+      try {
+        const inputStats = await stat(input);
+        return (
+          Math.max(inputStats.mtimeMs, inputStats.ctimeMs) <= artifactMtimeMs
+        );
+      } catch {
         return false;
-    } catch {
-      return false;
-    }
-  }
+      }
+    },
+  );
+  if (!inputsReusable) return false;
   return !(await isMutableArtifactStale(args.rootDir, "host"));
 }
