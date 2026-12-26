@@ -162,14 +162,21 @@ function attachMobileVisualViewportHeight(
     updateHeight();
   } else {
     unobserveInitialContainingBlock = observeSharedResize(viewportStyleRoot, {
-      read: () => {
-        shellContainingBlockHeight = document.body.clientHeight;
-        shellContainingBlockHeightStale = false;
-        return undefined;
-      },
-      write: () => {
+      read: (entry) =>
+        entry === undefined
+          ? document.body.clientHeight
+          : Math.round(entry.contentRect.height),
+      write: (height) => {
         stopInitialContainingBlockObserver();
-        updateHeight();
+        shellContainingBlockHeight = height;
+        shellContainingBlockHeightStale = false;
+        if (
+          Math.abs(height - Math.round(visualViewport.height)) > 1 ||
+          visualViewport.offsetTop > 1 ||
+          window.scrollY > 0
+        ) {
+          updateHeight();
+        }
       },
     });
   }

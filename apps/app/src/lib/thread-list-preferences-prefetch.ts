@@ -4,10 +4,18 @@ const THREAD_LIST_PREFS_PREFETCH_SYMBOL = Symbol.for(
   "bb.thread-list.preferencesPrefetch",
 );
 const ACTIVE_STATUSES = new Set(["running", "needs-configuration", "degraded"]);
+const PLUGIN_PANEL_PATH_PATTERN = /^\/plugins\/([^/]+)\/[^/]+(?:\/|$)/u;
+const SETTINGS_PLUGIN_PATH_PATTERN = /^\/settings\/plugins\/([^/]+)\/?$/u;
 
 interface PrefetchedPreferencesEntry {
   pluginId: string;
   promise: Promise<unknown>;
+}
+
+interface ActivePluginBundleInfo {
+  id: string;
+  jsUrl: string;
+  staticChunkUrls: string[];
 }
 
 type PrefetchHost = typeof globalThis & {
@@ -23,31 +31,117 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function hasActiveThreadListPlugin(doc: Document): boolean {
+function decodeRouteSegment(raw: string): string | null {
+  try {
+    const decoded = decodeURIComponent(raw).trim();
+    return decoded.length > 0 ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getBootPreloadRoutePluginId(pathname: string): string | null {
+  const panelMatch = PLUGIN_PANEL_PATH_PATTERN.exec(pathname);
+  if (panelMatch?.[1] !== undefined) {
+    return decodeRouteSegment(panelMatch[1]);
+  }
+  const settingsMatch = SETTINGS_PLUGIN_PATH_PATTERN.exec(pathname);
+  if (settingsMatch?.[1] !== undefined) {
+    return decodeRouteSegment(settingsMatch[1]);
+  }
+  return null;
+}
+
+function isSafeRelativeAssetUrl(url: string): boolean {
+  return url.startsWith("/") && !url.startsWith("//");
+}
+
+function readActivePluginBundles(
+  doc: Document,
+): Map<string, ActivePluginBundleInfo> {
+  const bundles = new Map<string, ActivePluginBundleInfo>();
   const element = doc.getElementById(APP_SHELL_PLUGIN_LIST_ID);
-  if (element === null) return false;
+  if (element === null) return bundles;
   let parsed: unknown;
   try {
     parsed = JSON.parse(element.textContent ?? "");
   } catch {
-    return false;
+    return bundles;
   }
-  if (!isRecord(parsed) || !Array.isArray(parsed.plugins)) return false;
+  if (!isRecord(parsed) || !Array.isArray(parsed.plugins)) return bundles;
   for (const plugin of parsed.plugins) {
-    if (!isRecord(plugin)) continue;
-    if (plugin.id !== THREAD_LIST_PLUGIN_ID) continue;
-    if (plugin.enabled !== true) return false;
+    if (!isRecord(plugin) || typeof plugin.id !== "string") continue;
+    if (plugin.enabled !== true) continue;
     if (
       typeof plugin.status !== "string" ||
       !ACTIVE_STATUSES.has(plugin.status)
     ) {
-      return false;
+      continue;
     }
     const app = plugin.app;
-    if (!isRecord(app) || !isRecord(app.bundle)) return false;
-    return app.bundle.compatible !== false;
+    if (!isRecord(app) || !isRecord(app.bundle)) continue;
+    if (app.bundle.compatible === false) continue;
+    const jsUrl = app.bundle.jsUrl;
+    if (typeof jsUrl !== "string" || !isSafeRelativeAssetUrl(jsUrl)) continue;
+    const staticChunkUrls = Array.isArray(app.bundle.staticChunkUrls)
+      ? app.bundle.staticChunkUrls.filter(
+          (url): url is string =>
+            typeof url === "string" && isSafeRelativeAssetUrl(url),
+        )
+      : [];
+    bundles.set(plugin.id, { id: plugin.id, jsUrl, staticChunkUrls });
   }
-  return false;
+  return bundles;
+}
+
+function appendScriptPreload(
+  doc: Document,
+  url: string,
+  lowPriority: boolean,
+): void {
+  if (doc.head === null) return;
+  for (const existing of doc.head.querySelectorAll("link[href]")) {
+    if (existing.getAttribute("href") === url) return;
+  }
+  const link = doc.createElement("link");
+  link.rel = "preload";
+  link.setAttribute("as", "script");
+  link.crossOrigin = "anonymous";
+  if (lowPriority) {
+    link.setAttribute("fetchpriority", "low");
+  }
+  link.href = url;
+  doc.head.appendChild(link);
+}
+
+export function prefetchPriorityBootPluginsFromAppShell(
+  pathname: string,
+  doc: Document | undefined = typeof document === "undefined"
+    ? undefined
+    : document,
+): string[] {
+  if (doc === undefined) return [];
+  const bundles = readActivePluginBundles(doc);
+  if (bundles.size === 0) return [];
+  const routePluginId = getBootPreloadRoutePluginId(pathname);
+  const targetIds =
+    routePluginId === null
+      ? [THREAD_LIST_PLUGIN_ID]
+      : [...new Set([routePluginId, THREAD_LIST_PLUGIN_ID])];
+  const preloaded: string[] = [];
+  const seen = new Set<string>();
+  for (const pluginId of targetIds) {
+    const bundle = bundles.get(pluginId);
+    if (bundle === undefined) continue;
+    const lowPriority = routePluginId !== null && pluginId !== routePluginId;
+    for (const url of [bundle.jsUrl, ...bundle.staticChunkUrls]) {
+      if (seen.has(url)) continue;
+      seen.add(url);
+      appendScriptPreload(doc, url, lowPriority);
+      preloaded.push(url);
+    }
+  }
+  return preloaded;
 }
 
 export function prefetchThreadListPreferencesFromAppShell(
@@ -61,7 +155,7 @@ export function prefetchThreadListPreferencesFromAppShell(
   if (doc === undefined || fetchImpl === undefined) return false;
   const host = globalThis as PrefetchHost;
   if (host[THREAD_LIST_PREFS_PREFETCH_SYMBOL] !== undefined) return false;
-  if (!hasActiveThreadListPlugin(doc)) return false;
+  if (!readActivePluginBundles(doc).has(THREAD_LIST_PLUGIN_ID)) return false;
 
   let request: Promise<Response>;
   try {

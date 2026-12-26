@@ -2,6 +2,8 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  getBootPreloadRoutePluginId,
+  prefetchPriorityBootPluginsFromAppShell,
   prefetchThreadListPreferencesFromAppShell,
   resetThreadListPreferencesPrefetchForTest,
 } from "./thread-list-preferences-prefetch";
@@ -17,7 +19,159 @@ function setShellPlugins(plugins: unknown): void {
 
 afterEach(() => {
   document.getElementById("bb-plugin-list")?.remove();
+  for (const link of document.head.querySelectorAll("link")) {
+    link.remove();
+  }
   resetThreadListPreferencesPrefetchForTest();
+});
+
+describe("prefetchPriorityBootPluginsFromAppShell", () => {
+  it("extracts route-owned plugin IDs for plugin panels and plugin settings", () => {
+    expect(getBootPreloadRoutePluginId("/")).toBeNull();
+    expect(getBootPreloadRoutePluginId("/threads/thr_1")).toBeNull();
+    expect(getBootPreloadRoutePluginId("/plugins/pipeline")).toBeNull();
+    expect(getBootPreloadRoutePluginId("/plugins/pipeline/board")).toBe(
+      "pipeline",
+    );
+    expect(getBootPreloadRoutePluginId("/settings/plugins/bb--git")).toBe(
+      "bb--git",
+    );
+  });
+
+  it("preloads only thread-list on root routes with script preload and omits composer", () => {
+    setShellPlugins([
+      {
+        id: "thread-list",
+        enabled: true,
+        status: "running",
+        app: {
+          hasApp: true,
+          bundle: {
+            compatible: true,
+            jsUrl: "/api/v1/plugin-app-assets/aaaa/app.js",
+            staticChunkUrls: [
+              "/api/v1/plugin-app-assets/aaaa/chunks/shared.js",
+            ],
+          },
+        },
+      },
+      {
+        id: "bb--composer",
+        enabled: true,
+        status: "running",
+        app: {
+          hasApp: true,
+          bundle: {
+            compatible: true,
+            jsUrl: "/api/v1/plugin-app-assets/comp/app.js",
+            staticChunkUrls: [],
+          },
+        },
+      },
+    ]);
+
+    const urls = prefetchPriorityBootPluginsFromAppShell("/", document);
+    expect(urls).toEqual([
+      "/api/v1/plugin-app-assets/aaaa/app.js",
+      "/api/v1/plugin-app-assets/aaaa/chunks/shared.js",
+    ]);
+
+    const links = Array.from(document.head.querySelectorAll("link"));
+    expect(links).toHaveLength(2);
+    expect(links[0]?.getAttribute("rel")).toBe("preload");
+    expect(links[0]?.getAttribute("as")).toBe("script");
+    expect(links[0]?.getAttribute("crossorigin")).toBe("anonymous");
+    expect(links[0]?.getAttribute("fetchpriority")).toBeNull();
+  });
+
+  it("prioritizes active route plugin ahead of low-priority thread-list on plugin routes", () => {
+    setShellPlugins([
+      {
+        id: "thread-list",
+        enabled: true,
+        status: "running",
+        app: {
+          hasApp: true,
+          bundle: {
+            compatible: true,
+            jsUrl: "/api/v1/plugin-app-assets/tl/app.js",
+            staticChunkUrls: [],
+          },
+        },
+      },
+      {
+        id: "pipeline",
+        enabled: true,
+        status: "running",
+        app: {
+          hasApp: true,
+          bundle: {
+            compatible: true,
+            jsUrl: "/api/v1/plugin-app-assets/pl/app.js",
+            staticChunkUrls: [],
+          },
+        },
+      },
+    ]);
+
+    const urls = prefetchPriorityBootPluginsFromAppShell(
+      "/plugins/pipeline/board",
+      document,
+    );
+    expect(urls).toEqual([
+      "/api/v1/plugin-app-assets/pl/app.js",
+      "/api/v1/plugin-app-assets/tl/app.js",
+    ]);
+
+    const links = Array.from(document.head.querySelectorAll("link"));
+    expect(links[0]?.getAttribute("href")).toBe(
+      "/api/v1/plugin-app-assets/pl/app.js",
+    );
+    expect(links[0]?.getAttribute("fetchpriority")).toBeNull();
+    expect(links[1]?.getAttribute("href")).toBe(
+      "/api/v1/plugin-app-assets/tl/app.js",
+    );
+    expect(links[1]?.getAttribute("fetchpriority")).toBe("low");
+  });
+
+  it("skips disabled, inactive, incompatible, and unsafe URLs", () => {
+    setShellPlugins([
+      {
+        id: "thread-list",
+        enabled: false,
+        status: "running",
+        app: {
+          hasApp: true,
+          bundle: {
+            compatible: true,
+            jsUrl: "/api/v1/plugin-app-assets/tl/app.js",
+            staticChunkUrls: [],
+          },
+        },
+      },
+      {
+        id: "pipeline",
+        enabled: true,
+        status: "running",
+        app: {
+          hasApp: true,
+          bundle: {
+            compatible: true,
+            jsUrl: "https://evil.example/app.js",
+            staticChunkUrls: [],
+          },
+        },
+      },
+    ]);
+
+    expect(
+      prefetchPriorityBootPluginsFromAppShell(
+        "/plugins/pipeline/board",
+        document,
+      ),
+    ).toEqual([]);
+    expect(document.head.querySelectorAll("link")).toHaveLength(0);
+  });
 });
 
 describe("prefetchThreadListPreferencesFromAppShell", () => {
@@ -27,7 +181,14 @@ describe("prefetchThreadListPreferencesFromAppShell", () => {
         id: "thread-list",
         enabled: true,
         status: "running",
-        app: { hasApp: true, bundle: { compatible: true } },
+        app: {
+          hasApp: true,
+          bundle: {
+            compatible: true,
+            jsUrl: "/api/v1/plugin-app-assets/tl/app.js",
+            staticChunkUrls: [],
+          },
+        },
       },
     ]);
     const fetchMock = vi.fn(
@@ -75,7 +236,14 @@ describe("prefetchThreadListPreferencesFromAppShell", () => {
         id: "thread-list",
         enabled: false,
         status: "running",
-        app: { hasApp: true, bundle: { compatible: true } },
+        app: {
+          hasApp: true,
+          bundle: {
+            compatible: true,
+            jsUrl: "/api/v1/plugin-app-assets/tl/app.js",
+            staticChunkUrls: [],
+          },
+        },
       },
     ]);
     expect(prefetchThreadListPreferencesFromAppShell(document, fetchMock)).toBe(
@@ -87,7 +255,14 @@ describe("prefetchThreadListPreferencesFromAppShell", () => {
         id: "thread-list",
         enabled: true,
         status: "starting",
-        app: { hasApp: true, bundle: { compatible: true } },
+        app: {
+          hasApp: true,
+          bundle: {
+            compatible: true,
+            jsUrl: "/api/v1/plugin-app-assets/tl/app.js",
+            staticChunkUrls: [],
+          },
+        },
       },
     ]);
     expect(prefetchThreadListPreferencesFromAppShell(document, fetchMock)).toBe(
