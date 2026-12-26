@@ -1,6 +1,8 @@
 import { createCoreComposerActions } from "@/lib/plugin-composer-handle";
 import { requestComposerFocus } from "@/lib/composer-focus-requests";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -9,17 +11,19 @@ import {
   useState,
   type CSSProperties,
 } from "react";
-import { useImmediateRouteNavigate } from "@/components/ui/app-route-anchor";
 import { usePrefersReducedMotion } from "@bb/shared-ui/hooks/use-media-query";
 import { Icon, type IconName } from "@bb/shared-ui/icon";
 import { cn } from "@bb/shared-ui/lib/utils";
-import { PluginNewThreadComposer } from "@/components/plugin/PluginNewThreadComposer";
-import { useCreateThread } from "@/hooks/mutations/thread-runtime-mutations";
 import { getPromptDraftAccessor } from "@/hooks/usePromptDraftStorage";
 import { ShowcaseFrame } from "./ShowcaseFrame";
 import type { ShowcaseArchetype, ShowcaseScenes } from "./showcase-archetype";
 import { accentInk, accentTint, neutral } from "./showcase-tokens";
-import { openThread } from "@/lib/split-layout/openThread";
+
+const LazyShowcaseHeroComposer = lazy(() =>
+  import("./ShowcaseHeroComposer").then((module) => ({
+    default: module.ShowcaseHeroComposer,
+  })),
+);
 
 const SLIDE_MS = 5000;
 
@@ -74,8 +78,6 @@ export function ShowcaseHeroCarousel({
   onComposingChange,
 }: ShowcaseHeroCarouselProps) {
   const reducedMotion = usePrefersReducedMotion();
-  const navigateRoute = useImmediateRouteNavigate();
-  const createThread = useCreateThread();
   const promptDraft = useMemo(
     () =>
       getPromptDraftAccessor({
@@ -288,33 +290,15 @@ export function ShowcaseHeroCarousel({
             )}
           >
             <div className="mx-auto w-full max-w-[44rem]">
-              <PluginNewThreadComposer
-                key={composerKey}
-                initialPrompt={composerSeed ?? undefined}
-                placeholder={composer.placeholder}
-                draftKey={composer.draftKey}
-                focusRequest={composerKey}
-                onSubmit={async (request) => {
-                  const thread = await createThread.mutateAsync({
-                    input: request.input,
-                    projectId: request.projectId,
-                    providerId: request.providerId,
-                    model: request.model,
-                    reasoningLevel: request.reasoningLevel,
-                    permissionMode: request.permissionMode,
-                    ...(request.serviceTier
-                      ? { serviceTier: request.serviceTier }
-                      : {}),
-                    executionInputSources: request.executionInputSources,
-                    environment: request.environment,
-                  });
-                  openThread({
-                    navigate: navigateRoute,
-                    projectId: thread.projectId ?? request.projectId,
-                    threadId: thread.id,
-                  });
-                }}
-              />
+              <Suspense fallback={null}>
+                <LazyShowcaseHeroComposer
+                  key={composerKey}
+                  initialPrompt={composerSeed ?? undefined}
+                  placeholder={composer.placeholder}
+                  draftKey={composer.draftKey}
+                  focusRequest={composerKey}
+                />
+              </Suspense>
             </div>
           </div>
         ) : null}

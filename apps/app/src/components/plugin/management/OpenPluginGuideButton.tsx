@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ActivityMotion } from "@bb/shared-ui/activity-motion";
 import { Button } from "@bb/shared-ui/button";
@@ -15,7 +15,13 @@ import {
   setPluginEnabled,
 } from "@/hooks/queries/plugin-settings-queries";
 import { pluginAdminErrorMessage } from "@/lib/plugin-admin-error";
-import { AddPluginDialog, type AddPluginInitial } from "./AddPluginDialog";
+import type { AddPluginInitial } from "./AddPluginDialog";
+
+const LazyAddPluginDialog = lazy(() =>
+  import("./AddPluginDialog").then((module) => ({
+    default: module.AddPluginDialog,
+  })),
+);
 
 const PLUGIN_GUIDE_ID = "plugin-api-docs";
 const PLUGIN_GUIDE_PATH = `/plugins/${PLUGIN_GUIDE_ID}/plugin-api`;
@@ -100,14 +106,18 @@ export function OpenPluginGuideButton() {
         />
         <span className="underline underline-offset-4">Plugin Guide</span>
       </Button>
-      <AddPluginDialog
-        open={installTarget !== null}
-        initial={installTarget}
-        onOpenChange={(isOpen) => {
-          if (!isOpen) setInstallTarget(null);
-        }}
-        onInstallStarted={(job) => setInstallJobId(job.id)}
-      />
+      {installTarget !== null ? (
+        <Suspense fallback={null}>
+          <LazyAddPluginDialog
+            open
+            initial={installTarget}
+            onOpenChange={(isOpen) => {
+              if (!isOpen) setInstallTarget(null);
+            }}
+            onInstallStarted={(job) => setInstallJobId(job.id)}
+          />
+        </Suspense>
+      ) : null}
     </>
   );
 }

@@ -29,6 +29,13 @@ import { toast as pluginToast } from "@/lib/plugin-sonner";
 import { isOfficialPlugin } from "@/lib/official-plugins";
 import { appQueryClient } from "./app-query-client";
 import {
+  getPluginFrontendDiagnostics,
+  publishPluginFrontendDiagnostics,
+  subscribePluginFrontendDiagnostics,
+  type PluginFrontendDiagnostic,
+  type PluginFrontendFailure,
+} from "./plugin-frontend-diagnostics";
+import {
   setServerPluginsStarting,
   setPluginFrontendReconcilePending,
   setPluginFrontendLoadFailed,
@@ -130,39 +137,11 @@ type PluginFrontendRecord =
       sdkVersion: string;
     };
 
-interface PluginFrontendFailure {
-  phase: "load" | "setup" | "mount" | "dispose";
-  message: string;
-  scriptId: string | null;
-}
-
-interface PluginFrontendActiveGenerationDiagnostic {
-  generation: number;
-  hash: string;
-  contentScriptIds: readonly string[];
-}
-
-export type PluginFrontendDiagnostic =
-  | {
-      pluginId: string;
-      status: "active";
-      active: PluginFrontendActiveGenerationDiagnostic;
-      lastFailure: PluginFrontendFailure | null;
-    }
-  | {
-      pluginId: string;
-      status: "failed";
-      active: PluginFrontendActiveGenerationDiagnostic | null;
-      lastFailure: PluginFrontendFailure;
-    }
-  | {
-      pluginId: string;
-      status: "needs-update";
-      active: PluginFrontendActiveGenerationDiagnostic | null;
-      sdkMajor: number;
-      sdkVersion: string;
-      lastFailure: null;
-    };
+export {
+  getPluginFrontendDiagnostics,
+  subscribePluginFrontendDiagnostics,
+  type PluginFrontendDiagnostic,
+};
 
 interface PluginFrontendLoaderDeps {
   importModule: (url: string) => Promise<unknown>;
@@ -1120,9 +1099,6 @@ export function createPluginFrontendReconcileScheduler(args: {
 
 const state = createPluginFrontendReconcileState();
 let bootPromise: Promise<void> | null = null;
-let browserDiagnosticsSnapshot: ReadonlyMap<string, PluginFrontendDiagnostic> =
-  new Map();
-const browserDiagnosticsListeners = new Set<() => void>();
 
 function publishLoadFailed(): void {
   setPluginFrontendLoadFailed(
@@ -1131,9 +1107,8 @@ function publishLoadFailed(): void {
 }
 
 function publishBrowserDiagnostics(): void {
-  browserDiagnosticsSnapshot = new Map(state.diagnostics);
   publishLoadFailed();
-  for (const listener of browserDiagnosticsListeners) listener();
+  publishPluginFrontendDiagnostics(state.diagnostics);
 }
 
 const PLUGIN_SLOT_BATCH_MAX_HOLD_MS = 150;
@@ -1164,22 +1139,6 @@ const browserReconcileDeps: PluginFrontendReconcileDeps = {
   warn: (message) => console.warn(message),
   diagnosticsChanged: publishBrowserDiagnostics,
 };
-
-export function getPluginFrontendDiagnostics(): ReadonlyMap<
-  string,
-  PluginFrontendDiagnostic
-> {
-  return browserDiagnosticsSnapshot;
-}
-
-export function subscribePluginFrontendDiagnostics(
-  listener: () => void,
-): () => void {
-  browserDiagnosticsListeners.add(listener);
-  return () => {
-    browserDiagnosticsListeners.delete(listener);
-  };
-}
 
 interface PluginFrontendPageLifecycleDeps {
   restore: () => void;

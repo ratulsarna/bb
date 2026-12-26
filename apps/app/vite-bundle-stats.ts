@@ -42,6 +42,16 @@ const MEASURED_ROUTE_CLOSURES: Record<string, readonly string[]> = {
     "/src/views/SplitWorkspaceRoute.tsx",
     "/src/views/RootComposeView.tsx",
   ],
+  SettingsPage: [
+    "/src/views/SettingsView.tsx",
+    "/src/components/settings/GeneralSettingsTab.tsx",
+  ],
+  SettingsPluginDetailPage: [
+    "/src/views/SettingsView.tsx",
+    "/src/views/PluginDetailPaneView.tsx",
+  ],
+  ToolsPage: ["/src/views/ToolsView.tsx"],
+  SidebarUpdatesBadge: ["/src/components/sidebar/SidebarUpdatesBadge.tsx"],
 };
 
 export interface BundleStatsChunkInput {

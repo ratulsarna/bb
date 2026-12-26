@@ -8,7 +8,7 @@ import {
   pluginIsLocalSource,
   pluginRemovalDescription,
   pluginRemovalLabel,
-} from "@/components/tools/PluginDetail";
+} from "@/components/tools/plugin-removal";
 import { pluginToast } from "@/components/plugin/PluginNotificationDescription";
 import { pluginAdminErrorMessage } from "@/lib/plugin-admin-error";
 import {

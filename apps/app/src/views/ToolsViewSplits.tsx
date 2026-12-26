@@ -11,7 +11,9 @@ export const LazyPluginsView = defineSplit<{ detailKey?: string }>({
 export const LazyPluginDetailPaneView = defineSplit<{ pluginId: string }>({
   id: "plugin-detail-pane-view",
   load: () =>
-    import("./ToolsView").then((module) => module.PluginDetailPaneView),
+    import("./PluginDetailPaneView").then(
+      (module) => module.PluginDetailPaneView,
+    ),
   loading: () => null,
   tier: "intent",
 });
