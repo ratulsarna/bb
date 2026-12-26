@@ -22,31 +22,47 @@ import * as classVarianceAuthority from "class-variance-authority";
 import * as sharedUiIcon from "@bb/shared-ui/icon";
 import { createDebouncedCallbackScheduler } from "@bb/domain";
 import { isCancelledError, type QueryClient } from "@tanstack/react-query";
+import { z } from "zod";
 import { markPluginShellSummaryStale } from "@/hooks/cache-owners/plugin-cache-owner";
 import { pluginShellSummaryQueryOptions } from "@/hooks/queries/plugin-shell-summary-queries";
 import { isPluginAccessDenied } from "@/lib/plugin-shell-access";
 import { toast as pluginToast } from "@/lib/plugin-sonner";
 import { isOfficialPlugin } from "@/lib/official-plugins";
 import { appQueryClient } from "./app-query-client";
+import { createLastKnownCache } from "./last-known-cache";
 import {
   setServerPluginsStarting,
   setPluginFrontendReconcilePending,
   setPluginFrontendLoadFailed,
 } from "./plugin-frontend-boot-state";
+import { requestBrowserIdle } from "./plugin-frontend-boot-schedule";
 import type {
   PluginContentScriptDisposer,
   PluginContentScriptRegistration,
   PluginSdkApp,
 } from "@get-bb/plugin-sdk";
+import { getCollectedSidebarFooterItems } from "@get-bb/plugin-sdk/internal/plugin-app-collector";
 import { normalizePluginThreadRowStatus } from "@get-bb/plugin-sdk/internal/composer-customization-validation";
 import { resetCrashedPluginSlots } from "@/components/plugin/PluginSlotMount";
 import { runWithPluginDomIsolationAsync } from "./foreign-dom-mutation-guard";
 import {
   applyPluginCss,
   prefetchPluginCss,
+  preloadRegisteredPluginCss,
   retainPluginCss,
+  type ApplyPluginCssOptions,
 } from "./plugin-css";
-import { frontendPriorityPluginIds } from "./plugin-surface-providers";
+import { readLastKnownPluginNavPanelChrome } from "./plugin-nav-panel-chrome";
+import {
+  expectedComposerProviderId,
+  frontendPriorityPluginIds,
+  isComposerPriorityPathname,
+} from "./plugin-surface-providers";
+import {
+  getRouteOwnerPluginId,
+  getThreadRouteThreadId,
+  SETTINGS_ROUTE_PATH,
+} from "./route-paths";
 import { prefetchPluginModule } from "./plugin-module-preload";
 import {
   collectPluginAppRegistrations,
@@ -69,7 +85,6 @@ import {
   type RestoredLazyPart,
 } from "./restored-lazy-parts";
 import { readStoredPanelTabs } from "./fixed-panel-tabs-state";
-import { preloadPluginSdkMembers } from "@/components/plugin/lazy-sdk-components";
 import { whenScreenPainted } from "./screen-paint";
 import {
   pluginSdkAppImplementation,
@@ -110,6 +125,13 @@ export interface PluginFrontendCandidate {
   pluginId: string;
   bundle: PluginFrontendBundle;
 }
+
+interface PluginFrontendCandidateMeta {
+  provenance: "builtin" | "direct" | "catalog";
+  hasSettings: boolean;
+}
+
+const pluginCandidateMetaById = new Map<string, PluginFrontendCandidateMeta>();
 
 export interface PluginFrontendCandidates {
   candidates: PluginFrontendCandidate[];
@@ -352,6 +374,10 @@ export async function fetchFrontendCandidates(
     }
     const bundle = plugin.app.bundle;
     if (bundle === null) continue;
+    pluginCandidateMetaById.set(plugin.id, {
+      provenance: plugin.provenance,
+      hasSettings: plugin.hasSettings,
+    });
     candidates.push({ pluginId: plugin.id, bundle });
   }
   setPluginLogoUrls(logoUrls);
@@ -371,6 +397,175 @@ export { applyPluginCss } from "./plugin-css";
 
 const PLUGIN_FRONTEND_LOAD_CONCURRENCY = 3;
 const PLUGIN_FRONTEND_DOWNLOAD_AHEAD = 3;
+
+const BUILTIN_DEFERRED_PLUGIN_IDS = new Set([
+  "account-pool",
+  "agent-annotations",
+  "ask-user-question",
+  "bb-account",
+  "bb-guide",
+  "bb--git",
+  "bb--github-star",
+  "bb--harness",
+  "bb--mcp-gateway",
+  "bb--prompt-library",
+  "bb--tailscale",
+  "browser-automation",
+  "bulk-reply",
+  "concurrency-limit",
+  "connect",
+  "drafts",
+  "inline-vis",
+  "keep-awake",
+  "memory",
+  "monaco-editor",
+  "pdf-preview",
+  "push-notifications",
+  "scheduled-send",
+  "secrets",
+  "side-chat",
+  "workflows",
+]);
+
+const pluginBootTierCache = createLastKnownCache({
+  prefix: "bb.plugin-boot-tiers",
+  version: "1",
+  schema: z.object({
+    chrome: z.array(z.string()),
+    deferred: z.array(z.string()),
+  }),
+});
+const BOOT_TIER_CACHE_KEY = pluginBootTierCache.key("all");
+
+function isSettingsPathname(pathname: string): boolean {
+  return (
+    pathname === SETTINGS_ROUTE_PATH ||
+    pathname.startsWith(`${SETTINGS_ROUTE_PATH}/`)
+  );
+}
+
+function hasSidebarFooterRegistrations(
+  collected: PluginRegistrationSet,
+): boolean {
+  return (
+    (getCollectedSidebarFooterItems(collected)?.length ?? 0) > 0 ||
+    collected.sidebarFooterActions.length > 0 ||
+    (collected.experimentalSidebarFooterItems?.length ?? 0) > 0
+  );
+}
+
+export function hasShellChromeRegistrations(
+  collected: PluginRegistrationSet,
+): boolean {
+  return (
+    collected.navPanels.some(
+      (panel) => panel.experimental_hideFromNavigation !== true,
+    ) ||
+    hasSidebarFooterRegistrations(collected) ||
+    collected.homepageSections.length > 0 ||
+    (collected.threadLists?.length ?? 0) > 0 ||
+    (collected.experimentalSidebarNavigations?.length ?? 0) > 0 ||
+    (collected.composers?.length ?? 0) > 0 ||
+    (collected.threadRowMetadata?.length ?? 0) > 0 ||
+    (collected.composerCustomizations?.length ?? 0) > 0
+  );
+}
+
+function hasImmediateCssRegistrations(
+  collected: ReturnType<typeof collectPluginAppRegistrations>,
+): boolean {
+  return (
+    collected.contentScripts.length > 0 ||
+    collected.homepageSections.length > 0 ||
+    hasSidebarFooterRegistrations(collected) ||
+    (collected.threadLists?.length ?? 0) > 0 ||
+    (collected.experimentalSidebarNavigations?.length ?? 0) > 0 ||
+    (collected.composers?.length ?? 0) > 0 ||
+    (collected.threadRowMetadata?.length ?? 0) > 0
+  );
+}
+
+function rememberPluginBootTier(
+  pluginId: string,
+  hasShellChrome: boolean,
+): void {
+  const existing = pluginBootTierCache.read(BOOT_TIER_CACHE_KEY) ?? {
+    chrome: [],
+    deferred: [],
+  };
+  const chrome = new Set(existing.chrome);
+  const deferred = new Set(existing.deferred);
+  const prevChrome = chrome.has(pluginId);
+  const prevDeferred = deferred.has(pluginId);
+  if (hasShellChrome) {
+    chrome.add(pluginId);
+    deferred.delete(pluginId);
+  } else {
+    deferred.add(pluginId);
+    chrome.delete(pluginId);
+  }
+  if (
+    chrome.has(pluginId) === prevChrome &&
+    deferred.has(pluginId) === prevDeferred
+  ) {
+    return;
+  }
+  pluginBootTierCache.write(BOOT_TIER_CACHE_KEY, {
+    chrome: [...chrome].sort(),
+    deferred: [...deferred].sort(),
+  });
+}
+
+export function isDeferredPluginFrontendCandidate(
+  candidate: PluginFrontendCandidate,
+  pathname: string,
+  meta:
+    | Partial<PluginFrontendCandidateMeta>
+    | undefined = pluginCandidateMetaById.get(candidate.pluginId),
+): boolean {
+  const { pluginId } = candidate;
+  if (frontendPriorityPluginIds(pathname).includes(pluginId)) return false;
+  if (
+    restoredLazyParts(pathname, readStoredPanelTabs).some((part) =>
+      namesPlugin(part, pluginId),
+    )
+  ) {
+    return false;
+  }
+  const composerProviderId = expectedComposerProviderId();
+  if (
+    composerProviderId !== null &&
+    pluginId === composerProviderId &&
+    !isComposerPriorityPathname(pathname)
+  ) {
+    return true;
+  }
+  if (isSettingsPathname(pathname) && meta?.hasSettings === true) {
+    return false;
+  }
+  if (
+    readLastKnownPluginNavPanelChrome().some(
+      (entry) => entry.pluginId === pluginId,
+    )
+  ) {
+    return false;
+  }
+  const cached = pluginBootTierCache.read(BOOT_TIER_CACHE_KEY);
+  if (cached !== null) {
+    if (cached.chrome.includes(pluginId)) return false;
+    if (cached.deferred.includes(pluginId)) return true;
+  }
+  if (pluginId.startsWith("provider-") || pluginId.startsWith("environment-")) {
+    return true;
+  }
+  if (
+    meta?.provenance === "builtin" &&
+    BUILTIN_DEFERRED_PLUGIN_IDS.has(pluginId)
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export function orderPluginFrontendCandidates(
   candidates: readonly PluginFrontendCandidate[],
@@ -410,6 +605,13 @@ function appendPluginImportRetry(url: string, retryCount: number): string {
   return `${url}${url.includes("?") ? "&" : "?"}bb_retry=${retryCount}`;
 }
 
+interface DeferredPluginQueueState {
+  pending: PluginFrontendCandidate[];
+  urgentIds: Set<string>;
+  flushAll: boolean;
+  wake: (() => void) | null;
+}
+
 interface PluginFrontendReconcileState {
   records: Map<string, PluginFrontendRecord>;
   appliedHashes: Map<string, string>;
@@ -419,6 +621,7 @@ interface PluginFrontendReconcileState {
   pendingControllers: Map<string, AbortController>;
   pendingStatusOwners: Map<string, symbol>;
   diagnostics: Map<string, PluginFrontendDiagnostic>;
+  deferredQueue: DeferredPluginQueueState | null;
   discarded: boolean;
 }
 
@@ -432,15 +635,73 @@ export function createPluginFrontendReconcileState(): PluginFrontendReconcileSta
     pendingControllers: new Map(),
     pendingStatusOwners: new Map(),
     diagnostics: new Map(),
+    deferredQueue: null,
     discarded: false,
   };
+}
+
+export function promoteDeferredPluginFrontends(
+  reconcileState: PluginFrontendReconcileState,
+  options: {
+    pluginIds?: readonly string[];
+    promoteSettings?: boolean;
+    promoteAll?: boolean;
+    preloadRegisteredCss?: (pluginId: string) => void;
+  },
+): void {
+  const {
+    pluginIds = [],
+    promoteSettings = false,
+    promoteAll = false,
+  } = options;
+  for (const pluginId of pluginIds) {
+    options.preloadRegisteredCss?.(pluginId);
+  }
+  const queue = reconcileState.deferredQueue;
+  if (queue === null) return;
+  let woke = false;
+  if (promoteAll) {
+    queue.flushAll = true;
+    woke = true;
+  }
+  const toFront = new Set<string>(pluginIds);
+  if (promoteSettings) {
+    for (const candidate of queue.pending) {
+      if (
+        pluginCandidateMetaById.get(candidate.pluginId)?.hasSettings === true
+      ) {
+        toFront.add(candidate.pluginId);
+      }
+    }
+  }
+  if (toFront.size > 0) {
+    const promoted: PluginFrontendCandidate[] = [];
+    const remaining: PluginFrontendCandidate[] = [];
+    for (const candidate of queue.pending) {
+      if (toFront.has(candidate.pluginId)) {
+        queue.urgentIds.add(candidate.pluginId);
+        promoted.push(candidate);
+        woke = true;
+      } else {
+        remaining.push(candidate);
+      }
+    }
+    if (promoted.length > 0) {
+      queue.pending = [...promoted, ...remaining];
+    }
+  }
+  if (woke) queue.wake?.();
 }
 
 export interface PluginFrontendReconcileDeps {
   fetchCandidates: () => Promise<PluginFrontendCandidates>;
   importModule: (url: string) => Promise<unknown>;
   importRetryDelaysMs: readonly number[];
-  applyCss: (pluginId: string, url: string | null) => void | Promise<void>;
+  applyCss: (
+    pluginId: string,
+    url: string | null,
+    options?: ApplyPluginCssOptions,
+  ) => void | Promise<void>;
   prefetchCss: (url: string) => void;
   prefetchModule: (url: string) => void;
   retainCss: (pluginId: string) => () => void;
@@ -458,6 +719,13 @@ export interface PluginFrontendReconcileDeps {
   priorityPluginIds: () => readonly string[];
   restoredLazyParts: () => readonly RestoredLazyPart[];
   whenScreenPainted: () => Promise<void>;
+  isDeferredCandidate?: (candidate: PluginFrontendCandidate) => boolean;
+  scheduleDeferred?: (callback: () => void, isFirstTurn: boolean) => () => void;
+  onPluginRegistered?: (
+    pluginId: string,
+    registrations: PluginRegistrationSet,
+  ) => void;
+  preloadRegisteredCss?: (pluginId: string, speculative?: boolean) => void;
   mountTimeoutMs?: number;
   cssReadyTimeoutMs?: number;
   diagnosticsChanged?: () => void;
@@ -674,9 +942,14 @@ async function applyCssBeforePublish(
   pluginId: string,
   url: string | null,
   deps: PluginFrontendReconcileDeps,
+  preload = true,
 ): Promise<void> {
-  const applied = Promise.resolve(deps.applyCss(pluginId, url));
-  if (url === null) {
+  const applied = Promise.resolve(
+    url === null || preload
+      ? deps.applyCss(pluginId, url)
+      : deps.applyCss(pluginId, url, { preload: false }),
+  );
+  if (url === null || !preload) {
     await applied;
     return;
   }
@@ -790,6 +1063,30 @@ export async function reconcilePluginFrontends(
   }
 }
 
+function waitForDeferredTurn(
+  queue: DeferredPluginQueueState,
+  scheduleDeferred:
+    | ((callback: () => void, isFirstTurn: boolean) => () => void)
+    | undefined,
+  isFirstTurn: boolean,
+): Promise<void> {
+  if (scheduleDeferred === undefined) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    let cancel: (() => void) | null = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (queue.wake === finish) queue.wake = null;
+      cancel?.();
+      cancel = null;
+      resolve();
+    };
+    queue.wake = finish;
+    cancel = scheduleDeferred(finish, isFirstTurn);
+  });
+}
+
 async function reconcileCandidates(
   candidates: readonly PluginFrontendCandidate[],
   state: PluginFrontendReconcileState,
@@ -797,7 +1094,25 @@ async function reconcileCandidates(
   priorityLoaded: () => void,
 ): Promise<void> {
   const priorityPluginIds = deps.priorityPluginIds();
-  const ordered = orderPluginFrontendCandidates(candidates, priorityPluginIds);
+  const isDeferred = deps.isDeferredCandidate;
+  const eagerCandidates: PluginFrontendCandidate[] = [];
+  const deferredCandidates: PluginFrontendCandidate[] = [];
+  for (const candidate of candidates) {
+    if (
+      isDeferred !== undefined &&
+      !priorityPluginIds.includes(candidate.pluginId) &&
+      !isCandidateApplied(candidate, state) &&
+      isDeferred(candidate)
+    ) {
+      deferredCandidates.push(candidate);
+    } else {
+      eagerCandidates.push(candidate);
+    }
+  }
+  const ordered = orderPluginFrontendCandidates(
+    eagerCandidates,
+    priorityPluginIds,
+  );
   let pendingPriority = ordered.filter((candidate) =>
     priorityPluginIds.includes(candidate.pluginId),
   ).length;
@@ -824,26 +1139,102 @@ async function reconcileCandidates(
     }
   };
   if (pendingPriority === 0) priorityLoaded();
-  await runWithConcurrencyLimit(
-    ordered,
-    PLUGIN_FRONTEND_LOAD_CONCURRENCY,
-    async (candidate, index) => {
-      if (!priorityPluginIds.includes(candidate.pluginId)) {
-        await deps.whenScreenPainted();
-      }
-      untaken = index + 1;
-      prefetchAhead();
-      try {
-        await reconcileCandidate(candidate, state, deps);
-      } finally {
-        deps.settlePluginLoad(candidate.pluginId);
-        if (priorityPluginIds.includes(candidate.pluginId)) {
-          pendingPriority -= 1;
-          if (pendingPriority === 0) priorityLoaded();
+  if (ordered.length > 0) {
+    await runWithConcurrencyLimit(
+      ordered,
+      PLUGIN_FRONTEND_LOAD_CONCURRENCY,
+      async (candidate, index) => {
+        if (!priorityPluginIds.includes(candidate.pluginId)) {
+          await deps.whenScreenPainted();
+        }
+        untaken = index + 1;
+        prefetchAhead();
+        try {
+          await reconcileCandidate(candidate, state, deps);
+        } finally {
+          deps.settlePluginLoad(candidate.pluginId);
+          if (priorityPluginIds.includes(candidate.pluginId)) {
+            pendingPriority -= 1;
+            if (pendingPriority === 0) priorityLoaded();
+          }
+        }
+      },
+    );
+  }
+  if (deferredCandidates.length === 0 || state.discarded) {
+    if (!state.discarded && deps.preloadRegisteredCss !== undefined) {
+      for (const candidate of ordered) {
+        if (
+          !priorityPluginIds.includes(candidate.pluginId) &&
+          candidate.bundle.cssUrl !== null
+        ) {
+          deps.preloadRegisteredCss(candidate.pluginId, true);
         }
       }
-    },
-  );
+    }
+    return;
+  }
+  priorityLoaded();
+  await deps.whenScreenPainted();
+  if (state.discarded) return;
+  const queue: DeferredPluginQueueState = {
+    pending: [...deferredCandidates].sort(
+      (left, right) => left.bundle.jsBytes - right.bundle.jsBytes,
+    ),
+    urgentIds: new Set(),
+    flushAll: false,
+    wake: null,
+  };
+  state.deferredQueue = queue;
+  let isFirstDeferredTurn = true;
+  let warmedEagerNavCss = false;
+  const warmEagerNavCss = () => {
+    if (warmedEagerNavCss || deps.preloadRegisteredCss === undefined) return;
+    warmedEagerNavCss = true;
+    for (const candidate of ordered) {
+      if (
+        !priorityPluginIds.includes(candidate.pluginId) &&
+        candidate.bundle.cssUrl !== null
+      ) {
+        deps.preloadRegisteredCss(candidate.pluginId, true);
+      }
+    }
+  };
+  try {
+    while (queue.pending.length > 0 && !state.discarded) {
+      const next = queue.pending[0]!;
+      const isUrgent =
+        queue.flushAll ||
+        queue.urgentIds.has(next.pluginId) ||
+        deps.priorityPluginIds().includes(next.pluginId);
+      if (!isUrgent) {
+        await waitForDeferredTurn(
+          queue,
+          deps.scheduleDeferred,
+          isFirstDeferredTurn,
+        );
+        isFirstDeferredTurn = false;
+        if (state.discarded) break;
+        warmEagerNavCss();
+      } else {
+        isFirstDeferredTurn = false;
+      }
+      const candidate = queue.pending.shift();
+      if (candidate === undefined) break;
+      const promoted =
+        queue.urgentIds.delete(candidate.pluginId) ||
+        deps.priorityPluginIds().includes(candidate.pluginId);
+      try {
+        await reconcileCandidate(candidate, state, deps, promoted);
+      } finally {
+        deps.settlePluginLoad(candidate.pluginId);
+        if (promoted) deps.flushSlotBatch();
+      }
+    }
+  } finally {
+    queue.wake = null;
+    if (state.deferredQueue === queue) state.deferredQueue = null;
+  }
 }
 
 function isCandidateApplied(
@@ -885,6 +1276,7 @@ async function reconcileCandidate(
   candidate: PluginFrontendCandidate,
   state: PluginFrontendReconcileState,
   deps: PluginFrontendReconcileDeps,
+  promoted = false,
 ): Promise<void> {
   const pluginId = candidate.pluginId;
   if (isCandidateApplied(candidate, state)) return;
@@ -914,7 +1306,9 @@ async function reconcileCandidate(
         warn: deps.warn,
       },
     );
-  if (candidate.bundle.cssUrl !== null)
+  const isPriorityAtStart =
+    promoted || deps.priorityPluginIds().includes(pluginId);
+  if (candidate.bundle.cssUrl !== null && isPriorityAtStart)
     deps.prefetchCss(candidate.bundle.cssUrl);
   const restoredParts = deps.restoredLazyParts();
   if (restoredParts.some((part) => namesPlugin(part, pluginId))) {
@@ -998,7 +1392,18 @@ async function reconcileCandidate(
   );
   const generation = (state.generationByPluginId.get(pluginId) ?? 0) + 1;
   state.generationByPluginId.set(pluginId, generation);
-  await applyCssBeforePublish(pluginId, candidate.bundle.cssUrl, deps);
+  const shouldPreloadCss =
+    isPriorityAtStart ||
+    deps.priorityPluginIds().includes(pluginId) ||
+    state.activeGenerations.has(pluginId) ||
+    restoredParts.some((part) => namesPlugin(part, pluginId)) ||
+    hasImmediateCssRegistrations(collected);
+  await applyCssBeforePublish(
+    pluginId,
+    candidate.bundle.cssUrl,
+    deps,
+    shouldPreloadCss,
+  );
   if (restoredPage !== null) await restoredPage;
   const replacesActiveGeneration = state.activeGenerations.has(pluginId);
   const cssRelease =
@@ -1057,7 +1462,11 @@ async function reconcileCandidate(
 
   state.activeGenerations.set(pluginId, activationResult.activation);
   deps.setRegistrations(pluginId, collected);
-  if (replacesActiveGeneration) deps.flushSlotBatch();
+  deps.onPluginRegistered?.(pluginId, collected);
+  const ownsRestoredPage = restoredParts.some(
+    (part) => holdsPage(part) && namesPlugin(part, pluginId),
+  );
+  if (replacesActiveGeneration || ownsRestoredPage) deps.flushSlotBatch();
   state.records.set(pluginId, record);
   state.appliedHashes.set(pluginId, candidate.bundle.hash);
   publishDiagnostic(state, deps, {
@@ -1078,6 +1487,7 @@ export function discardPluginFrontends(
 ): void {
   if (state.discarded) return;
   state.discarded = true;
+  state.deferredQueue?.wake?.();
   for (const controller of state.pendingControllers.values()) {
     controller.abort();
   }
@@ -1140,6 +1550,45 @@ const PLUGIN_SLOT_BATCH_MAX_HOLD_MS = 150;
 
 const PLUGIN_FRONTEND_IMPORT_RETRY_DELAYS_MS = [500, 2_000];
 
+const DEFERRED_INITIAL_GRACE_MS = 400;
+
+function scheduleBrowserDeferredTurn(
+  callback: () => void,
+  isFirstTurn: boolean,
+): () => void {
+  let cancelled = false;
+  let cancelIdle: (() => void) | null = null;
+  let frameId: number | null = null;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  const scheduleIdle = () => {
+    if (cancelled) return;
+    frameId = window.requestAnimationFrame(() => {
+      frameId = null;
+      if (cancelled) return;
+      cancelIdle = requestBrowserIdle(() => {
+        cancelIdle = null;
+        if (cancelled) return;
+        callback();
+      });
+    });
+  };
+  if (isFirstTurn) {
+    timerId = setTimeout(() => {
+      timerId = null;
+      scheduleIdle();
+    }, DEFERRED_INITIAL_GRACE_MS);
+  } else {
+    scheduleIdle();
+  }
+  return () => {
+    cancelled = true;
+    if (timerId !== null) clearTimeout(timerId);
+    if (frameId !== null) window.cancelAnimationFrame(frameId);
+    cancelIdle?.();
+    cancelIdle = null;
+  };
+}
+
 const browserReconcileDeps: PluginFrontendReconcileDeps = {
   fetchCandidates: () =>
     fetchFrontendCandidates(appQueryClient, "await-refresh"),
@@ -1153,6 +1602,16 @@ const browserReconcileDeps: PluginFrontendReconcileDeps = {
   restoredLazyParts: () =>
     restoredLazyParts(window.location.pathname, readStoredPanelTabs),
   whenScreenPainted: whenScreenPainted,
+  isDeferredCandidate: (candidate) =>
+    isDeferredPluginFrontendCandidate(candidate, window.location.pathname),
+  scheduleDeferred: scheduleBrowserDeferredTurn,
+  onPluginRegistered: (pluginId, registrations) => {
+    rememberPluginBootTier(
+      pluginId,
+      hasShellChromeRegistrations(registrations),
+    );
+  },
+  preloadRegisteredCss: preloadRegisteredPluginCss,
   resetCrashedSlots: resetCrashedPluginSlots,
   setRegistrations: setPluginSlotRegistrations,
   removeRegistrations: removePluginSlotRegistrations,
@@ -1204,17 +1663,143 @@ export function createPluginFrontendPageLifecycle(
   };
 }
 
-let pageLifecycleListenersInstalled = false;
+export function promoteComposerPluginFrontend(): void {
+  const composerProviderId = expectedComposerProviderId();
+  if (composerProviderId === null) return;
+  promoteDeferredPluginFrontends(state, {
+    pluginIds: [composerProviderId],
+    preloadRegisteredCss: preloadRegisteredPluginCss,
+  });
+}
+
+export function promotePluginFrontendsForPathname(pathname: string): void {
+  const routeOwner = getRouteOwnerPluginId(pathname);
+  const composerProviderId = isComposerPriorityPathname(pathname)
+    ? expectedComposerProviderId()
+    : null;
+  const restoredIds = restoredLazyParts(pathname, readStoredPanelTabs).flatMap(
+    (part) => (part.kind === "info-tab" ? [] : [part.pluginId]),
+  );
+  const pluginIds = [
+    ...new Set([
+      ...(routeOwner === null ? [] : [routeOwner]),
+      ...(composerProviderId === null ? [] : [composerProviderId]),
+      ...restoredIds,
+    ]),
+  ];
+  promoteDeferredPluginFrontends(state, {
+    pluginIds,
+    promoteSettings: isSettingsPathname(pathname),
+    promoteAll: getThreadRouteThreadId(pathname) !== null,
+    preloadRegisteredCss: preloadRegisteredPluginCss,
+  });
+}
+
+type HistoryMethodKey = "pushState" | "replaceState";
+
+function wrapHistoryMethod(
+  history: History,
+  method: HistoryMethodKey,
+  onAfterCall: () => void,
+): () => void {
+  const previous = history[method];
+  const hadOwnProperty = Object.prototype.hasOwnProperty.call(history, method);
+  let active = true;
+  const wrapped: History[HistoryMethodKey] = function (
+    this: History,
+    ...args: Parameters<History[HistoryMethodKey]>
+  ) {
+    const result = Reflect.apply(previous, this, args);
+    if (active) {
+      try {
+        onAfterCall();
+      } catch {}
+    }
+    return result;
+  };
+  history[method] = wrapped;
+  return () => {
+    if (!active) return;
+    active = false;
+    if (history[method] !== wrapped) return;
+    if (
+      !hadOwnProperty &&
+      previous === Object.getPrototypeOf(history)?.[method]
+    ) {
+      delete (history as Partial<Record<HistoryMethodKey, unknown>>)[method];
+    } else {
+      history[method] = previous;
+    }
+  };
+}
+
+export function installPluginFrontendNavigationObserver(
+  targetWindow: Window,
+  onPathnameChange: (pathname: string) => void,
+): () => void {
+  let active = true;
+  let lastPathname = targetWindow.location.pathname;
+  const onPathnameMaybeChanged = () => {
+    if (!active) return;
+    const nextPathname = targetWindow.location.pathname;
+    if (nextPathname === lastPathname) return;
+    lastPathname = nextPathname;
+    onPathnameChange(nextPathname);
+  };
+  targetWindow.addEventListener("popstate", onPathnameMaybeChanged);
+  const unwrapPushState = wrapHistoryMethod(
+    targetWindow.history,
+    "pushState",
+    onPathnameMaybeChanged,
+  );
+  const unwrapReplaceState = wrapHistoryMethod(
+    targetWindow.history,
+    "replaceState",
+    onPathnameMaybeChanged,
+  );
+  return () => {
+    if (!active) return;
+    active = false;
+    targetWindow.removeEventListener("popstate", onPathnameMaybeChanged);
+    unwrapPushState();
+    unwrapReplaceState();
+  };
+}
+
+let disposePageLifecycle: (() => void) | null = null;
+
+export function uninstallPluginFrontendPageLifecycle(): void {
+  disposePageLifecycle?.();
+  disposePageLifecycle = null;
+}
 
 function installPluginFrontendPageLifecycle(): void {
-  if (pageLifecycleListenersInstalled) return;
-  pageLifecycleListenersInstalled = true;
+  if (disposePageLifecycle !== null) return;
   const lifecycle = createPluginFrontendPageLifecycle({
     restore: () => schedulePluginFrontendReconcile(),
     discard: () => discardPluginFrontends(state, browserReconcileDeps),
   });
-  window.addEventListener("pagehide", (event) => lifecycle.onPageHide(event));
-  window.addEventListener("pageshow", (event) => lifecycle.onPageShow(event));
+  const onPageHide = (event: PageTransitionEvent) =>
+    lifecycle.onPageHide(event);
+  const onPageShow = (event: PageTransitionEvent) =>
+    lifecycle.onPageShow(event);
+  window.addEventListener("pagehide", onPageHide);
+  window.addEventListener("pageshow", onPageShow);
+  const disposeNavigation = installPluginFrontendNavigationObserver(
+    window,
+    promotePluginFrontendsForPathname,
+  );
+  disposePageLifecycle = () => {
+    window.removeEventListener("pagehide", onPageHide);
+    window.removeEventListener("pageshow", onPageShow);
+    disposeNavigation();
+  };
+}
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    uninstallPluginFrontendPageLifecycle();
+  });
 }
 
 export function bootPluginFrontends(): Promise<void> {
@@ -1222,7 +1807,6 @@ export function bootPluginFrontends(): Promise<void> {
     installPluginRuntime();
     installPluginFrontendPageLifecycle();
     const restoredParts = browserReconcileDeps.restoredLazyParts();
-    if (restoredParts.some(holdsPage)) preloadPluginSdkMembers();
     startRestoredCoreContributionParts(restoredParts);
     await reconcilePluginFrontends(state, {
       ...browserReconcileDeps,
@@ -1261,6 +1845,7 @@ let liveScheduler: { schedule: () => void } | null = null;
 
 export function schedulePluginFrontendReconcile(): void {
   if (bootPromise === null) return;
+  promoteDeferredPluginFrontends(state, { promoteAll: true });
   liveScheduler ??= createPluginFrontendReconcileScheduler({
     run: runLiveReconcile,
   });

@@ -509,6 +509,7 @@ describe("reconcilePluginFrontends", () => {
       realCss: true,
       realSlots: true,
     });
+    deps.priorityPluginIds = () => ["hello"];
     deps.importModule.mockResolvedValue({
       default: definePluginApp((app) => {
         app.slots.navPanel({
@@ -1701,6 +1702,80 @@ describe("applyPluginCss", () => {
 
     applyAppThemeCss("");
     palette?.remove();
+  });
+
+  it("registers CSS lazily without preloading when preload is false and activates it on retain", async () => {
+    vi.useFakeTimers();
+    const pendingHideStyles = (pluginId: string) =>
+      document.head.querySelectorAll(
+        `style[data-bb-plugin-css-pending="${pluginId}"]`,
+      );
+
+    const settled = applyPluginCss("lazy-plugin", "/assets/lazy.css?h=v1", {
+      preload: false,
+    });
+    expect(cssPreloads("lazy-plugin")).toHaveLength(0);
+    expect(cssLinks("lazy-plugin")).toHaveLength(0);
+    expect(pendingHideStyles("lazy-plugin")).toHaveLength(0);
+    await expect(settled).resolves.toBeUndefined();
+
+    const release = retainPluginCss("lazy-plugin");
+    expect(cssLinks("lazy-plugin")).toHaveLength(1);
+    expect(cssLinks("lazy-plugin")[0]?.getAttribute("href")).toBe(
+      `/assets/lazy.css?h=v1&host-tailwind=${HOST_TAILWIND_VERSION}&css-scope=plugin-attribute-v1`,
+    );
+    expect(pendingHideStyles("lazy-plugin")).toHaveLength(1);
+
+    fireLoad(cssLinks("lazy-plugin")[0]);
+    expect(pendingHideStyles("lazy-plugin")).toHaveLength(0);
+    release();
+
+    await applyPluginCss("timeout-plugin", "/assets/slow.css?h=v1", {
+      preload: false,
+    });
+    const releaseSlow = retainPluginCss("timeout-plugin");
+    expect(pendingHideStyles("timeout-plugin")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(pendingHideStyles("timeout-plugin")).toHaveLength(0);
+    releaseSlow();
+  });
+
+  it("deduplicates prefetchPluginCss and reuses in-flight or completed prefetches without creating a second preload or hiding priority plugins", async () => {
+    const pendingHideStyles = (pluginId: string) =>
+      document.head.querySelectorAll(
+        `style[data-bb-plugin-css-pending="${pluginId}"]`,
+      );
+    const prefetchLinks = () =>
+      document.head.querySelectorAll("link[data-bb-plugin-css-prefetch]");
+
+    prefetchPluginCss("/assets/priority.css?h=p1");
+    prefetchPluginCss("/assets/priority.css?h=p1");
+    expect(prefetchLinks()).toHaveLength(1);
+
+    const pendingApply = applyPluginCss(
+      "priority-plugin",
+      "/assets/priority.css?h=p1",
+    );
+    expect(cssPreloads("priority-plugin")).toHaveLength(0);
+
+    let settled = false;
+    void pendingApply.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    fireLoad(prefetchLinks()[0] as HTMLLinkElement);
+    await pendingApply;
+    expect(settled).toBe(true);
+
+    const release = retainPluginCss("priority-plugin");
+    expect(pendingHideStyles("priority-plugin")).toHaveLength(0);
+    expect(cssLinks("priority-plugin")).toHaveLength(1);
+    release();
+
+    await applyPluginCss("priority-already-done", "/assets/priority.css?h=p1");
+    expect(cssPreloads("priority-already-done")).toHaveLength(0);
   });
 });
 

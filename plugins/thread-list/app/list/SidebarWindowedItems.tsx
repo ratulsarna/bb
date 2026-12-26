@@ -1,4 +1,5 @@
 import {
+  memo,
   startTransition,
   useCallback,
   useEffect,
@@ -18,6 +19,8 @@ import { observeSharedResize } from "@/lib/shared-resize-observer";
 
 const WINDOW_VIEWPORT_MARGIN_PX = 240;
 const DEFAULT_ROW_HEIGHT_PX = 30;
+const LINEAR_SCAN_THRESHOLD = 32;
+const MAX_CACHED_PLACEHOLDER_STYLES = 256;
 
 interface MeasuredItemHeight {
   height: number;
@@ -36,10 +39,193 @@ interface SidebarWindowedItemsProps {
 }
 
 const EMPTY_KEY_SET: ReadonlySet<string> = new Set();
+const placeholderStyleCache = new Map<number, { readonly height: number }>();
+
+function getPlaceholderStyle(height: number): { readonly height: number } {
+  const existing = placeholderStyleCache.get(height);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const style = { height };
+  if (placeholderStyleCache.size < MAX_CACHED_PLACEHOLDER_STYLES) {
+    placeholderStyleCache.set(height, style);
+  }
+  return style;
+}
+
+function areStringArraysEqual(
+  left: readonly string[],
+  right: readonly string[],
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+function encodeNavigationAttribute(
+  entries: readonly SidebarWindowedNavigationEntry[] | undefined,
+): string | undefined {
+  if (!entries || entries.length === 0) return undefined;
+  if (entries.length === 1) {
+    const entry = entries[0]!;
+    return `${entry.threadId}:${entry.projectId}`;
+  }
+  return encodeSidebarWindowedNavigationEntries(entries);
+}
+
+function createIndexedRowCache(
+  estimateRows: (index: number) => number,
+): (index: number) => number {
+  const cache = new Map<number, number>();
+  return (index: number) => {
+    const cached = cache.get(index);
+    if (cached !== undefined) return cached;
+    const rows = Math.max(1, estimateRows(index));
+    cache.set(index, rows);
+    return rows;
+  };
+}
+
+function createIndexedNavCache(
+  getNavigationEntries:
+    | ((index: number) => readonly SidebarWindowedNavigationEntry[])
+    | undefined,
+): ((index: number) => string | undefined) | null {
+  if (!getNavigationEntries) return null;
+  const cache = new Map<number, string | undefined>();
+  return (index: number) => {
+    if (cache.has(index)) return cache.get(index);
+    const value = encodeNavigationAttribute(getNavigationEntries(index));
+    cache.set(index, value);
+    return value;
+  };
+}
 
 function hasLayoutBox(rect: DOMRectReadOnly): boolean {
   return rect.width > 0 || rect.height > 0;
 }
+
+function collectVisibleKeysInViewport(
+  itemKeys: readonly string[],
+  wrapperByKey: ReadonlyMap<string, HTMLDivElement>,
+  alreadyRealized: ReadonlySet<string>,
+  viewportTop: number,
+  viewportBottom: number,
+): Set<string> {
+  const promoted = new Set<string>();
+  const count = itemKeys.length;
+  if (count === 0) return promoted;
+
+  if (count <= LINEAR_SCAN_THRESHOLD) {
+    for (let index = 0; index < count; index += 1) {
+      const key = itemKeys[index]!;
+      if (alreadyRealized.has(key)) continue;
+      const element = wrapperByKey.get(key);
+      if (!element) continue;
+      const rect = element.getBoundingClientRect();
+      if (rect.bottom >= viewportTop && rect.top <= viewportBottom) {
+        promoted.add(key);
+      }
+    }
+    return promoted;
+  }
+
+  const rectAt = (index: number): DOMRect | null => {
+    const element = wrapperByKey.get(itemKeys[index]!);
+    return element ? element.getBoundingClientRect() : null;
+  };
+
+  const firstRect = rectAt(0);
+  if (
+    firstRect !== null &&
+    hasLayoutBox(firstRect) &&
+    firstRect.top > viewportBottom
+  ) {
+    return promoted;
+  }
+
+  let startIndex = 0;
+  if (
+    firstRect === null ||
+    !hasLayoutBox(firstRect) ||
+    firstRect.bottom < viewportTop
+  ) {
+    const lastRect = rectAt(count - 1);
+    if (
+      lastRect !== null &&
+      hasLayoutBox(lastRect) &&
+      lastRect.bottom < viewportTop
+    ) {
+      return promoted;
+    }
+    let low = 0;
+    let high = count - 1;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      const midRect = rectAt(mid);
+      if (
+        midRect !== null &&
+        hasLayoutBox(midRect) &&
+        midRect.bottom < viewportTop
+      ) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    startIndex = low;
+  }
+
+  for (let index = startIndex; index < count; index += 1) {
+    const key = itemKeys[index]!;
+    const rect = index === 0 && firstRect !== null ? firstRect : rectAt(index);
+    if (rect === null) continue;
+    if (hasLayoutBox(rect) && rect.top > viewportBottom) {
+      break;
+    }
+    if (
+      !alreadyRealized.has(key) &&
+      rect.bottom >= viewportTop &&
+      rect.top <= viewportBottom
+    ) {
+      promoted.add(key);
+    }
+  }
+
+  return promoted;
+}
+
+interface SidebarWindowedRowProps {
+  wrapperRef: (node: HTMLDivElement | null) => void;
+  isRealized: boolean;
+  navigationValue: string | undefined;
+  style: { readonly height: number } | undefined;
+  children: ReactNode;
+}
+
+const SidebarWindowedRow = memo(function SidebarWindowedRow({
+  wrapperRef,
+  isRealized,
+  navigationValue,
+  style,
+  children,
+}: SidebarWindowedRowProps) {
+  return (
+    <div
+      ref={wrapperRef}
+      data-sidebar-windowed-item=""
+      {...(!isRealized && navigationValue !== undefined
+        ? { [SIDEBAR_WINDOWED_NAV_ATTRIBUTE]: navigationValue }
+        : undefined)}
+      style={isRealized ? undefined : style}
+    >
+      {isRealized ? children : null}
+    </div>
+  );
+});
 
 function mergeRealizedKeys(
   previous: ReadonlySet<string>,
@@ -93,6 +279,8 @@ export function SidebarWindowedItems({
 
   const [realizedKeys, setRealizedKeys] =
     useState<ReadonlySet<string>>(EMPTY_KEY_SET);
+  const realizedKeysRef = useRef(realizedKeys);
+  realizedKeysRef.current = realizedKeys;
   const measuredHeightsRef = useRef(new Map<string, MeasuredItemHeight>());
   const rowHeightRef = useRef(DEFAULT_ROW_HEIGHT_PX);
   const wrapperByKeyRef = useRef(new Map<string, HTMLDivElement>());
@@ -103,11 +291,29 @@ export function SidebarWindowedItems({
   const observerRef = useRef<IntersectionObserver | null>(null);
   const alwaysMountedKeysRef = useRef(alwaysMountedKeys);
   alwaysMountedKeysRef.current = alwaysMountedKeys;
-  const estimateRowsRef = useRef(estimateRows);
-  estimateRowsRef.current = estimateRows;
   const rowsByKeyRef = useRef(new Map<string, number>());
+  const hasPreviousKeysRef = useRef(false);
 
-  const keySignature = useMemo(() => itemKeys.join("\u0000"), [itemKeys]);
+  const [keyState, setKeyState] = useState<{
+    keys: readonly string[];
+    revision: number;
+  }>(() => ({ keys: itemKeys, revision: 0 }));
+  let keysRevision = keyState.revision;
+  if (!areStringArraysEqual(keyState.keys, itemKeys)) {
+    keysRevision = keyState.revision + 1;
+    setKeyState({ keys: itemKeys, revision: keysRevision });
+  }
+
+  const getCachedEstimatedRows = useMemo(
+    () => createIndexedRowCache(estimateRows),
+    // oxlint-disable-next-line react/exhaustive-deps
+    [estimateRows, keysRevision],
+  );
+  const getCachedNavigationValue = useMemo(
+    () => createIndexedNavCache(getNavigationEntries),
+    // oxlint-disable-next-line react/exhaustive-deps
+    [getNavigationEntries, keysRevision],
+  );
 
   useLayoutEffect(() => {
     if (!focusItemKey) return;
@@ -157,21 +363,29 @@ export function SidebarWindowedItems({
 
   useLayoutEffect(() => {
     if (!windowingEnabled) {
+      hasPreviousKeysRef.current = false;
       setRealizedKeys((previous) =>
         previous.size > 0 ? EMPTY_KEY_SET : previous,
       );
       return;
     }
 
-    const keySet = new Set(itemKeys);
-    for (const staleMap of [
-      measuredHeightsRef.current,
-      rowsByKeyRef.current,
-      wrapperRefCallbacksRef.current,
-    ] as const) {
-      for (const key of staleMap.keys()) {
-        if (!keySet.has(key)) {
-          staleMap.delete(key);
+    const hadPreviousKeys = hasPreviousKeysRef.current;
+    hasPreviousKeysRef.current = true;
+    const keySet =
+      hadPreviousKeys || realizedKeysRef.current.size > 0
+        ? new Set(itemKeys)
+        : undefined;
+    if (keySet !== undefined && hadPreviousKeys) {
+      for (const staleMap of [
+        measuredHeightsRef.current,
+        rowsByKeyRef.current,
+        wrapperRefCallbacksRef.current,
+      ] as const) {
+        for (const key of staleMap.keys()) {
+          if (!keySet.has(key)) {
+            staleMap.delete(key);
+          }
         }
       }
     }
@@ -181,24 +395,22 @@ export function SidebarWindowedItems({
     }
     const promoteAll = typeof IntersectionObserver === "undefined";
 
-    const promoted = new Set<string>();
+    let promoted: Set<string>;
     if (promoteAll) {
-      for (const key of itemKeys) {
-        promoted.add(key);
-      }
+      promoted = new Set(itemKeys);
     } else if (scrollElement.clientHeight > 0) {
       const viewport = scrollElement.getBoundingClientRect();
       const viewportTop = viewport.top - WINDOW_VIEWPORT_MARGIN_PX;
       const viewportBottom = viewport.bottom + WINDOW_VIEWPORT_MARGIN_PX;
-      for (const [key, element] of wrapperByKeyRef.current) {
-        if (realizedKeys.has(key) || !keySet.has(key)) {
-          continue;
-        }
-        const rect = element.getBoundingClientRect();
-        if (rect.bottom >= viewportTop && rect.top <= viewportBottom) {
-          promoted.add(key);
-        }
-      }
+      promoted = collectVisibleKeysInViewport(
+        itemKeys,
+        wrapperByKeyRef.current,
+        realizedKeysRef.current,
+        viewportTop,
+        viewportBottom,
+      );
+    } else {
+      promoted = new Set<string>();
     }
 
     setRealizedKeys((previous) =>
@@ -212,7 +424,7 @@ export function SidebarWindowedItems({
       }
     }
     // oxlint-disable-next-line react/exhaustive-deps
-  }, [windowingEnabled, keySignature, scrollElement]);
+  }, [windowingEnabled, keysRevision, scrollElement]);
 
   useEffect(() => {
     if (
@@ -298,34 +510,31 @@ export function SidebarWindowedItems({
           realizedKeys.has(key) ||
           alwaysMountedKeys.has(key) ||
           focusItemKey === key;
-        const rows = Math.max(1, estimateRowsRef.current(index));
+        const rows = getCachedEstimatedRows(index);
         rowsByKeyRef.current.set(key, rows);
-        let placeholderHeight: number | undefined;
+        let placeholderStyle: { readonly height: number } | undefined;
         let navigationValue: string | undefined;
         if (!isRealized) {
           const measured = measuredHeightsRef.current.get(key);
-          placeholderHeight =
+          const placeholderHeight =
             measured && measured.rows === rows
               ? measured.height
               : rows * rowHeightRef.current;
-          const entries = getNavigationEntries?.(index);
-          navigationValue =
-            entries && entries.length > 0
-              ? encodeSidebarWindowedNavigationEntries(entries)
-              : undefined;
+          placeholderStyle = getPlaceholderStyle(placeholderHeight);
+          if (getCachedNavigationValue !== null) {
+            navigationValue = getCachedNavigationValue(index);
+          }
         }
         return (
-          <div
+          <SidebarWindowedRow
             key={key}
-            ref={getWrapperRefCallback(key)}
-            data-sidebar-windowed-item=""
-            {...(navigationValue !== undefined
-              ? { [SIDEBAR_WINDOWED_NAV_ATTRIBUTE]: navigationValue }
-              : undefined)}
-            style={isRealized ? undefined : { height: placeholderHeight }}
+            wrapperRef={getWrapperRefCallback(key)}
+            isRealized={isRealized}
+            navigationValue={navigationValue}
+            style={placeholderStyle}
           >
             {isRealized ? renderItem(index) : null}
-          </div>
+          </SidebarWindowedRow>
         );
       })}
     </>

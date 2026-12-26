@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { PromptTextMention } from "@bb/domain";
 import type { PromptDraftAttachment, PromptDraftState } from "@bb/client-core";
 import {
@@ -13,6 +13,8 @@ import {
 
 const PROMPT_DRAFT_STORAGE_PREFIX = "bb.promptbox.contents";
 const PROMPT_DRAFT_STORAGE_VERSION = "3";
+const PROMPT_DRAFT_STORAGE_KEY_PREFIX = `${PROMPT_DRAFT_STORAGE_PREFIX}-`;
+const PROMPT_DRAFT_STORAGE_KEY_SUFFIX = `-${PROMPT_DRAFT_STORAGE_VERSION}`;
 const PROMPT_DRAFT_PERSIST_DEBOUNCE_MS = 250;
 
 export type PromptDraftScope =
@@ -34,11 +36,115 @@ interface PromptDraftWriteOptions {
 }
 
 const EMPTY_PROMPT_DRAFT = emptyPromptDraftState();
+const EMPTY_THREAD_ID_SET: ReadonlySet<string> = new Set();
 const promptDraftCache = new Map<string, PromptDraftCacheEntry>();
 const promptDraftSubscribers = new Map<string, Set<PromptDraftListener>>();
 const pendingPromptDraftStorageKeys = new Set<string>();
 const promptDraftPersistTimers = new Map<string, number>();
+const draftPresenceIndexListeners = new Set<PromptDraftListener>();
+let nonEmptyDraftKeys: Set<string> | null = null;
+let nonEmptyDraftKeysVersion = 0;
+let lastObservedStorageLength = -1;
 let promptDraftStorageObserverInitialized = false;
+
+function isPromptDraftStorageKey(key: string): boolean {
+  return (
+    key.startsWith(PROMPT_DRAFT_STORAGE_KEY_PREFIX) &&
+    key.endsWith(PROMPT_DRAFT_STORAGE_KEY_SUFFIX)
+  );
+}
+
+function readLocalStorageLength(): number {
+  if (typeof window === "undefined") return -1;
+  try {
+    return window.localStorage.length;
+  } catch {
+    return -1;
+  }
+}
+
+function emitDraftPresenceIndexChange(): void {
+  nonEmptyDraftKeysVersion += 1;
+  for (const listener of draftPresenceIndexListeners) {
+    listener();
+  }
+}
+
+function rebuildNonEmptyDraftKeys(): Set<string> {
+  const next = new Set<string>();
+  if (typeof window !== "undefined") {
+    try {
+      const length = window.localStorage.length;
+      if (length === 0 && lastObservedStorageLength > 0) {
+        for (const cachedKey of [...promptDraftCache.keys()]) {
+          if (!pendingPromptDraftStorageKeys.has(cachedKey)) {
+            promptDraftCache.delete(cachedKey);
+          }
+        }
+      }
+      for (let index = 0; index < length; index += 1) {
+        const key = window.localStorage.key(index);
+        if (
+          key === null ||
+          !isPromptDraftStorageKey(key) ||
+          pendingPromptDraftStorageKeys.has(key)
+        ) {
+          continue;
+        }
+        if (!isPromptDraftEmpty(readPromptDraft(key))) {
+          next.add(key);
+        }
+      }
+      lastObservedStorageLength = length;
+    } catch {
+      lastObservedStorageLength = -1;
+    }
+  }
+  for (const key of pendingPromptDraftStorageKeys) {
+    const draft = promptDraftCache.get(key)?.draft ?? EMPTY_PROMPT_DRAFT;
+    if (!isPromptDraftEmpty(draft)) {
+      next.add(key);
+    }
+  }
+  nonEmptyDraftKeys = next;
+  return next;
+}
+
+function getNonEmptyDraftKeys(): ReadonlySet<string> {
+  if (typeof window === "undefined") {
+    return EMPTY_THREAD_ID_SET;
+  }
+  const currentLength = readLocalStorageLength();
+  if (
+    nonEmptyDraftKeys === null ||
+    currentLength !== lastObservedStorageLength
+  ) {
+    return rebuildNonEmptyDraftKeys();
+  }
+  return nonEmptyDraftKeys;
+}
+
+function updateDraftPresenceIndex(storageKey: string, hasInput: boolean): void {
+  if (nonEmptyDraftKeys === null) return;
+  if (hasInput) {
+    if (!nonEmptyDraftKeys.has(storageKey)) {
+      nonEmptyDraftKeys.add(storageKey);
+      emitDraftPresenceIndexChange();
+    }
+  } else if (nonEmptyDraftKeys.delete(storageKey)) {
+    emitDraftPresenceIndexChange();
+  }
+}
+
+function subscribeDraftPresenceIndex(
+  listener: PromptDraftListener,
+): () => void {
+  ensurePromptDraftStorageObserver();
+  draftPresenceIndexListeners.add(listener);
+  return () => {
+    draftPresenceIndexListeners.delete(listener);
+  };
+}
 
 function normalizeStorageSegment(value: string): string {
   return encodeURIComponent(value.trim());
@@ -100,11 +206,13 @@ function persistPromptDraftCache(storageKey: string): boolean {
     }
     if (cachedEntry) cachedEntry.rawValue = serialized;
     pendingPromptDraftStorageKeys.delete(storageKey);
+    lastObservedStorageLength = readLocalStorageLength();
     return true;
   } catch (error) {
     pendingPromptDraftStorageKeys.add(storageKey);
     if (cachedEntry)
       cachedEntry.rawValue = readStoredPromptDraftValue(storageKey);
+    lastObservedStorageLength = readLocalStorageLength();
     console.warn(
       `[prompt-draft] could not persist draft for ${storageKey}; keeping it in memory only`,
       error,
@@ -147,9 +255,31 @@ function ensurePromptDraftStorageObserver(): void {
 
   promptDraftStorageObserverInitialized = true;
   window.addEventListener("storage", (event) => {
-    if (!event.key) return;
+    if (!event.key) {
+      for (const cachedKey of [...promptDraftCache.keys()]) {
+        if (!pendingPromptDraftStorageKeys.has(cachedKey)) {
+          promptDraftCache.delete(cachedKey);
+        }
+      }
+      nonEmptyDraftKeys = null;
+      lastObservedStorageLength = -1;
+      emitDraftPresenceIndexChange();
+      for (const storageKey of [...promptDraftSubscribers.keys()]) {
+        if (!pendingPromptDraftStorageKeys.has(storageKey)) {
+          emitPromptDraftChange(storageKey);
+        }
+      }
+      return;
+    }
     if (pendingPromptDraftStorageKeys.has(event.key)) return;
     promptDraftCache.delete(event.key);
+    lastObservedStorageLength = readLocalStorageLength();
+    if (isPromptDraftStorageKey(event.key)) {
+      updateDraftPresenceIndex(
+        event.key,
+        !isPromptDraftEmpty(readPromptDraft(event.key)),
+      );
+    }
     emitPromptDraftChange(event.key);
   });
   window.addEventListener("pagehide", flushPendingPromptDraftPersists);
@@ -195,15 +325,19 @@ function writePromptDraft(
 ): void {
   if (!storageKey || typeof window === "undefined") return;
 
+  const normalizedDraft = isPromptDraftEmpty(value)
+    ? EMPTY_PROMPT_DRAFT
+    : value;
   promptDraftCache.set(storageKey, {
     rawValue: null,
-    draft: isPromptDraftEmpty(value) ? EMPTY_PROMPT_DRAFT : value,
+    draft: normalizedDraft,
   });
   if (options.persist === "deferred") {
     schedulePromptDraftPersist(storageKey);
   } else {
     persistPromptDraftCache(storageKey);
   }
+  updateDraftPresenceIndex(storageKey, normalizedDraft !== EMPTY_PROMPT_DRAFT);
   emitPromptDraftChange(storageKey);
 }
 
@@ -429,57 +563,52 @@ interface PromptDraftThreadRef {
   projectId: string;
 }
 
-interface PromptDraftThreadSubscription {
-  storageKey: string;
-  threadId: string;
-}
-
 function getEmptyPresenceSnapshot(): string {
   return "";
 }
 
-function readPromptDraftPresenceBit(storageKey: string): "0" | "1" {
-  return isPromptDraftEmpty(readPromptDraft(storageKey)) ? "0" : "1";
-}
-
-function createPromptDraftPresenceStore(
-  subscriptions: readonly PromptDraftThreadSubscription[],
+function createPromptDraftThreadPresenceStore(
+  threads: readonly PromptDraftThreadRef[],
 ): {
   subscribe: (listener: () => void) => () => void;
   getSnapshot: () => string;
 } {
-  let bits: ("0" | "1")[] | null = null;
-  let snapshot: string | null = null;
-  const refresh = (): string => {
-    bits = subscriptions.map(({ storageKey }) =>
-      readPromptDraftPresenceBit(storageKey),
-    );
-    snapshot = bits.join("");
-    return snapshot;
-  };
+  let cachedVersion = -1;
+  let cachedKeysRef: ReadonlySet<string> | null = null;
+  let cachedSignature = "";
+  let projectPrefixById: Map<string, string> | null = null;
   return {
-    getSnapshot: () => snapshot ?? refresh(),
-    subscribe: (listener) => {
-      snapshot = null;
-      bits = null;
-      const unsubscribe = subscriptions.map(({ storageKey }, index) =>
-        subscribePromptDraft(storageKey, () => {
-          const bit = readPromptDraftPresenceBit(storageKey);
-          if (bits !== null && bits[index] === bit) return;
-          if (bits === null) {
-            refresh();
-          } else {
-            bits[index] = bit;
-            snapshot = bits.join("");
-          }
-          listener();
-        }),
-      );
-      return () => {
-        for (const stopListening of unsubscribe) {
-          stopListening();
+    subscribe: subscribeDraftPresenceIndex,
+    getSnapshot: (): string => {
+      const activeKeys = getNonEmptyDraftKeys();
+      const version = nonEmptyDraftKeysVersion;
+      if (cachedVersion === version && cachedKeysRef === activeKeys) {
+        return cachedSignature;
+      }
+      cachedVersion = version;
+      cachedKeysRef = activeKeys;
+      if (activeKeys.size === 0) {
+        cachedSignature = "";
+        return cachedSignature;
+      }
+      projectPrefixById ??= new Map();
+      const matched: string[] = [];
+      const seen = new Set<string>();
+      for (const thread of threads) {
+        if (seen.has(thread.id)) continue;
+        let projectPrefix = projectPrefixById.get(thread.projectId);
+        if (projectPrefix === undefined) {
+          projectPrefix = `${PROMPT_DRAFT_STORAGE_KEY_PREFIX}${normalizeStorageSegment(thread.projectId)}-`;
+          projectPrefixById.set(thread.projectId, projectPrefix);
         }
-      };
+        const storageKey = `${projectPrefix}${normalizeStorageSegment(thread.id)}${PROMPT_DRAFT_STORAGE_KEY_SUFFIX}`;
+        if (activeKeys.has(storageKey)) {
+          seen.add(thread.id);
+          matched.push(thread.id);
+        }
+      }
+      cachedSignature = matched.join("\u0000");
+      return cachedSignature;
     },
   };
 }
@@ -487,51 +616,22 @@ function createPromptDraftPresenceStore(
 export function usePromptDraftInputThreadIds(
   threads: readonly PromptDraftThreadRef[],
 ): ReadonlySet<string> {
-  const nextSubscriptions = useMemo<PromptDraftThreadSubscription[]>(() => {
-    const seenStorageKeys = new Set<string>();
-    const next: PromptDraftThreadSubscription[] = [];
-    for (const thread of threads) {
-      const storageKey = getPromptDraftStorageKey({
-        kind: "thread",
-        projectId: thread.projectId,
-        threadId: thread.id,
-      });
-      if (!storageKey || seenStorageKeys.has(storageKey)) continue;
-
-      seenStorageKeys.add(storageKey);
-      next.push({ storageKey, threadId: thread.id });
-    }
-    return next;
-  }, [threads]);
-  const [subscriptions, setSubscriptions] = useState(nextSubscriptions);
-  if (
-    subscriptions.length !== nextSubscriptions.length ||
-    subscriptions.some(
-      (subscription, index) =>
-        subscription.storageKey !== nextSubscriptions[index]?.storageKey ||
-        subscription.threadId !== nextSubscriptions[index]?.threadId,
-    )
-  ) {
-    setSubscriptions(nextSubscriptions);
-  }
-
   const presenceStore = useMemo(
-    () => createPromptDraftPresenceStore(subscriptions),
-    [subscriptions],
+    () => createPromptDraftThreadPresenceStore(threads),
+    [threads],
   );
-  const presenceSnapshot = useSyncExternalStore(
+
+  const presenceSignature = useSyncExternalStore(
     presenceStore.subscribe,
     presenceStore.getSnapshot,
     getEmptyPresenceSnapshot,
   );
 
-  return useMemo(() => {
-    const threadIds = new Set<string>();
-    subscriptions.forEach(({ threadId }, index) => {
-      if (presenceSnapshot[index] === "1") {
-        threadIds.add(threadId);
-      }
-    });
-    return threadIds;
-  }, [presenceSnapshot, subscriptions]);
+  return useMemo(
+    () =>
+      presenceSignature.length === 0
+        ? EMPTY_THREAD_ID_SET
+        : new Set(presenceSignature.split("\u0000")),
+    [presenceSignature],
+  );
 }

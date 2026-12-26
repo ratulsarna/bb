@@ -2,7 +2,12 @@ import { useEffect } from "react";
 import { z } from "zod";
 import { createLastKnownCache } from "@/lib/last-known-cache";
 import { usePluginFrontendBootComplete } from "@/lib/plugin-frontend-boot-state";
-import { getRouteOwnerPluginId } from "@/lib/route-paths";
+import {
+  getPluginPanelRoutePluginId,
+  getRouteOwnerPluginId,
+  isToolsRoutePath,
+  SETTINGS_ROUTE_PATH,
+} from "@/lib/route-paths";
 
 const PLUGIN_SURFACES = [
   "composer",
@@ -10,6 +15,12 @@ const PLUGIN_SURFACES = [
   "sidebar-navigation",
   "thread-panel-tab",
 ] as const;
+
+const NON_COMPOSER_SURFACES: readonly PluginSurface[] = [
+  "thread-list",
+  "sidebar-navigation",
+  "thread-panel-tab",
+];
 
 export type PluginSurface = (typeof PLUGIN_SURFACES)[number];
 
@@ -26,15 +37,36 @@ const surfaceProviderCache = createLastKnownCache({
   schema: z.object({ pluginId: z.string().min(1).nullable() }),
 });
 
-export function expectedSurfaceProviderIds(): string[] {
-  const ids = PLUGIN_SURFACES.flatMap((surface) => {
-    const remembered = surfaceProviderCache.read(
-      surfaceProviderCache.key(surface),
-    );
-    const pluginId =
-      remembered === null
-        ? DEFAULT_SURFACE_PROVIDERS[surface]
-        : remembered.pluginId;
+function expectedSurfaceProviderId(surface: PluginSurface): string | null {
+  const remembered = surfaceProviderCache.read(
+    surfaceProviderCache.key(surface),
+  );
+  return remembered === null
+    ? DEFAULT_SURFACE_PROVIDERS[surface]
+    : remembered.pluginId;
+}
+
+export function expectedComposerProviderId(): string | null {
+  return expectedSurfaceProviderId("composer");
+}
+
+export function isComposerPriorityPathname(pathname: string): boolean {
+  if (getPluginPanelRoutePluginId(pathname) !== null) return false;
+  if (
+    pathname === SETTINGS_ROUTE_PATH ||
+    pathname.startsWith(`${SETTINGS_ROUTE_PATH}/`)
+  ) {
+    return false;
+  }
+  if (isToolsRoutePath(pathname)) return false;
+  return true;
+}
+
+export function expectedSurfaceProviderIds(
+  surfaces: readonly PluginSurface[] = PLUGIN_SURFACES,
+): string[] {
+  const ids = surfaces.flatMap((surface) => {
+    const pluginId = expectedSurfaceProviderId(surface);
     return pluginId === null ? [] : [pluginId];
   });
   return [...new Set(ids)];
@@ -42,10 +74,13 @@ export function expectedSurfaceProviderIds(): string[] {
 
 export function frontendPriorityPluginIds(pathname: string): string[] {
   const routePluginId = getRouteOwnerPluginId(pathname);
+  const surfaces = isComposerPriorityPathname(pathname)
+    ? PLUGIN_SURFACES
+    : NON_COMPOSER_SURFACES;
   return [
     ...new Set([
       ...(routePluginId === null ? [] : [routePluginId]),
-      ...expectedSurfaceProviderIds(),
+      ...expectedSurfaceProviderIds(surfaces),
     ]),
   ];
 }

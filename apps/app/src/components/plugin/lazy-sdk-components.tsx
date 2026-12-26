@@ -10,12 +10,20 @@ import type { ImageLightbox } from "@/components/ui/image-lightbox";
 import type { VoiceInputTextarea } from "@/components/promptbox/VoiceInputTextarea";
 import { sdkMember } from "./sdk-member";
 
+function requestComposerPluginFrontend(): void {
+  void import("@/lib/plugin-frontend")
+    .then((module) => module.promoteComposerPluginFrontend())
+    .catch(() => {});
+}
+
 export const LazyPluginNewThreadComposer = sdkMember<NewThreadComposerProps>({
   id: "plugin-sdk-new-thread-composer",
-  load: () =>
-    import("./PluginNewThreadComposer").then(
+  load: () => {
+    requestComposerPluginFrontend();
+    return import("./PluginNewThreadComposer").then(
       (module) => module.PluginNewThreadComposer,
-    ),
+    );
+  },
 });
 
 export const LazyPluginProviderModelPicker =
@@ -44,10 +52,12 @@ export const LazyPluginBranchPicker = sdkMember<BranchPickerProps>({
 
 export const LazyPluginFollowUpComposer = sdkMember<FollowUpComposerProps>({
   id: "plugin-sdk-follow-up-composer",
-  load: () =>
-    import("./plugin-sdk-thread-members").then(
+  load: () => {
+    requestComposerPluginFrontend();
+    return import("./plugin-sdk-thread-members").then(
       (module) => module.PluginFollowUpComposer,
-    ),
+    );
+  },
 });
 
 export const LazyVoiceInputTextarea = sdkMember<

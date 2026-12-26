@@ -5,13 +5,18 @@ import { keepPluginScopeAttributes } from "./plugin-scope-attributes";
 const CSS_MARKER = "data-bb-plugin-css";
 const CSS_PRELOAD_MARKER = "data-bb-plugin-css-preload";
 const CSS_PREFETCH_MARKER = "data-bb-plugin-css-prefetch";
+const CSS_PENDING_HIDE_MARKER = "data-bb-plugin-css-pending";
 const CSS_RELEASE_GRACE_MS = 1_500;
+const CSS_PENDING_HIDE_TIMEOUT_MS = 1_500;
 
 interface PluginCssRecord {
   consumers: number;
   cleanupEpoch: number;
   cleanupTimer: ReturnType<typeof setTimeout> | null;
+  lazyCss: boolean;
   loadedUrl: string | null;
+  pendingHideStyle: HTMLStyleElement | null;
+  pendingHideTimer: ReturnType<typeof setTimeout> | null;
   pendingStylesheet: HTMLLinkElement | null;
   preload: HTMLLinkElement | null;
   stylesheet: HTMLLinkElement | null;
@@ -19,7 +24,14 @@ interface PluginCssRecord {
   settleWaiters: Array<{ url: string; resolve: () => void }>;
 }
 
+interface PrefetchedCssEntry {
+  link: HTMLLinkElement | null;
+  status: "pending" | "loaded" | "failed";
+  waiters: Array<() => void>;
+}
+
 const recordsByPluginId = new Map<string, PluginCssRecord>();
+const prefetchedByScopedUrl = new Map<string, PrefetchedCssEntry>();
 
 function recordFor(pluginId: string): PluginCssRecord {
   const existing = recordsByPluginId.get(pluginId);
@@ -28,7 +40,10 @@ function recordFor(pluginId: string): PluginCssRecord {
     consumers: 0,
     cleanupEpoch: 0,
     cleanupTimer: null,
+    lazyCss: false,
     loadedUrl: null,
+    pendingHideStyle: null,
+    pendingHideTimer: null,
     pendingStylesheet: null,
     preload: null,
     stylesheet: null,
@@ -37,6 +52,34 @@ function recordFor(pluginId: string): PluginCssRecord {
   };
   recordsByPluginId.set(pluginId, created);
   return created;
+}
+
+function escapeAttributeValue(value: string): string {
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(value);
+  }
+  return value.replace(/[^a-zA-Z0-9_-]/g, "\\$&");
+}
+
+function clearPendingHide(record: PluginCssRecord): void {
+  if (record.pendingHideTimer !== null) {
+    clearTimeout(record.pendingHideTimer);
+    record.pendingHideTimer = null;
+  }
+  record.pendingHideStyle?.remove();
+  record.pendingHideStyle = null;
+}
+
+function installPendingHide(pluginId: string, record: PluginCssRecord): void {
+  if (record.pendingHideStyle !== null) return;
+  const style = document.createElement("style");
+  style.setAttribute(CSS_PENDING_HIDE_MARKER, pluginId);
+  style.textContent = `[data-bb-plugin="${escapeAttributeValue(pluginId)}"]{visibility:hidden!important}`;
+  record.pendingHideStyle = style;
+  document.head.appendChild(style);
+  record.pendingHideTimer = setTimeout(() => {
+    clearPendingHide(record);
+  }, CSS_PENDING_HIDE_TIMEOUT_MS);
 }
 
 function linkUrl(link: HTMLLinkElement | null): string | null {
@@ -123,6 +166,9 @@ function activateStylesheet(
   removeLink(record.pendingStylesheet);
 
   const previous = record.stylesheet;
+  if (previous === null && record.lazyCss && record.loadedUrl !== url) {
+    installPendingHide(pluginId, record);
+  }
   const link = document.createElement("link");
   link.rel = "stylesheet";
   link.href = url;
@@ -134,15 +180,22 @@ function activateStylesheet(
       record.stylesheet = link;
       record.pendingStylesheet = null;
       record.loadedUrl = url;
+      clearPendingHide(record);
     } else {
       link.remove();
-      if (record.pendingStylesheet === link) record.pendingStylesheet = null;
+      if (record.pendingStylesheet === link) {
+        record.pendingStylesheet = null;
+        clearPendingHide(record);
+      }
     }
     settle(record, (waiting) => waiting === url);
   };
   link.onerror = () => {
     link.remove();
-    if (record.pendingStylesheet === link) record.pendingStylesheet = null;
+    if (record.pendingStylesheet === link) {
+      record.pendingStylesheet = null;
+      clearPendingHide(record);
+    }
     if (record.url === url) warnLoadFailure(pluginId, url);
     settle(record, (waiting) => waiting === url);
   };
@@ -150,6 +203,7 @@ function activateStylesheet(
 }
 
 function deactivateStylesheet(record: PluginCssRecord): void {
+  clearPendingHide(record);
   removeLink(record.pendingStylesheet);
   removeLink(record.stylesheet);
   record.pendingStylesheet = null;
@@ -188,24 +242,85 @@ function hostTailwindUrl(url: string): string {
 }
 
 export function prefetchPluginCss(url: string): void {
+  const scopedUrl = hostTailwindUrl(url);
+  const existing = prefetchedByScopedUrl.get(scopedUrl);
+  if (
+    existing !== undefined &&
+    (existing.status === "pending" || existing.status === "loaded")
+  ) {
+    return;
+  }
   const link = document.createElement("link");
   link.rel = "preload";
   link.as = "style";
-  link.href = hostTailwindUrl(url);
+  link.href = scopedUrl;
   link.setAttribute(CSS_PREFETCH_MARKER, "");
-  link.onload = () => link.remove();
-  link.onerror = () => link.remove();
+  const entry: PrefetchedCssEntry = {
+    link,
+    status: "pending",
+    waiters: [],
+  };
+  prefetchedByScopedUrl.set(scopedUrl, entry);
+  const finish = (status: "loaded" | "failed") => {
+    link.remove();
+    entry.link = null;
+    entry.status = status;
+    if (status === "failed" && prefetchedByScopedUrl.get(scopedUrl) === entry) {
+      prefetchedByScopedUrl.delete(scopedUrl);
+    }
+    const waiters = entry.waiters.splice(0);
+    for (const resolve of waiters) resolve();
+  };
+  link.onload = () => finish("loaded");
+  link.onerror = () => finish("failed");
   document.head.appendChild(link);
+}
+
+function attachPrefetchedPreload(
+  pluginId: string,
+  record: PluginCssRecord,
+  scopedUrl: string,
+): boolean {
+  const prefetched = prefetchedByScopedUrl.get(scopedUrl);
+  if (prefetched === undefined) return false;
+  if (prefetched.status === "loaded") {
+    record.loadedUrl = scopedUrl;
+    if (record.consumers > 0) activateStylesheet(pluginId, record, scopedUrl);
+    return true;
+  }
+  if (prefetched.status === "pending") {
+    prefetched.waiters.push(() => {
+      if (record.url !== scopedUrl) return;
+      if (prefetched.status === "loaded") {
+        record.loadedUrl = scopedUrl;
+        if (record.consumers > 0) {
+          activateStylesheet(pluginId, record, scopedUrl);
+        }
+      } else {
+        warnLoadFailure(pluginId, scopedUrl);
+      }
+      settle(record, (waiting) => waiting === scopedUrl);
+    });
+    return true;
+  }
+  return false;
+}
+
+export interface ApplyPluginCssOptions {
+  preload?: boolean;
 }
 
 export function applyPluginCss(
   pluginId: string,
   url: string | null,
+  options: ApplyPluginCssOptions = {},
 ): Promise<void> {
+  const preload = options.preload ?? true;
   const record = recordFor(pluginId);
   if (url === null) {
     cancelDeferredDeactivate(record);
     record.url = null;
+    record.lazyCss = false;
     record.loadedUrl = null;
     removeLink(record.preload);
     record.preload = null;
@@ -217,24 +332,55 @@ export function applyPluginCss(
 
   url = hostTailwindUrl(url);
   if (record.url === url) {
-    if (record.consumers > 0) activateStylesheet(pluginId, record, url);
-    else startPreload(pluginId, record, url);
-    return whenStylesheetSettled(record, url);
+    if (preload) record.lazyCss = false;
+    if (record.consumers > 0) {
+      activateStylesheet(pluginId, record, url);
+      return whenStylesheetSettled(record, url);
+    }
+    if (preload) {
+      if (!attachPrefetchedPreload(pluginId, record, url)) {
+        startPreload(pluginId, record, url);
+      }
+      return whenStylesheetSettled(record, url);
+    }
+    return Promise.resolve();
   }
 
   cancelDeferredDeactivate(record);
   record.url = url;
+  record.lazyCss = !preload;
   record.loadedUrl = linkUrl(record.stylesheet) === url ? url : null;
   removeLink(record.preload);
   record.preload = null;
   settle(record, (waiting) => waiting !== url);
   if (record.consumers > 0) {
     activateStylesheet(pluginId, record, url);
-  } else {
-    deactivateStylesheet(record);
-    startPreload(pluginId, record, url);
+    return whenStylesheetSettled(record, url);
   }
-  return whenStylesheetSettled(record, url);
+  deactivateStylesheet(record);
+  if (preload) {
+    if (!attachPrefetchedPreload(pluginId, record, url)) {
+      startPreload(pluginId, record, url);
+    }
+    return whenStylesheetSettled(record, url);
+  }
+  return Promise.resolve();
+}
+
+export function preloadRegisteredPluginCss(
+  pluginId: string,
+  speculative = false,
+): void {
+  const record = recordsByPluginId.get(pluginId);
+  if (
+    record === undefined ||
+    record.url === null ||
+    record.consumers > 0 ||
+    record.loadedUrl === record.url
+  ) {
+    return;
+  }
+  startPreload(pluginId, record, record.url, speculative);
 }
 
 export function retainPluginCss(pluginId: string): () => void {
@@ -268,8 +414,14 @@ export function resetPluginCssForTest(): void {
     settle(record, () => true);
   }
   recordsByPluginId.clear();
+  for (const entry of prefetchedByScopedUrl.values()) {
+    removeLink(entry.link);
+    entry.link = null;
+    for (const resolve of entry.waiters.splice(0)) resolve();
+  }
+  prefetchedByScopedUrl.clear();
   for (const link of document.head.querySelectorAll(
-    `link[${CSS_MARKER}], link[${CSS_PRELOAD_MARKER}], link[${CSS_PREFETCH_MARKER}]`,
+    `link[${CSS_MARKER}], link[${CSS_PRELOAD_MARKER}], link[${CSS_PREFETCH_MARKER}], style[${CSS_PENDING_HIDE_MARKER}]`,
   )) {
     link.remove();
   }

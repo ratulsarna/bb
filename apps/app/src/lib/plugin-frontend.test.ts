@@ -9,6 +9,7 @@ import {
 } from "@bb/plugin-build/runtime-shims";
 import {
   createPluginFrontendPageLifecycle,
+  installPluginFrontendNavigationObserver,
   installPluginRuntime,
   loadPluginFrontend,
   type PluginFrontendCandidate,
@@ -290,5 +291,167 @@ describe("createPluginFrontendPageLifecycle", () => {
     createPluginFrontendPageLifecycle(deps).onPageHide({ persisted: false });
     expect(deps.discard).toHaveBeenCalledTimes(1);
     expect(deps.restore).not.toHaveBeenCalled();
+  });
+});
+
+describe("installPluginFrontendNavigationObserver", () => {
+  function createFakeWindow(initialPathname: string) {
+    let pathname = initialPathname;
+    const popstateListeners = new Set<() => void>();
+    const baseThisValues: unknown[] = [];
+    const basePushState = vi.fn(function (
+      this: unknown,
+      _state: unknown,
+      _unused: string,
+      url?: string | URL | null,
+    ) {
+      baseThisValues.push(this);
+      if (typeof url === "string") pathname = url;
+    });
+    const baseReplaceState = vi.fn(function (
+      this: unknown,
+      _state: unknown,
+      _unused: string,
+      url?: string | URL | null,
+    ) {
+      baseThisValues.push(this);
+      if (typeof url === "string") pathname = url;
+    });
+    const historyProto = {
+      pushState: basePushState,
+      replaceState: baseReplaceState,
+    };
+    const history = Object.create(historyProto) as History;
+    const fakeWindow = {
+      history,
+      location: {
+        get pathname() {
+          return pathname;
+        },
+        set pathname(next: string) {
+          pathname = next;
+        },
+      },
+      addEventListener: (type: string, listener: () => void) => {
+        if (type === "popstate") popstateListeners.add(listener);
+      },
+      removeEventListener: (type: string, listener: () => void) => {
+        if (type === "popstate") popstateListeners.delete(listener);
+      },
+      dispatchPopstate: (nextPathname: string) => {
+        pathname = nextPathname;
+        for (const listener of popstateListeners) listener();
+      },
+    };
+    return {
+      fakeWindow,
+      history,
+      basePushState,
+      baseReplaceState,
+      baseThisValues,
+      popstateListeners,
+    };
+  }
+
+  it("notifies on pushState, replaceState, and popstate and tears down cleanly", () => {
+    const {
+      fakeWindow,
+      history,
+      basePushState,
+      baseReplaceState,
+      baseThisValues,
+      popstateListeners,
+    } = createFakeWindow("/");
+    const seen: string[] = [];
+    const dispose = installPluginFrontendNavigationObserver(
+      fakeWindow as unknown as Window,
+      (pathname) => seen.push(pathname),
+    );
+
+    history.pushState({}, "", "/plugins/automations/automations");
+    history.pushState({}, "", "/plugins/automations/automations");
+    history.replaceState({}, "", "/settings/plugins/memory");
+    fakeWindow.dispatchPopstate("/");
+
+    expect(seen).toEqual([
+      "/plugins/automations/automations",
+      "/settings/plugins/memory",
+      "/",
+    ]);
+    expect(baseThisValues).toEqual([history, history, history]);
+
+    dispose();
+    dispose();
+    expect(Object.prototype.hasOwnProperty.call(history, "pushState")).toBe(
+      false,
+    );
+    expect(Object.prototype.hasOwnProperty.call(history, "replaceState")).toBe(
+      false,
+    );
+    expect(history.pushState).toBe(basePushState);
+    expect(history.replaceState).toBe(baseReplaceState);
+    expect(popstateListeners.size).toBe(0);
+
+    history.pushState({}, "", "/plugins/tasks/tasks");
+    fakeWindow.dispatchPopstate("/settings");
+    expect(seen).toEqual([
+      "/plugins/automations/automations",
+      "/settings/plugins/memory",
+      "/",
+    ]);
+  });
+
+  it("chains safely with wrappers installed before and after and preserves this binding", () => {
+    const { fakeWindow, history, baseThisValues } = createFakeWindow("/");
+    const order: string[] = [];
+    const innerPrev = history.pushState;
+    const preWrapper: History["pushState"] = function (this: History, ...args) {
+      order.push("pre");
+      return Reflect.apply(innerPrev, this, args);
+    };
+    history.pushState = preWrapper;
+
+    const dispose = installPluginFrontendNavigationObserver(
+      fakeWindow as unknown as Window,
+      (pathname) => order.push(`observer:${pathname}`),
+    );
+
+    const middle = history.pushState;
+    const postWrapper: History["pushState"] = function (
+      this: History,
+      ...args
+    ) {
+      order.push("post");
+      return Reflect.apply(middle, this, args);
+    };
+    history.pushState = postWrapper;
+
+    const customTarget = Object.create(history) as History;
+    history.pushState.call(customTarget, {}, "", "/plugins/docs/docs");
+
+    expect(order).toEqual(["post", "pre", "observer:/plugins/docs/docs"]);
+    expect(baseThisValues).toEqual([customTarget]);
+
+    dispose();
+    expect(history.pushState).toBe(postWrapper);
+    order.length = 0;
+    history.pushState({}, "", "/settings");
+    expect(order).toEqual(["post", "pre"]);
+  });
+
+  it("swallows observer errors without breaking history navigation", () => {
+    const { fakeWindow, history } = createFakeWindow("/");
+    const dispose = installPluginFrontendNavigationObserver(
+      fakeWindow as unknown as Window,
+      () => {
+        throw new Error("boom");
+      },
+    );
+
+    expect(() =>
+      history.pushState({}, "", "/plugins/skills/library"),
+    ).not.toThrow();
+    expect(fakeWindow.location.pathname).toBe("/plugins/skills/library");
+    dispose();
   });
 });

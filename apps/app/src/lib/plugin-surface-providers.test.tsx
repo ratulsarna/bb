@@ -8,6 +8,7 @@ import {
 } from "./plugin-frontend-boot-state";
 import {
   expectedSurfaceProviderIds,
+  frontendPriorityPluginIds,
   useRememberSurfaceProvider,
   type PluginSurface,
 } from "./plugin-surface-providers";
@@ -50,5 +51,36 @@ describe("expectedSurfaceProviderIds", () => {
       "bb--composer",
       "navigation",
     ]);
+  });
+
+  it("includes bb--composer in boot priority on composer routes and defers it on plugin panel and settings routes", () => {
+    expect(frontendPriorityPluginIds("/")).toContain("bb--composer");
+    expect(frontendPriorityPluginIds("/threads/thr_123")).toContain(
+      "bb--composer",
+    );
+    expect(
+      frontendPriorityPluginIds("/projects/proj_1/threads/thr_123"),
+    ).toContain("bb--composer");
+
+    expect(frontendPriorityPluginIds("/plugins/pipeline/board")).toEqual([
+      "pipeline",
+      "thread-list",
+      "navigation",
+    ]);
+    expect(
+      frontendPriorityPluginIds("/plugins/pipeline/board/settings"),
+    ).toEqual(["pipeline", "thread-list", "navigation"]);
+    expect(frontendPriorityPluginIds("/settings")).toEqual([
+      "thread-list",
+      "navigation",
+    ]);
+    expect(frontendPriorityPluginIds("/settings/plugins/memory")).toEqual([
+      "memory",
+      "thread-list",
+      "navigation",
+    ]);
+    expect(frontendPriorityPluginIds("/settings/plugins/bb--composer")).toEqual(
+      ["bb--composer", "thread-list", "navigation"],
+    );
   });
 });

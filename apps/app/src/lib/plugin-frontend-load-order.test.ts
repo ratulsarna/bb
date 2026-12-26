@@ -2,8 +2,14 @@ import { describe, expect, it, vi } from "vitest";
 import { definePluginApp } from "./plugin-app-definition";
 import { registerLazyPart } from "./lazy-parts";
 import {
+  frontendPriorityPluginIds,
+  isComposerPriorityPathname,
+} from "./plugin-surface-providers";
+import {
   createPluginFrontendReconcileState,
+  isDeferredPluginFrontendCandidate,
   orderPluginFrontendCandidates,
+  promoteDeferredPluginFrontends,
   reconcilePluginFrontends,
   type PluginFrontendCandidate,
   type PluginFrontendReconcileDeps,
@@ -459,5 +465,293 @@ describe("reconcilePluginFrontends load scheduling", () => {
     expect(state.records.get("broken")?.status).toBe("failed");
     expect(state.records.get("fine")?.status).toBe("loaded");
     expect(state.records.get("also")?.status).toBe("loaded");
+  });
+
+  it("defers non-chrome plugins to idle turns after eager plugins finish and skips eager CSS preload", async () => {
+    const imports = makeDeferredImports();
+    const prefetchCss = vi.fn();
+    const prefetchModule = vi.fn();
+    const applyCss = vi.fn();
+    const idleCallbacks: Array<() => void> = [];
+    const state = createPluginFrontendReconcileState();
+    const deps = makeDeps(
+      [
+        candidate("thread-list", 900),
+        candidate("nav-plugin", 200),
+        candidate("bg-small", 50),
+        candidate("bg-large", 500),
+      ],
+      {
+        importModule: imports.importModule,
+        priorityPluginIds: () => ["thread-list"],
+        isDeferredCandidate: (c) => c.pluginId.startsWith("bg-"),
+        scheduleDeferred: (cb) => {
+          idleCallbacks.push(cb);
+          return () => {
+            const idx = idleCallbacks.indexOf(cb);
+            if (idx >= 0) idleCallbacks.splice(idx, 1);
+          };
+        },
+        prefetchCss,
+        prefetchModule,
+        applyCss,
+      },
+    );
+
+    const done = reconcilePluginFrontends(state, deps);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+
+    expect(imports.started).toEqual([
+      "/api/v1/plugins/thread-list/assets/app.js?h=h",
+      "/api/v1/plugins/nav-plugin/assets/app.js?h=h",
+    ]);
+    expect(prefetchCss).toHaveBeenCalledTimes(1);
+    expect(prefetchCss).toHaveBeenCalledWith(
+      "/api/v1/plugins/thread-list/assets/app.css?h=h",
+    );
+    expect(prefetchModule).not.toHaveBeenCalled();
+
+    await imports.resolveNext();
+    await imports.resolveNext();
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    expect(imports.started).toHaveLength(2);
+    expect(idleCallbacks).toHaveLength(1);
+    expect(applyCss).toHaveBeenCalledWith(
+      "thread-list",
+      "/api/v1/plugins/thread-list/assets/app.css?h=h",
+    );
+    expect(applyCss).toHaveBeenCalledWith(
+      "nav-plugin",
+      "/api/v1/plugins/nav-plugin/assets/app.css?h=h",
+      { preload: false },
+    );
+
+    idleCallbacks.shift()?.();
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    expect(imports.started).toEqual([
+      "/api/v1/plugins/thread-list/assets/app.js?h=h",
+      "/api/v1/plugins/nav-plugin/assets/app.js?h=h",
+      "/api/v1/plugins/bg-small/assets/app.js?h=h",
+    ]);
+    await imports.resolveNext();
+    expect(idleCallbacks).toHaveLength(1);
+
+    idleCallbacks.shift()?.();
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    expect(imports.started).toEqual([
+      "/api/v1/plugins/thread-list/assets/app.js?h=h",
+      "/api/v1/plugins/nav-plugin/assets/app.js?h=h",
+      "/api/v1/plugins/bg-small/assets/app.js?h=h",
+      "/api/v1/plugins/bg-large/assets/app.js?h=h",
+    ]);
+    await imports.resolveNext();
+    await done;
+  });
+
+  it("promotes a deferred plugin immediately on demand, cancelling its idle wait and preloading its CSS", async () => {
+    const imports = makeDeferredImports();
+    const applyCss = vi.fn();
+    const flushSlotBatch = vi.fn();
+    const idleCallbacks: Array<() => void> = [];
+    const state = createPluginFrontendReconcileState();
+    const deps = makeDeps(
+      [
+        candidate("thread-list", 900),
+        candidate("bg-first", 50),
+        candidate("bg-target", 500),
+      ],
+      {
+        importModule: imports.importModule,
+        priorityPluginIds: () => ["thread-list"],
+        isDeferredCandidate: (c) => c.pluginId.startsWith("bg-"),
+        scheduleDeferred: (cb) => {
+          idleCallbacks.push(cb);
+          return () => {
+            const idx = idleCallbacks.indexOf(cb);
+            if (idx >= 0) idleCallbacks.splice(idx, 1);
+          };
+        },
+        applyCss,
+        flushSlotBatch,
+      },
+    );
+
+    const done = reconcilePluginFrontends(state, deps);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    await imports.resolveNext();
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    expect(idleCallbacks).toHaveLength(1);
+
+    promoteDeferredPluginFrontends(state, { pluginIds: ["bg-target"] });
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+
+    expect(imports.started).toEqual([
+      "/api/v1/plugins/thread-list/assets/app.js?h=h",
+      "/api/v1/plugins/bg-target/assets/app.js?h=h",
+    ]);
+    await imports.resolveNext();
+    expect(applyCss).toHaveBeenCalledWith(
+      "bg-target",
+      "/api/v1/plugins/bg-target/assets/app.css?h=h",
+    );
+    expect(flushSlotBatch).toHaveBeenCalled();
+
+    expect(idleCallbacks).toHaveLength(1);
+    idleCallbacks.shift()?.();
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    await imports.resolveNext();
+    await done;
+  });
+
+  it("classifies deferred candidates by route ownership, settings path, and cold-load prefixes", () => {
+    const provider = candidate("provider-sample", 100);
+    const builtinBg = candidate("memory", 100);
+    const unknownThirdParty = candidate("custom-nav-panel", 100);
+
+    expect(
+      isDeferredPluginFrontendCandidate(provider, "/", {
+        provenance: "builtin",
+        hasSettings: false,
+      }),
+    ).toBe(true);
+    expect(
+      isDeferredPluginFrontendCandidate(builtinBg, "/", {
+        provenance: "builtin",
+        hasSettings: true,
+      }),
+    ).toBe(true);
+    expect(
+      isDeferredPluginFrontendCandidate(builtinBg, "/settings", {
+        provenance: "builtin",
+        hasSettings: true,
+      }),
+    ).toBe(false);
+    expect(
+      isDeferredPluginFrontendCandidate(builtinBg, "/settings/plugins/memory", {
+        provenance: "builtin",
+        hasSettings: true,
+      }),
+    ).toBe(false);
+    expect(
+      isDeferredPluginFrontendCandidate(unknownThirdParty, "/", {
+        provenance: "direct",
+        hasSettings: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("flushes the slot batch immediately when the active page-owning plugin registers", async () => {
+    const imports = makeDeferredImports();
+    const flushSlotBatch = vi.fn();
+    const state = createPluginFrontendReconcileState();
+    const deps = makeDeps(
+      [candidate("pipeline", 100), candidate("thread-list", 200)],
+      {
+        importModule: imports.importModule,
+        priorityPluginIds: () => ["pipeline", "thread-list"],
+        restoredLazyParts: () => [
+          { kind: "nav-panel-page", pluginId: "pipeline", path: "board" },
+        ],
+        flushSlotBatch,
+      },
+    );
+
+    const done = reconcilePluginFrontends(state, deps);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    expect(imports.started).toEqual([
+      "/api/v1/plugins/pipeline/assets/app.js?h=h",
+      "/api/v1/plugins/thread-list/assets/app.js?h=h",
+    ]);
+
+    await imports.resolveNext();
+    expect(flushSlotBatch).toHaveBeenCalledTimes(1);
+
+    await imports.resolveNext();
+    await done;
+  });
+
+  it("keeps bb--composer boot-priority on composer routes, defers it on plugin/settings routes, and wakes it immediately on navigation back", async () => {
+    const composer = candidate("bb--composer", 150_000);
+    expect(isDeferredPluginFrontendCandidate(composer, "/")).toBe(false);
+    expect(isDeferredPluginFrontendCandidate(composer, "/threads/thr_1")).toBe(
+      false,
+    );
+    expect(
+      isDeferredPluginFrontendCandidate(composer, "/plugins/pipeline/board"),
+    ).toBe(true);
+    expect(
+      isDeferredPluginFrontendCandidate(
+        composer,
+        "/plugins/pipeline/board/settings",
+      ),
+    ).toBe(true);
+    expect(isDeferredPluginFrontendCandidate(composer, "/settings")).toBe(true);
+    expect(
+      isDeferredPluginFrontendCandidate(composer, "/settings/plugins/memory"),
+    ).toBe(true);
+
+    const imports = makeDeferredImports();
+    const applyCss = vi.fn();
+    const flushSlotBatch = vi.fn();
+    const idleCallbacks: Array<() => void> = [];
+    const state = createPluginFrontendReconcileState();
+    let currentPathname = "/plugins/pipeline/board";
+    const deps = makeDeps(
+      [
+        candidate("pipeline", 60_000),
+        candidate("thread-list", 40_000),
+        candidate("navigation", 10_000),
+        composer,
+      ],
+      {
+        importModule: imports.importModule,
+        priorityPluginIds: () => frontendPriorityPluginIds(currentPathname),
+        isDeferredCandidate: (c) =>
+          isDeferredPluginFrontendCandidate(c, currentPathname),
+        scheduleDeferred: (cb) => {
+          idleCallbacks.push(cb);
+          return () => {
+            const idx = idleCallbacks.indexOf(cb);
+            if (idx >= 0) idleCallbacks.splice(idx, 1);
+          };
+        },
+        applyCss,
+        flushSlotBatch,
+      },
+    );
+
+    const done = reconcilePluginFrontends(state, deps);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+
+    expect(imports.started).toEqual([
+      "/api/v1/plugins/pipeline/assets/app.js?h=h",
+      "/api/v1/plugins/thread-list/assets/app.js?h=h",
+      "/api/v1/plugins/navigation/assets/app.js?h=h",
+    ]);
+
+    await imports.resolveNext();
+    await imports.resolveNext();
+    await imports.resolveNext();
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    expect(idleCallbacks).toHaveLength(1);
+
+    currentPathname = "/";
+    expect(isComposerPriorityPathname(currentPathname)).toBe(true);
+    promoteDeferredPluginFrontends(state, { pluginIds: ["bb--composer"] });
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+
+    expect(imports.started).toEqual([
+      "/api/v1/plugins/pipeline/assets/app.js?h=h",
+      "/api/v1/plugins/thread-list/assets/app.js?h=h",
+      "/api/v1/plugins/navigation/assets/app.js?h=h",
+      "/api/v1/plugins/bb--composer/assets/app.js?h=h",
+    ]);
+    await imports.resolveNext();
+    await done;
+    expect(applyCss).toHaveBeenCalledWith(
+      "bb--composer",
+      "/api/v1/plugins/bb--composer/assets/app.css?h=h",
+    );
+    expect(flushSlotBatch).toHaveBeenCalled();
   });
 });
