@@ -17,6 +17,7 @@ import {
   markThreadDeleted,
   listThreadDeletionTree,
   listPluginThreadMetadata,
+  listSidebarThreadSubtree,
   listThreadAncestors,
   listThreadDescendants,
   searchThreadsWithPendingInteractionState,
@@ -317,10 +318,28 @@ export function registerThreadBaseRoutes(app: Hono, deps: AppDeps): void {
 
   get(routes.sidebarPage, (context, query) => {
     if (query.sectionId) requireThreadSection(deps, query.sectionId);
-    const { rows, nextCursor } = readSidebarThreadPage(deps, query);
+    const { rows, childCounts, nextCursor } = readSidebarThreadPage(
+      deps,
+      query,
+    );
     return context.json({
       threads: toThreadListEntryResponses(deps, { threads: rows }),
       nextCursor,
+      ...(childCounts === undefined ? {} : { childCounts }),
+    });
+  });
+
+  get(routes.sidebarSubtree, (context, query) => {
+    const result = listSidebarThreadSubtree(deps.db, {
+      threadId: context.req.param("id"),
+      includeAncestors: query.ancestors === "true",
+    });
+    if (result === null) {
+      throw new ApiError(404, "thread_not_found", "Thread not found");
+    }
+    return context.json({
+      rootThreadId: result.rootThreadId,
+      threads: toThreadListEntryResponses(deps, { threads: result.threads }),
     });
   });
 

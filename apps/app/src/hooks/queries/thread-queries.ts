@@ -11,6 +11,7 @@ import {
 import { useCallback, useMemo } from "react";
 import type { PendingInteraction, ThreadListEntry } from "@bb/domain";
 import type {
+  SidebarBootstrapResponse,
   ThreadListResponse,
   ThreadPendingInteractionsResponse,
   ThreadResponse,
@@ -32,11 +33,14 @@ import {
   getCachedSidebarNavigationThreads,
   getCachedThreadListPlaceholder,
   findSidebarNavigationThreadPlaceholder,
+  listSidebarNavigationThreads,
 } from "../cache-owners/query-cache";
 import {
+  useSidebarNavigationSelection,
   useSidebarNavigationThreadSelection,
   type SidebarNavigationThreadSelection,
 } from "./sidebar-navigation-query";
+import { isSidebarSubtreeLoaded } from "@/lib/sidebar-child-trees";
 import {
   getCachedThreadLists,
   iterateThreadListCacheEntries,
@@ -473,12 +477,28 @@ export function useChildThreads({
   parentThreadId,
 }: UseChildThreadsArgs): UseChildThreadsResult {
   const enabled = enabledOption && Boolean(parentThreadId);
+  const queryClient = useQueryClient();
   useThreadListRealtimeSubscription({ enabled });
   const selectChildren = useCallback(
-    (threads: ThreadListEntry[]) => selectChildThreads(threads, parentThreadId),
-    [parentThreadId],
+    (navigation: SidebarBootstrapResponse): ThreadListResponse | undefined => {
+      if (parentThreadId === undefined) return EMPTY_THREAD_LIST;
+      const loaded = selectChildThreads(
+        listSidebarNavigationThreads(navigation),
+        parentThreadId,
+      );
+      const summaryCount = navigation.childCounts?.[parentThreadId];
+      if (
+        summaryCount !== undefined &&
+        summaryCount > loaded.length &&
+        !isSidebarSubtreeLoaded(queryClient, parentThreadId)
+      ) {
+        return undefined;
+      }
+      return loaded;
+    },
+    [parentThreadId, queryClient],
   );
-  const sidebar = useSidebarNavigationThreadSelection(selectChildren);
+  const sidebar = useSidebarNavigationSelection(selectChildren);
   const fallbackQuery = useQuery(
     childThreadsFallbackQueryOptions({
       parentThreadId,

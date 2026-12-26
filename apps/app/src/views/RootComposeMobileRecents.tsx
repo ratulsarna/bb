@@ -42,6 +42,7 @@ import { cn } from "@bb/shared-ui/lib/utils";
 import { usePromptDraftInputThreadIds } from "@/hooks/usePromptDraftStorage";
 import { useThreadListEntryStatus } from "@/hooks/useThreadListEntryStatus";
 import { mobileRecentsCollapsedThreadIdsAtom } from "./mobile-recents-collapse";
+import { useSidebarChildTrees } from "@/lib/sidebar-child-trees";
 
 export const MOBILE_RECENT_ROW_HEIGHT_PX = 60;
 export const MOBILE_RECENT_LABEL_HEIGHT_PX = 24;
@@ -64,6 +65,8 @@ interface GetMobileRecentThreadsArgs {
   collapsedThreadIds: ReadonlySet<string>;
   draftThreadIds: ReadonlySet<string>;
   threads: readonly ThreadListEntry[];
+  childCounts?: Readonly<Record<string, number>>;
+  loadedRootIds?: ReadonlySet<string>;
 }
 
 interface MobileRecentThreadRowProps {
@@ -159,22 +162,31 @@ export interface MobileRecentThreadRow {
 const NO_HIDDEN_THREADS: readonly ThreadListEntry[] = [];
 
 function flattenMobileRecentNodes({
+  childCounts,
   collapsedThreadIds,
   draftThreadIds,
   items,
+  loadedRootIds,
   rows,
 }: {
+  childCounts?: Readonly<Record<string, number>>;
   collapsedThreadIds: ReadonlySet<string>;
   draftThreadIds: ReadonlySet<string>;
   items: readonly ProjectThreadItem[];
+  loadedRootIds?: ReadonlySet<string>;
   rows: MobileRecentThreadRow[];
 }): void {
   for (const { node } of items) {
-    const hasChildren = node.children.length > 0;
-    const isCollapsed = hasChildren && collapsedThreadIds.has(node.thread.id);
-    const hiddenThreads = isCollapsed
-      ? getProjectThreadItemDescendants(node.children)
-      : NO_HIDDEN_THREADS;
+    const loadedDescendants = getProjectThreadItemDescendants(node.children);
+    const summaryCount = childCounts?.[node.thread.id] ?? 0;
+    const hasUnloadedChildren =
+      summaryCount > loadedDescendants.length &&
+      !(loadedRootIds?.has(node.thread.id) ?? false);
+    const hasChildren = node.children.length > 0 || hasUnloadedChildren;
+    const isCollapsed =
+      hasChildren &&
+      (hasUnloadedChildren || collapsedThreadIds.has(node.thread.id));
+    const hiddenThreads = isCollapsed ? loadedDescendants : NO_HIDDEN_THREADS;
     rows.push({
       thread: node.thread,
       depth: node.depth,
@@ -187,9 +199,11 @@ function flattenMobileRecentNodes({
     });
     if (hasChildren && !isCollapsed) {
       flattenMobileRecentNodes({
+        childCounts,
         collapsedThreadIds,
         draftThreadIds,
         items: node.children,
+        loadedRootIds,
         rows,
       });
     }
@@ -236,15 +250,19 @@ function getInitialVisibleRowCount(): number {
 }
 
 export function getMobileRecentThreads({
+  childCounts,
   collapsedThreadIds,
   draftThreadIds,
+  loadedRootIds,
   threads,
 }: GetMobileRecentThreadsArgs): MobileRecentThreadRow[] {
   const rows: MobileRecentThreadRow[] = [];
   flattenMobileRecentNodes({
+    childCounts,
     collapsedThreadIds,
     draftThreadIds,
     items: buildChronologicalThreadList(threads, compareMobileRecentThreads),
+    loadedRootIds,
     rows,
   });
   return rows;
@@ -432,6 +450,7 @@ export function RootComposeMobileRecents({
       ]),
     );
   }, [environmentProviders]);
+  const childTrees = useSidebarChildTrees();
   const [collapsedThreadIdList, setCollapsedThreadIdList] = useAtom(
     mobileRecentsCollapsedThreadIdsAtom,
   );
@@ -442,13 +461,23 @@ export function RootComposeMobileRecents({
   const draftThreadIds = usePromptDraftInputThreadIds(threads);
   const toggleCollapsed = useCallback(
     (threadId: string) => {
+      const summaryCount = childTrees.childCounts[threadId] ?? 0;
+      if (summaryCount > 0 && !childTrees.loadedRootIds.has(threadId)) {
+        setCollapsedThreadIdList((current) =>
+          current.includes(threadId)
+            ? current.filter((id) => id !== threadId)
+            : current,
+        );
+        void childTrees.loadSubtree(threadId);
+        return;
+      }
       setCollapsedThreadIdList((current) =>
         current.includes(threadId)
           ? current.filter((id) => id !== threadId)
           : [...current, threadId],
       );
     },
-    [setCollapsedThreadIdList],
+    [childTrees, setCollapsedThreadIdList],
   );
   useEffect(() => {
     if (highlightedThreadId === null) return;
@@ -465,11 +494,19 @@ export function RootComposeMobileRecents({
   const recentThreads = useMemo(
     () =>
       getMobileRecentThreads({
+        childCounts: childTrees.childCounts,
         collapsedThreadIds,
         draftThreadIds,
+        loadedRootIds: childTrees.loadedRootIds,
         threads,
       }),
-    [collapsedThreadIds, draftThreadIds, threads],
+    [
+      childTrees.childCounts,
+      childTrees.loadedRootIds,
+      collapsedThreadIds,
+      draftThreadIds,
+      threads,
+    ],
   );
   const highlightedRowIndex =
     highlightedThreadId === null

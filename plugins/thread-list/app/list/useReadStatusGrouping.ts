@@ -92,10 +92,27 @@ export function useReadStatusGrouping({
     },
     [groupByReadStatus, setCollapsedThreadIdList, setExpandedWhileGrouped],
   );
+  const ensureThreadExpanded = useCallback(
+    (threadId: string) => {
+      if (groupByReadStatus) {
+        setExpandedWhileGrouped((current) =>
+          current.includes(threadId) ? current : [...current, threadId],
+        );
+      } else {
+        setCollapsedThreadIdList((current) =>
+          current.includes(threadId)
+            ? current.filter((currentId) => currentId !== threadId)
+            : current,
+        );
+      }
+    },
+    [groupByReadStatus, setCollapsedThreadIdList, setExpandedWhileGrouped],
+  );
   return {
     comparator: groupedComparator,
     collapsedThreadIds,
     toggleThreadCollapsed,
+    ensureThreadExpanded,
   };
 }
 

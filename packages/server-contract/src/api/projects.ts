@@ -467,18 +467,36 @@ export type ProjectWithThreadsResponse = z.infer<
   typeof projectWithThreadsResponseSchema
 >;
 
+export const sidebarBootstrapChildrenModeSchema = z.enum(["all", "summary"]);
+export type SidebarBootstrapChildrenMode = z.infer<
+  typeof sidebarBootstrapChildrenModeSchema
+>;
+
 export const sidebarBootstrapQuerySchema = z
   .object({
     view: z.literal("compact").optional(),
     attention: z.literal("ids").optional(),
     limit: z.string().regex(/^\d+$/).optional(),
+    children: sidebarBootstrapChildrenModeSchema.optional(),
+    expanded: z.string().min(1).max(8_192).optional(),
   })
   .refine(
     ({ view, attention, limit }) =>
       view === "compact" || (attention === undefined && limit === undefined),
     { message: "attention and limit require the compact view" },
+  )
+  .refine(
+    ({ children, expanded }) =>
+      expanded === undefined || children === "summary",
+    { message: "expanded requires children=summary" },
   );
 export type SidebarBootstrapQuery = z.infer<typeof sidebarBootstrapQuerySchema>;
+
+export const sidebarChildCountsSchema = z.record(
+  z.string().min(1),
+  z.number().int().nonnegative(),
+);
+export type SidebarChildCounts = z.infer<typeof sidebarChildCountsSchema>;
 
 export const sidebarBootstrapResponseSchema = z.object({
   page: z
@@ -494,6 +512,7 @@ export const sidebarBootstrapResponseSchema = z.object({
         .optional(),
     })
     .optional(),
+  childCounts: sidebarChildCountsSchema.optional(),
   sections: z.array(threadSectionSchema),
   projects: z.array(projectWithThreadsResponseSchema),
   personalProject: projectWithThreadsResponseSchema,

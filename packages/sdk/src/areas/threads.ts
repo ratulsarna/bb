@@ -40,6 +40,7 @@ import type {
   ThreadCountQuery,
   ThreadCountResponse,
   ThreadListResponse,
+  SidebarBootstrapChildrenMode,
   SidebarThreadPageResponse,
   ThreadMessageResponse,
   ThreadRunningResponse,
@@ -117,6 +118,7 @@ export interface SidebarThreadPageArgs {
   limit?: number;
   sectionId?: string;
   unsectioned?: boolean;
+  children?: SidebarBootstrapChildrenMode;
   signal?: AbortSignal;
 }
 
@@ -1856,6 +1858,9 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
               ...(input.limit === undefined
                 ? {}
                 : { limit: String(input.limit) }),
+              ...(input.children === undefined
+                ? {}
+                : { children: input.children }),
             },
           },
           ...signalRequestArgs(input.signal),

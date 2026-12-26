@@ -172,6 +172,7 @@ import {
   SidebarThreadDragChip,
 } from "../dnd/sidebarThreadDragChip.js";
 import { useSortableItemIds } from "../dnd/useStableItemIds.js";
+import { useSidebarChildTreesContext } from "./sidebarChildTreesContext.js";
 
 const SIDEBAR_STICKY_PARENT_DEPTH_CAP = 4;
 
@@ -1462,8 +1463,12 @@ export const ThreadTreeNodeRow = memo(function ThreadTreeNodeRow({
   sortableRef,
   sortableStyle,
 }: ThreadTreeNodeRowProps) {
+  const { childCounts, loadingRootIds } = useSidebarChildTreesContext();
+  const summaryChildCount = childCounts[node.thread.id] ?? 0;
+  const totalChildCount = Math.max(node.stats.childCount, summaryChildCount);
+  const isLoadingChildren = loadingRootIds.has(node.thread.id);
   const isCollapsed = collapsedThreadIds.has(node.thread.id);
-  const hasChildren = node.children.length > 0;
+  const hasChildren = totalChildCount > 0;
   const isParent = hasChildren;
   const nestDropEnabled = Boolean(sectionDnd);
   const { setNodeRef: setNestDropNodeRef } = useDroppable({
@@ -1517,7 +1522,7 @@ export const ThreadTreeNodeRow = memo(function ThreadTreeNodeRow({
     () =>
       getThreadRowOptions({
         hiddenThreads: node.stats.hiddenThreads,
-        childCount: node.stats.childCount,
+        childCount: totalChildCount,
         consumeClickSuppression,
         dragBindings,
         depthOffset,
@@ -1542,6 +1547,7 @@ export const ThreadTreeNodeRow = memo(function ThreadTreeNodeRow({
       nestDrop,
       node,
       onToggleThreadCollapsed,
+      totalChildCount,
     ],
   );
   const rowProjectId = node.thread.projectId;
@@ -1580,47 +1586,59 @@ export const ThreadTreeNodeRow = memo(function ThreadTreeNodeRow({
         <div className="relative space-y-px">
           <ThreadTreeGroupLine parentRowDepth={parentRowDepth} />
           {showChildren ? (
-            <SidebarWindowedItems
-              itemKeys={itemKeys}
-              estimateRows={estimateRows}
-              getNavigationEntries={getNavigationEntries}
-              alwaysMountedKeys={alwaysMountedKeys}
-              renderItem={(index) => {
-                const item = node.children[index];
-                if (!item) {
-                  return null;
-                }
-                const itemKey = getSidebarItemKey(item);
-                return (
-                  <Fragment key={itemKey}>
-                    {nestPreviewThread !== null &&
-                    nestPreviewBeforeKey === itemKey ? (
-                      <NestDropPreviewRow
-                        depth={parentRowDepth + 1}
-                        thread={nestPreviewThread}
+            node.children.length === 0 && isLoadingChildren ? (
+              <div
+                style={{
+                  paddingLeft: getSidebarThreadRowPaddingLeft(
+                    parentRowDepth + 1,
+                  ),
+                }}
+              >
+                <ThreadTreeLoadingSkeleton />
+              </div>
+            ) : (
+              <SidebarWindowedItems
+                itemKeys={itemKeys}
+                estimateRows={estimateRows}
+                getNavigationEntries={getNavigationEntries}
+                alwaysMountedKeys={alwaysMountedKeys}
+                renderItem={(index) => {
+                  const item = node.children[index];
+                  if (!item) {
+                    return null;
+                  }
+                  const itemKey = getSidebarItemKey(item);
+                  return (
+                    <Fragment key={itemKey}>
+                      {nestPreviewThread !== null &&
+                      nestPreviewBeforeKey === itemKey ? (
+                        <NestDropPreviewRow
+                          depth={parentRowDepth + 1}
+                          thread={nestPreviewThread}
+                        />
+                      ) : null}
+                      <SectionDndItemRow
+                        projectId={rowProjectId}
+                        item={item}
+                        depthOffset={depthOffset}
+                        selectedThreadId={selectedThreadIdWithin(
+                          item,
+                          selectedThreadId,
+                        )}
+                        collapsedThreadIds={collapsedThreadIds}
+                        collapsedEnvironmentIds={collapsedEnvironmentIds}
+                        onProjectSelect={onProjectSelect}
+                        onToggleThreadCollapsed={onToggleThreadCollapsed}
+                        onToggleEnvironmentCollapsed={
+                          onToggleEnvironmentCollapsed
+                        }
+                        sectionDnd={sectionDnd ?? undefined}
                       />
-                    ) : null}
-                    <SectionDndItemRow
-                      projectId={rowProjectId}
-                      item={item}
-                      depthOffset={depthOffset}
-                      selectedThreadId={selectedThreadIdWithin(
-                        item,
-                        selectedThreadId,
-                      )}
-                      collapsedThreadIds={collapsedThreadIds}
-                      collapsedEnvironmentIds={collapsedEnvironmentIds}
-                      onProjectSelect={onProjectSelect}
-                      onToggleThreadCollapsed={onToggleThreadCollapsed}
-                      onToggleEnvironmentCollapsed={
-                        onToggleEnvironmentCollapsed
-                      }
-                      sectionDnd={sectionDnd ?? undefined}
-                    />
-                  </Fragment>
-                );
-              }}
-            />
+                    </Fragment>
+                  );
+                }}
+              />
+            )
           ) : null}
           {nestPreviewThread !== null && nestPreviewBeforeKey === null ? (
             <NestDropPreviewRow

@@ -21,6 +21,7 @@ import type {
   PromptHistoryResponse,
   PromptHistoryQuery,
   ReorderProjectRequest,
+  SidebarBootstrapChildrenMode,
   SidebarBootstrapResponse,
   UpdateProjectRequest,
   UpdateProjectSourceRequest,
@@ -141,6 +142,8 @@ export interface ProjectSidebarBootstrapArgs {
   view?: "compact";
   attention?: "ids";
   limit?: number;
+  children?: SidebarBootstrapChildrenMode;
+  expanded?: readonly string[];
   signal?: AbortSignal;
 }
 
@@ -787,21 +790,37 @@ export function createProjectsArea(args: CreateSdkAreaArgs): ProjectsArea {
       );
     },
     async sidebarBootstrap(input = {}) {
+      const hasCompactFields =
+        input.view !== undefined ||
+        input.attention !== undefined ||
+        input.limit !== undefined;
+      const expandedValue =
+        input.expanded !== undefined && input.expanded.length > 0
+          ? input.expanded.join(",")
+          : undefined;
+      const hasQuery =
+        hasCompactFields ||
+        input.children !== undefined ||
+        expandedValue !== undefined;
       return transport.readJson(
         transport.api.v1["sidebar-bootstrap"].$get(
-          input.view === undefined &&
-            input.attention === undefined &&
-            input.limit === undefined
+          !hasQuery
             ? {}
             : {
                 query: {
-                  view: "compact",
+                  ...(hasCompactFields ? { view: "compact" as const } : {}),
                   ...(input.limit === undefined
                     ? {}
                     : { limit: String(input.limit) }),
                   ...(input.attention === undefined
                     ? {}
                     : { attention: input.attention }),
+                  ...(input.children === undefined
+                    ? {}
+                    : { children: input.children }),
+                  ...(expandedValue === undefined
+                    ? {}
+                    : { expanded: expandedValue }),
                 },
               },
           ...signalRequestArgs(input.signal),

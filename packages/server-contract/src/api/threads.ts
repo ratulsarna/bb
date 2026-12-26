@@ -558,6 +558,7 @@ export const sidebarThreadPageQuerySchema = z.object({
   sectionId: z.string().min(1).optional(),
   unsectioned: z.literal("true").optional(),
   limit: z.string().regex(/^\d+$/).optional(),
+  children: z.enum(["all", "summary"]).optional(),
 });
 export type SidebarThreadPageQuery = z.infer<
   typeof sidebarThreadPageQuerySchema
@@ -566,9 +567,27 @@ export type SidebarThreadPageQuery = z.infer<
 export const sidebarThreadPageResponseSchema = z.object({
   threads: threadListResponseSchema,
   nextCursor: z.string().nullable(),
+  childCounts: z
+    .record(z.string().min(1), z.number().int().nonnegative())
+    .optional(),
 });
 export type SidebarThreadPageResponse = z.infer<
   typeof sidebarThreadPageResponseSchema
+>;
+
+export const sidebarThreadSubtreeQuerySchema = z.object({
+  ancestors: z.enum(["true", "false"]).optional(),
+});
+export type SidebarThreadSubtreeQuery = z.infer<
+  typeof sidebarThreadSubtreeQuerySchema
+>;
+
+export const sidebarThreadSubtreeResponseSchema = z.object({
+  rootThreadId: z.string().min(1),
+  threads: threadListResponseSchema,
+});
+export type SidebarThreadSubtreeResponse = z.infer<
+  typeof sidebarThreadSubtreeResponseSchema
 >;
 
 export const resolveThreadMentionsRequestSchema = z

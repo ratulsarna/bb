@@ -434,4 +434,106 @@ describe("thread-list plugin", () => {
       );
     },
   );
+
+  it("shows expand chevron for unloaded child summary counts and loads subtree on click", async () => {
+    setPreferencesMirrorStorageForTest(null);
+    const loadSubtree = vi.fn(async () => "thr_parent");
+    renderList(
+      { organizationMode: "chronological" },
+      {
+        sidebarThreads: {
+          projects: PROJECTS,
+          sections: SECTIONS,
+          threads: THREADS.filter((thread) => thread.id !== "thr_child"),
+        },
+        sidebarChildTrees: {
+          childCounts: { thr_parent: 4 },
+          loadSubtree,
+        },
+      },
+    );
+
+    const expandButton = await screen.findByRole("button", {
+      name: "Expand Parent thread threads",
+    });
+    expect(expandButton.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(expandButton);
+    expect(loadSubtree).toHaveBeenCalledWith("thr_parent");
+  });
+
+  it("keeps a root with active + unloaded idle children collapsed with its active badge until expanded", async () => {
+    setPreferencesMirrorStorageForTest(null);
+    const loadSubtree = vi.fn(async () => "thr_parent");
+    const activeChild = makeSidebarThread({
+      id: "thr_active_child",
+      projectId: "proj_app",
+      title: "Active child",
+      parentThreadId: "thr_parent",
+      status: "active",
+      runtimeStatus: "active",
+      createdAt: 7,
+      updatedAt: 7,
+      latestAttentionAt: 7,
+    });
+    renderList(
+      { organizationMode: "chronological" },
+      {
+        sidebarThreads: {
+          projects: PROJECTS,
+          sections: SECTIONS,
+          threads: [
+            ...THREADS.filter((thread) => thread.id !== "thr_child"),
+            activeChild,
+          ],
+        },
+        sidebarChildTrees: {
+          childCounts: { thr_parent: 4 },
+          loadSubtree,
+        },
+      },
+    );
+
+    const expandButton = await screen.findByRole("button", {
+      name: "Expand Parent thread threads",
+    });
+    expect(expandButton.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Active child")).toBeNull();
+    expect(
+      document.querySelector('[data-thread-status-glyph="runtime"]'),
+    ).not.toBeNull();
+    fireEvent.click(expandButton);
+    expect(loadSubtree).toHaveBeenCalledWith("thr_parent");
+  });
+
+  it("loads ancestor subtree when navigated directly to an unloaded child thread", async () => {
+    setPreferencesMirrorStorageForTest(null);
+    const loadSubtree = vi.fn(async () => "thr_parent");
+    renderSlot(
+      registration,
+      { ...props(), activeThreadId: "thr_unloaded_child" },
+      {
+        context: { threadId: "thr_unloaded_child", projectId: "proj_app" },
+        sidebarThreads: {
+          projects: PROJECTS,
+          sections: SECTIONS,
+          threads: THREADS.filter((thread) => thread.id !== "thr_child"),
+        },
+        sidebarChildTrees: {
+          childCounts: { thr_parent: 2 },
+          loadSubtree,
+        },
+        rpc: {
+          listPreferences: () => ({
+            preferences: { ...defaultPreferences() },
+          }),
+          setPreference: (input: unknown) => input,
+        },
+      },
+    );
+
+    await screen.findByText("Parent thread");
+    expect(loadSubtree).toHaveBeenCalledWith("thr_unloaded_child", {
+      includeAncestors: true,
+    });
+  });
 });

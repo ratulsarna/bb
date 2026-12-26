@@ -22,6 +22,7 @@ import { toast } from "sonner";
 import type { SidebarThread } from "../model/sidebar-thread.js";
 import {
   experimental_useProviders,
+  experimental_useSidebarChildTrees,
   useBbNavigate,
   useSdk,
 } from "@get-bb/plugin-sdk/app";
@@ -119,6 +120,10 @@ import {
 import { ReorderableSidebarSectionOrderList } from "./ReorderableSidebarSectionOrderList.js";
 import { useSidebarModeSectionOrder } from "./useSidebarModeSectionOrder.js";
 import { useReadStatusGrouping } from "./useReadStatusGrouping.js";
+import {
+  findUnloadedParentThreadIds,
+  SidebarChildTreesContext,
+} from "./sidebarChildTreesContext.js";
 import { haveSameOrder } from "../model/stored-order.js";
 import {
   SidebarProjectNamesContext,
@@ -1572,13 +1577,15 @@ function ProjectListComponent({
   );
   const {
     comparator: sidebarThreadComparator,
-    collapsedThreadIds,
-    toggleThreadCollapsed,
+    collapsedThreadIds: baseCollapsedThreadIds,
+    toggleThreadCollapsed: toggleBaseThreadCollapsed,
+    ensureThreadExpanded,
   } = useReadStatusGrouping({
     threads,
     selectedThreadId,
     comparator: baseThreadComparator,
   });
+  const childTrees = experimental_useSidebarChildTrees();
   const collapsedEnvironmentIds = useMemo(
     () => new Set(collapsedEnvironmentIdList),
     [collapsedEnvironmentIdList],
@@ -1618,6 +1625,54 @@ function ProjectListComponent({
         threads,
       }),
     [groupThreadsByEnvironment, threads],
+  );
+  const unloadedParentIds = useMemo(
+    () =>
+      findUnloadedParentThreadIds({
+        threads,
+        effectivePinnedThreadIds: pinnedSidebarState.effectivePinnedThreadIds,
+        childCounts: childTrees.childCounts,
+        loadedRootIds: childTrees.loadedRootIds,
+      }),
+    [
+      childTrees.childCounts,
+      childTrees.loadedRootIds,
+      pinnedSidebarState.effectivePinnedThreadIds,
+      threads,
+    ],
+  );
+  const collapsedThreadIds = useMemo(() => {
+    if (unloadedParentIds.size === 0) return baseCollapsedThreadIds;
+    const next = new Set(baseCollapsedThreadIds);
+    for (const id of unloadedParentIds) {
+      if (!childTrees.loadingRootIds.has(id)) {
+        next.add(id);
+      }
+    }
+    return next;
+  }, [baseCollapsedThreadIds, childTrees.loadingRootIds, unloadedParentIds]);
+  const toggleThreadCollapsed = useCallback(
+    (threadId: string) => {
+      if (unloadedParentIds.has(threadId)) {
+        ensureThreadExpanded(threadId);
+        void childTrees.loadSubtree(threadId);
+        return;
+      }
+      toggleBaseThreadCollapsed(threadId);
+    },
+    [
+      childTrees,
+      ensureThreadExpanded,
+      toggleBaseThreadCollapsed,
+      unloadedParentIds,
+    ],
+  );
+  const childTreesContextValue = useMemo(
+    () => ({
+      childCounts: childTrees.childCounts,
+      loadingRootIds: childTrees.loadingRootIds,
+    }),
+    [childTrees.childCounts, childTrees.loadingRootIds],
   );
   const pinnedRootThreads = useMemo(
     () => pinnedSidebarState.rootNodes.map((node) => node.thread),
@@ -1860,7 +1915,9 @@ function ProjectListComponent({
   return (
     <SidebarProjectNamesContext.Provider value={projectNamesById}>
       <SidebarProvidersContext.Provider value={providers}>
-        {content}
+        <SidebarChildTreesContext.Provider value={childTreesContextValue}>
+          {content}
+        </SidebarChildTreesContext.Provider>
       </SidebarProvidersContext.Provider>
     </SidebarProjectNamesContext.Provider>
   );

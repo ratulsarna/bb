@@ -13,6 +13,7 @@
 
 ```ts
 {
+  children?: "all" | "summary";
   cursor?: string;
   limit?: number;
   sectionId?: string;
@@ -262,6 +263,7 @@
 
 ```ts
 {
+  experimental_includeDeleted?: boolean;
   include?: string;
   threadId: string;
 }
@@ -416,6 +418,7 @@
 
 ```ts
 {
+  experimental_includeDeleted?: boolean;
   pluginId: string;
   threadId: string;
 }
