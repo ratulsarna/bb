@@ -55,6 +55,15 @@ type SqlParameter = string | number;
 const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const POSITION_STEP = 1_024;
 const MIN_POSITION_GAP = 0.000_001;
+const PRIORITY_RANK_SQL = `CASE t.priority
+  WHEN 'urgent' THEN 0
+  WHEN 'high' THEN 1
+  WHEN 'medium' THEN 2
+  WHEN 'low' THEN 3
+  WHEN 'none' THEN 4
+  ELSE 5
+END`;
+const DUE_NULL_SQL = `CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END`;
 
 interface FolderRow {
   id: string;
@@ -953,18 +962,12 @@ export function createTasksStore(db: PluginDatabase) {
 
     const orderBy =
       sort === "manual"
-        ? "cursor_project_id, cursor_status, cursor_position, cursor_id"
+        ? "t.project_id, t.status, t.position, t.id"
         : sort === "priority"
-          ? "cursor_priority, cursor_due_null, cursor_due_date, cursor_project_id, cursor_status, cursor_position, cursor_id"
-          : "cursor_due_null, cursor_due_date, cursor_priority, cursor_project_id, cursor_status, cursor_position, cursor_id";
-    const cursorWhere =
-      cursor === null
-        ? ""
-        : sort === "manual"
-          ? "WHERE (cursor_project_id, cursor_status, cursor_position, cursor_id) > (@cursorProjectId, @cursorStatus, @cursorPosition, @cursorId)"
-          : sort === "priority"
-            ? "WHERE (cursor_priority, cursor_due_null, cursor_due_date, cursor_project_id, cursor_status, cursor_position, cursor_id) > (@cursorPriority, @cursorDueNull, @cursorDueDate, @cursorProjectId, @cursorStatus, @cursorPosition, @cursorId)"
-            : "WHERE (cursor_due_null, cursor_due_date, cursor_priority, cursor_project_id, cursor_status, cursor_position, cursor_id) > (@cursorDueNull, @cursorDueDate, @cursorPriority, @cursorProjectId, @cursorStatus, @cursorPosition, @cursorId)";
+          ? `${PRIORITY_RANK_SQL}, ${DUE_NULL_SQL}, t.due_date, t.project_id, t.status, t.position, t.id`
+          : cursor !== null && cursor.key.dueNull === 1
+            ? `${PRIORITY_RANK_SQL}, t.project_id, t.status, t.position, t.id`
+            : `${DUE_NULL_SQL}, t.due_date, ${PRIORITY_RANK_SQL}, t.project_id, t.status, t.position, t.id`;
     if (cursor !== null) {
       parameters.cursorPriority = cursor.key.priority;
       parameters.cursorDueNull = cursor.key.dueNull;
@@ -973,9 +976,32 @@ export function createTasksStore(db: PluginDatabase) {
       parameters.cursorStatus = cursor.key.status;
       parameters.cursorPosition = cursor.key.position;
       parameters.cursorId = cursor.key.id;
+      if (sort === "manual") {
+        clauses.push(
+          "(t.project_id, t.status, t.position, t.id) > (@cursorProjectId, @cursorStatus, @cursorPosition, @cursorId)",
+        );
+      } else if (sort === "priority") {
+        if (cursor.key.dueNull === 0) {
+          clauses.push(
+            `${PRIORITY_RANK_SQL} >= @cursorPriority AND (${PRIORITY_RANK_SQL} > @cursorPriority OR ${DUE_NULL_SQL} > 0 OR (${DUE_NULL_SQL} = 0 AND (t.due_date, t.project_id, t.status, t.position, t.id) > (@cursorDueDate, @cursorProjectId, @cursorStatus, @cursorPosition, @cursorId)))`,
+          );
+        } else {
+          clauses.push(
+            `${PRIORITY_RANK_SQL} >= @cursorPriority AND (${PRIORITY_RANK_SQL} > @cursorPriority OR (${DUE_NULL_SQL} = 1 AND t.due_date IS NULL AND (t.project_id, t.status, t.position, t.id) > (@cursorProjectId, @cursorStatus, @cursorPosition, @cursorId)))`,
+          );
+        }
+      } else if (cursor.key.dueNull === 0) {
+        clauses.push(
+          `(${DUE_NULL_SQL} > 0 OR (${DUE_NULL_SQL} = 0 AND (t.due_date, ${PRIORITY_RANK_SQL}, t.project_id, t.status, t.position, t.id) > (@cursorDueDate, @cursorPriority, @cursorProjectId, @cursorStatus, @cursorPosition, @cursorId)))`,
+        );
+      } else {
+        clauses.push(
+          `${DUE_NULL_SQL} = 1 AND t.due_date IS NULL AND ${PRIORITY_RANK_SQL} >= @cursorPriority AND (${PRIORITY_RANK_SQL}, t.project_id, t.status, t.position, t.id) > (@cursorPriority, @cursorProjectId, @cursorStatus, @cursorPosition, @cursorId)`,
+        );
+      }
     }
     parameters.pageLimit = limit + 1;
-    const filteredWhere =
+    const whereClause =
       clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
 
     const readPage = db.transaction((): ListTasksPage => {
@@ -997,31 +1023,19 @@ export function createTasksStore(db: PluginDatabase) {
       const rows = db
         .prepare<Record<string, SqlParameter>, TaskPageRow>(
           `
-            WITH filtered_tasks AS (
-              SELECT
-                t.*,
-                p.prefix AS project_prefix,
-                CASE t.priority
-                  WHEN 'urgent' THEN 0
-                  WHEN 'high' THEN 1
-                  WHEN 'medium' THEN 2
-                  WHEN 'low' THEN 3
-                  WHEN 'none' THEN 4
-                  ELSE 5
-                END AS cursor_priority,
-                CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END AS cursor_due_null,
-                COALESCE(t.due_date, '') AS cursor_due_date,
-                t.project_id AS cursor_project_id,
-                t.status AS cursor_status,
-                t.position AS cursor_position,
-                t.id AS cursor_id
-              FROM tasks t
-              JOIN projects p ON p.id = t.project_id
-              ${filteredWhere}
-            )
-            SELECT *
-            FROM filtered_tasks
-            ${cursorWhere}
+            SELECT
+              t.*,
+              p.prefix AS project_prefix,
+              ${PRIORITY_RANK_SQL} AS cursor_priority,
+              ${DUE_NULL_SQL} AS cursor_due_null,
+              COALESCE(t.due_date, '') AS cursor_due_date,
+              t.project_id AS cursor_project_id,
+              t.status AS cursor_status,
+              t.position AS cursor_position,
+              t.id AS cursor_id
+            FROM tasks t
+            JOIN projects p ON p.id = t.project_id
+            ${whereClause}
             ORDER BY ${orderBy}
             LIMIT @pageLimit
           `,

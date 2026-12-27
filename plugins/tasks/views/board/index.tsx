@@ -1,5 +1,8 @@
 import {
+  memo,
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
@@ -17,7 +20,6 @@ import { NewTaskDialog } from "../manage/new-task-dialog.js";
 import {
   applyBoardMove,
   BOARD_STATUSES,
-  dropIndexForPointer,
   dropNeighborsForIndex,
   visibleBoardStatuses,
 } from "./drop-position.js";
@@ -32,6 +34,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
 const DRAG_THRESHOLD_PX = 5;
+const EMPTY_LABELS = new Map<string, Label>();
+const EMPTY_META_MAP = new Map<string, BoardCardMeta>();
 
 type ColumnMap = Record<TaskStatus, Task[]>;
 
@@ -48,10 +52,69 @@ function groupColumns(tasks: readonly Task[]): ColumnMap {
   return columns;
 }
 
+interface BoardRectBounds {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+interface ColumnGeometrySnapshot {
+  status: TaskStatus;
+  left: number;
+  right: number;
+  cardCenterYs: number[];
+}
+
+export interface DragGeometrySnapshot {
+  boardRect: BoardRectBounds | null;
+  columns: ColumnGeometrySnapshot[];
+}
+
+export function binarySearchDropIndex(
+  cardCenterYs: readonly number[],
+  pointerY: number,
+): number {
+  let low = 0;
+  let high = cardCenterYs.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (cardCenterYs[mid]! < pointerY) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return low;
+}
+
+export function findDropTargetFromSnapshot(
+  snapshot: DragGeometrySnapshot,
+  x: number,
+  y: number,
+): { status: TaskStatus; index: number } | null {
+  const { boardRect } = snapshot;
+  if (
+    boardRect &&
+    (y < boardRect.top - 24 ||
+      y > boardRect.bottom + 24 ||
+      x < boardRect.left ||
+      x > boardRect.right)
+  ) {
+    return null;
+  }
+  for (const column of snapshot.columns) {
+    if (x < column.left - 6 || x > column.right + 6) continue;
+    return {
+      status: column.status,
+      index: binarySearchDropIndex(column.cardCenterYs, y),
+    };
+  }
+  return null;
+}
+
 interface DragState {
-  taskId: string;
-  x: number;
-  y: number;
+  task: Task;
   offsetX: number;
   offsetY: number;
   width: number;
@@ -83,30 +146,49 @@ interface TaskCardProps {
   meta: BoardCardMeta;
   ghost?: boolean;
   dragging?: boolean;
-  cardRef?: (element: HTMLDivElement | null) => void;
-  onPointerDown?: (event: ReactPointerEvent<HTMLDivElement>) => void;
-  onClick?: () => void;
+  onRegisterCard?: (taskId: string, element: HTMLDivElement | null) => void;
+  onCardPointerDown?: (
+    event: ReactPointerEvent<HTMLDivElement>,
+    task: Task,
+  ) => void;
+  onCardClick?: (task: Task) => void;
 }
 
-function TaskCard({
+const TaskCard = memo(function TaskCard({
   task,
   labelsById,
   meta,
   ghost = false,
   dragging = false,
-  cardRef,
-  onPointerDown,
-  onClick,
+  onRegisterCard,
+  onCardPointerDown,
+  onCardClick,
 }: TaskCardProps) {
+  const setCardElement = useCallback(
+    (element: HTMLDivElement | null) => {
+      onRegisterCard?.(task.id, element);
+    },
+    [onRegisterCard, task.id],
+  );
+  const handlePointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      onCardPointerDown?.(event, task);
+    },
+    [onCardPointerDown, task],
+  );
+  const handleClick = useCallback(() => {
+    onCardClick?.(task);
+  }, [onCardClick, task]);
+
   const labels = task.labelIds
     .map((labelId) => labelsById.get(labelId))
     .filter((label): label is Label => label !== undefined);
   return (
     <div
-      ref={cardRef}
+      ref={onRegisterCard ? setCardElement : undefined}
       data-task-key={task.key}
-      onPointerDown={onPointerDown}
-      onClick={onClick}
+      onPointerDown={onCardPointerDown ? handlePointerDown : undefined}
+      onClick={onCardClick ? handleClick : undefined}
       className={cn(
         "shrink-0 rounded-lg border border-border bg-card px-2.5 py-2 shadow-2xs select-none",
         ghost
@@ -153,7 +235,7 @@ function TaskCard({
       </div>
     </div>
   );
-}
+});
 
 function BoardSkeleton() {
   return (
@@ -192,163 +274,270 @@ export function BoardView({ projectId }: BoardViewProps) {
     if (board.data) setColumns(groupColumns(board.data.tasks));
   }, [board.data]);
   const columnsRef = useRef(columns);
-  columnsRef.current = columns;
+  const boardRefData = useRef(board);
+  const navigationRef = useRef(navigation);
+  const rpcRef = useRef(rpc);
+  useLayoutEffect(() => {
+    columnsRef.current = columns;
+    boardRefData.current = board;
+    navigationRef.current = navigation;
+    rpcRef.current = rpc;
+  });
 
   const [drag, setDrag] = useState<DragState | null>(null);
   const [quickAddStatus, setQuickAddStatus] = useState<TaskStatus | null>(null);
   const boardRef = useRef<HTMLDivElement | null>(null);
   const columnRefs = useRef(new Map<TaskStatus, HTMLDivElement>());
   const cardRefs = useRef(new Map<string, HTMLDivElement>());
+  const ghostElementRef = useRef<HTMLDivElement | null>(null);
+  const ghostPositionRef = useRef<{ x: number; y: number } | null>(null);
   const suppressClickRef = useRef(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => () => dragCleanupRef.current?.(), []);
 
-  const findDropTarget = (
-    x: number,
-    y: number,
-    draggedTaskId: string,
-  ): { status: TaskStatus; index: number } | null => {
-    const current = columnsRef.current;
-    if (!current) return null;
-    const boardRect = boardRef.current?.getBoundingClientRect();
-    if (
-      boardRect &&
-      (y < boardRect.top - 24 ||
-        y > boardRect.bottom + 24 ||
-        x < boardRect.left ||
-        x > boardRect.right)
-    ) {
-      return null;
+  const setGhostElement = useCallback((element: HTMLDivElement | null) => {
+    ghostElementRef.current = element;
+    if (element && ghostPositionRef.current) {
+      element.style.transform = `translate3d(${ghostPositionRef.current.x}px, ${ghostPositionRef.current.y}px, 0)`;
     }
-    for (const status of visibleBoardStatuses(current)) {
-      const columnElement = columnRefs.current.get(status);
-      if (!columnElement) continue;
-      const rect = columnElement.getBoundingClientRect();
-      if (x < rect.left - 6 || x > rect.right + 6) continue;
-      const centers = current[status]
-        .filter((task) => task.id !== draggedTaskId)
-        .map((task) => {
+  }, []);
+
+  const registerCard = useCallback(
+    (taskId: string, element: HTMLDivElement | null) => {
+      if (element) cardRefs.current.set(taskId, element);
+      else cardRefs.current.delete(taskId);
+    },
+    [],
+  );
+
+  const captureDragGeometry = useCallback(
+    (draggedTaskId: string): DragGeometrySnapshot | null => {
+      const current = columnsRef.current;
+      if (!current) return null;
+      const rawBoardRect = boardRef.current?.getBoundingClientRect();
+      const boardRect: BoardRectBounds | null = rawBoardRect
+        ? {
+            left: rawBoardRect.left,
+            right: rawBoardRect.right,
+            top: rawBoardRect.top,
+            bottom: rawBoardRect.bottom,
+          }
+        : null;
+      const columnSnapshots: ColumnGeometrySnapshot[] = [];
+      for (const status of visibleBoardStatuses(current)) {
+        const columnElement = columnRefs.current.get(status);
+        if (!columnElement) continue;
+        const rect = columnElement.getBoundingClientRect();
+        const cardCenterYs: number[] = [];
+        for (const task of current[status]) {
+          if (task.id === draggedTaskId) continue;
           const cardElement = cardRefs.current.get(task.id);
-          if (!cardElement) return Number.NEGATIVE_INFINITY;
+          if (!cardElement) {
+            cardCenterYs.push(Number.NEGATIVE_INFINITY);
+            continue;
+          }
           const cardRect = cardElement.getBoundingClientRect();
-          return cardRect.top + cardRect.height / 2;
+          cardCenterYs.push(cardRect.top + cardRect.height / 2);
+        }
+        columnSnapshots.push({
+          status,
+          left: rect.left,
+          right: rect.right,
+          cardCenterYs,
         });
-      return { status, index: dropIndexForPointer(centers, y) };
-    }
-    return null;
-  };
+      }
+      return { boardRect, columns: columnSnapshots };
+    },
+    [],
+  );
 
-  const restoreColumns = () => {
-    if (board.data) setColumns(groupColumns(board.data.tasks));
-    board.refresh();
-  };
+  const restoreColumns = useCallback(() => {
+    const latestBoard = boardRefData.current;
+    if (latestBoard.data) setColumns(groupColumns(latestBoard.data.tasks));
+    latestBoard.refresh();
+  }, []);
 
-  const commitDrop = (
-    taskId: string,
-    toStatus: TaskStatus,
-    dropIndex: number,
-  ) => {
-    const current = columnsRef.current;
-    if (!current) return;
-    const neighbors = dropNeighborsForIndex(
-      current[toStatus].map((task) => task.id),
-      taskId,
-      dropIndex,
-    );
-    setColumns(applyBoardMove(current, taskId, toStatus, dropIndex));
-    void rpc
-      .call("boardMove", {
+  const commitDrop = useCallback(
+    (taskId: string, toStatus: TaskStatus, dropIndex: number) => {
+      const current = columnsRef.current;
+      if (!current) return;
+      const neighbors = dropNeighborsForIndex(
+        current[toStatus].map((task) => task.id),
         taskId,
-        status: toStatus,
-        beforeTaskId: neighbors.beforeTaskId,
-        afterTaskId: neighbors.afterTaskId,
-        authorName: "You",
-      })
-      .then((result) => {
-        if (!result.ok) restoreColumns();
-      }, restoreColumns);
-  };
-
-  const handleCardPointerDown = (
-    event: ReactPointerEvent<HTMLDivElement>,
-    task: Task,
-  ) => {
-    if (event.button !== 0 || dragCleanupRef.current) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const start = {
-      x: event.clientX,
-      y: event.clientY,
-      offsetX: event.clientX - rect.left,
-      offsetY: event.clientY - rect.top,
-      width: rect.width,
-    };
-    let active = false;
-
-    const updateDrag = (moveEvent: PointerEvent) => {
-      const target = findDropTarget(
-        moveEvent.clientX,
-        moveEvent.clientY,
-        task.id,
+        dropIndex,
       );
-      setDrag({
-        taskId: task.id,
-        x: moveEvent.clientX,
-        y: moveEvent.clientY,
-        offsetX: start.offsetX,
-        offsetY: start.offsetY,
-        width: start.width,
-        overStatus: target?.status ?? null,
-        dropIndex: target?.index ?? 0,
-      });
-    };
+      setColumns(applyBoardMove(current, taskId, toStatus, dropIndex));
+      void rpcRef.current
+        .call("boardMove", {
+          taskId,
+          status: toStatus,
+          beforeTaskId: neighbors.beforeTaskId,
+          afterTaskId: neighbors.afterTaskId,
+          authorName: "You",
+        })
+        .then((result) => {
+          if (!result.ok) restoreColumns();
+        }, restoreColumns);
+    },
+    [restoreColumns],
+  );
 
-    const onMove = (moveEvent: PointerEvent) => {
-      if (!active) {
-        const distance = Math.hypot(
-          moveEvent.clientX - start.x,
-          moveEvent.clientY - start.y,
-        );
-        if (distance < DRAG_THRESHOLD_PX) return;
-        active = true;
-      }
-      moveEvent.preventDefault();
-      updateDrag(moveEvent);
-    };
-    const finish = (upEvent: PointerEvent | null) => {
-      dragCleanupRef.current?.();
-      dragCleanupRef.current = null;
-      if (!active) return;
-      if (upEvent) {
-        const target = findDropTarget(
-          upEvent.clientX,
-          upEvent.clientY,
-          task.id,
-        );
-        if (target) commitDrop(task.id, target.status, target.index);
-      }
-      setDrag(null);
-      suppressClickRef.current = true;
-      setTimeout(() => {
-        suppressClickRef.current = false;
-      }, 0);
-    };
-    const onUp = (upEvent: PointerEvent) => finish(upEvent);
-    const onCancel = () => finish(null);
+  const handleCardPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>, task: Task) => {
+      if (event.button !== 0 || dragCleanupRef.current) return;
+      const rect = event.currentTarget.getBoundingClientRect();
+      const start = {
+        x: event.clientX,
+        y: event.clientY,
+        offsetX: event.clientX - rect.left,
+        offsetY: event.clientY - rect.top,
+        width: rect.width,
+      };
+      let active = false;
+      let latestX = start.x;
+      let latestY = start.y;
+      let rafId: number | null = null;
+      let geometrySnapshot: DragGeometrySnapshot | null = null;
+      let hasCommittedDrag = false;
+      let committedOverStatus: TaskStatus | null = null;
+      let committedDropIndex = 0;
+      let listenersAttached = false;
+      const scrollTargets: HTMLElement[] = [];
 
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onCancel);
-    dragCleanupRef.current = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onCancel);
-    };
-  };
+      const invalidateGeometry = () => {
+        geometrySnapshot = null;
+      };
 
-  const openTask = (task: Task) => {
+      const getGeometry = (): DragGeometrySnapshot | null => {
+        if (geometrySnapshot === null) {
+          geometrySnapshot = captureDragGeometry(task.id);
+        }
+        return geometrySnapshot;
+      };
+
+      const attachGeometryListeners = () => {
+        if (listenersAttached) return;
+        listenersAttached = true;
+        window.addEventListener("resize", invalidateGeometry);
+        if (boardRef.current) {
+          boardRef.current.addEventListener("scroll", invalidateGeometry, {
+            passive: true,
+          });
+          scrollTargets.push(boardRef.current);
+        }
+        for (const columnElement of columnRefs.current.values()) {
+          columnElement.addEventListener("scroll", invalidateGeometry, {
+            passive: true,
+          });
+          scrollTargets.push(columnElement);
+        }
+      };
+
+      const applyDragFrame = () => {
+        rafId = null;
+        const ghostX = latestX - start.offsetX;
+        const ghostY = latestY - start.offsetY;
+        ghostPositionRef.current = { x: ghostX, y: ghostY };
+        if (ghostElementRef.current) {
+          ghostElementRef.current.style.transform = `translate3d(${ghostX}px, ${ghostY}px, 0)`;
+        }
+        const snapshot = getGeometry();
+        const target = snapshot
+          ? findDropTargetFromSnapshot(snapshot, latestX, latestY)
+          : null;
+        const nextOverStatus = target?.status ?? null;
+        const nextDropIndex = target?.index ?? 0;
+        if (
+          !hasCommittedDrag ||
+          nextOverStatus !== committedOverStatus ||
+          nextDropIndex !== committedDropIndex
+        ) {
+          hasCommittedDrag = true;
+          committedOverStatus = nextOverStatus;
+          committedDropIndex = nextDropIndex;
+          setDrag({
+            task,
+            offsetX: start.offsetX,
+            offsetY: start.offsetY,
+            width: start.width,
+            overStatus: nextOverStatus,
+            dropIndex: nextDropIndex,
+          });
+        }
+      };
+
+      const onMove = (moveEvent: PointerEvent) => {
+        latestX = moveEvent.clientX;
+        latestY = moveEvent.clientY;
+        if (!active) {
+          const distance = Math.hypot(latestX - start.x, latestY - start.y);
+          if (distance < DRAG_THRESHOLD_PX) return;
+          active = true;
+          attachGeometryListeners();
+          moveEvent.preventDefault();
+          applyDragFrame();
+          return;
+        }
+        moveEvent.preventDefault();
+        if (rafId === null) {
+          rafId = window.requestAnimationFrame(applyDragFrame);
+        }
+      };
+
+      const finish = (upEvent: PointerEvent | null) => {
+        dragCleanupRef.current?.();
+        dragCleanupRef.current = null;
+        if (!active) return;
+        if (upEvent) {
+          const snapshot = getGeometry();
+          const target = snapshot
+            ? findDropTargetFromSnapshot(
+                snapshot,
+                upEvent.clientX,
+                upEvent.clientY,
+              )
+            : null;
+          if (target) commitDrop(task.id, target.status, target.index);
+        }
+        ghostPositionRef.current = null;
+        setDrag(null);
+        suppressClickRef.current = true;
+        setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+      };
+
+      const onUp = (upEvent: PointerEvent) => finish(upEvent);
+      const onCancel = () => finish(null);
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      dragCleanupRef.current = () => {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        if (listenersAttached) {
+          window.removeEventListener("resize", invalidateGeometry);
+          for (const target of scrollTargets) {
+            target.removeEventListener("scroll", invalidateGeometry);
+          }
+          scrollTargets.length = 0;
+          listenersAttached = false;
+        }
+      };
+    },
+    [captureDragGeometry, commitDrop],
+  );
+
+  const openTask = useCallback((task: Task) => {
     if (suppressClickRef.current) return;
-    navigation.go({ kind: "task", taskKey: task.key });
-  };
+    navigationRef.current.go({ kind: "task", taskKey: task.key });
+  }, []);
 
   if (columns === undefined) {
     if (board.error) {
@@ -364,21 +553,17 @@ export function BoardView({ projectId }: BoardViewProps) {
     return <BoardSkeleton />;
   }
 
-  const labelsById = board.data?.labelsById ?? new Map<string, Label>();
-  const metaByTaskId =
-    board.data?.metaByTaskId ?? new Map<string, BoardCardMeta>();
-  const ghostTask = drag
-    ? Object.values(columns)
-        .flat()
-        .find((task) => task.id === drag.taskId)
-    : undefined;
+  const labelsById = board.data?.labelsById ?? EMPTY_LABELS;
+  const metaByTaskId = board.data?.metaByTaskId ?? EMPTY_META_MAP;
+  const draggedTaskId = drag?.task.id ?? null;
 
   const renderColumn = (status: TaskStatus) => {
     const cards = columns[status];
     const isDragOver = drag !== null && drag.overStatus === status;
-    const remaining = drag
-      ? cards.filter((task) => task.id !== drag.taskId)
-      : cards;
+    const remaining =
+      draggedTaskId !== null
+        ? cards.filter((task) => task.id !== draggedTaskId)
+        : cards;
     const indicatorBeforeTaskId = isDragOver
       ? (remaining[drag.dropIndex]?.id ?? null)
       : undefined;
@@ -397,13 +582,10 @@ export function BoardView({ projectId }: BoardViewProps) {
           task={task}
           labelsById={labelsById}
           meta={metaByTaskId.get(task.id) ?? EMPTY_META}
-          dragging={drag?.taskId === task.id}
-          cardRef={(element) => {
-            if (element) cardRefs.current.set(task.id, element);
-            else cardRefs.current.delete(task.id);
-          }}
-          onPointerDown={(event) => handleCardPointerDown(event, task)}
-          onClick={() => openTask(task)}
+          dragging={draggedTaskId === task.id}
+          onRegisterCard={registerCard}
+          onCardPointerDown={handleCardPointerDown}
+          onCardClick={openTask}
         />,
       );
     }
@@ -454,19 +636,19 @@ export function BoardView({ projectId }: BoardViewProps) {
       )}
     >
       {visibleBoardStatuses(columns).map(renderColumn)}
-      {drag && ghostTask ? (
+      {drag ? (
         <div
-          className="pointer-events-none fixed z-50"
+          ref={setGhostElement}
+          data-board-drag-ghost=""
+          className="pointer-events-none fixed top-0 left-0 z-50 will-change-transform"
           style={{
-            left: drag.x - drag.offsetX,
-            top: drag.y - drag.offsetY,
             width: drag.width,
           }}
         >
           <TaskCard
-            task={ghostTask}
+            task={drag.task}
             labelsById={labelsById}
-            meta={metaByTaskId.get(ghostTask.id) ?? EMPTY_META}
+            meta={metaByTaskId.get(drag.task.id) ?? EMPTY_META}
             ghost
           />
         </div>
