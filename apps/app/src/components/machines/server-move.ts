@@ -1,22 +1,86 @@
 import { toRecord } from "@bb/core-ui";
 import type { Host, LastServerMove, ServerMoveStepId } from "@bb/domain";
-import {
-  isServerMoveReady,
-  SERVER_MOVED_ERROR_CODE,
-  serverMovedErrorDetailsSchema,
-  type ServerMoveHealth,
-  type ServerMoveHealthState,
+import type {
+  ServerMoveHealth,
+  ServerMoveHealthState,
 } from "@bb/host-daemon-contract";
 import { BbHttpError } from "@bb/sdk/browser";
-import {
-  serverMoveCheckItemSchema,
-  type ServerMoveCheckItem,
-  type ServerMoveCheckResponse,
-  type ServerMoveCheckSeverity,
-  type ServerMoveStatus,
-  type ServerMoveStatusResponse,
+import type {
+  ServerMoveCheckItem,
+  ServerMoveCheckResponse,
+  ServerMoveCheckSeverity,
+  ServerMoveStatus,
+  ServerMoveStatusResponse,
 } from "@bb/server-contract/server-move";
 import { SERVER_MOVE_ARRIVAL_PARAM } from "./server-move-arrival";
+
+const SERVER_MOVED_ERROR_CODE = "server_moved";
+
+const SERVER_MOVE_CHECK_SEVERITIES: ReadonlySet<string> =
+  new Set<ServerMoveCheckSeverity>(["blocker", "warning", "info"]);
+
+function isServerMoveReady(
+  serverMove: ServerMoveHealth | null,
+  moveId: string,
+): boolean {
+  return serverMove?.moveId === moveId && serverMove.state === "ready";
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function parseServerMoveCheckItems(
+  value: unknown,
+): ServerMoveCheckItem[] | null {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  const items: ServerMoveCheckItem[] = [];
+  for (const entry of value) {
+    if (
+      !isPlainObject(entry) ||
+      Object.keys(entry).length !== 4 ||
+      typeof entry.id !== "string" ||
+      entry.id.length === 0 ||
+      typeof entry.severity !== "string" ||
+      !SERVER_MOVE_CHECK_SEVERITIES.has(entry.severity) ||
+      typeof entry.title !== "string" ||
+      entry.title.length === 0 ||
+      !(entry.detail === null || typeof entry.detail === "string")
+    ) {
+      return null;
+    }
+    items.push({
+      id: entry.id,
+      severity: entry.severity as ServerMoveCheckSeverity,
+      title: entry.title,
+      detail: entry.detail,
+    });
+  }
+  return items;
+}
+
+function parseMovedServerUrl(value: unknown): string | null {
+  if (
+    !isPlainObject(value) ||
+    Object.keys(value).length !== 3 ||
+    typeof value.serverUrl !== "string" ||
+    value.serverUrl.length === 0 ||
+    typeof value.toHostName !== "string" ||
+    value.toHostName.length === 0 ||
+    typeof value.movedAt !== "number" ||
+    !Number.isSafeInteger(value.movedAt) ||
+    value.movedAt < 0
+  ) {
+    return null;
+  }
+  return value.serverUrl;
+}
 
 export const SERVER_MOVE_POLL_INTERVAL_MS = 1_000;
 
@@ -141,8 +205,8 @@ export function serverMoveBlockedItems(
     return null;
   }
   const details = toRecord(toRecord(error.body)?.details);
-  const parsed = serverMoveCheckItemSchema.array().safeParse(details?.items);
-  return parsed.success && parsed.data.length > 0 ? parsed.data : null;
+  const parsed = parseServerMoveCheckItems(details?.items);
+  return parsed !== null && parsed.length > 0 ? parsed : null;
 }
 
 export function movedServerUrlFromError(error: unknown): string | null {
@@ -153,10 +217,7 @@ export function movedServerUrlFromError(error: unknown): string | null {
   ) {
     return null;
   }
-  const parsed = serverMovedErrorDetailsSchema.safeParse(
-    toRecord(error.body)?.details,
-  );
-  return parsed.success ? parsed.data.serverUrl : null;
+  return parseMovedServerUrl(toRecord(error.body)?.details);
 }
 
 export interface CurrentAppLocation {

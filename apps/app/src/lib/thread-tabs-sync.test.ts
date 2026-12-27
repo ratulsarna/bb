@@ -18,6 +18,7 @@ import {
   areThreadTabListsEquivalent,
   hasPendingThreadTabsWrite,
   mergeThreadTabChanges,
+  parseThreadTabs,
   reconcileFixedPanelTabsState,
   resolveFixedPanelTabsHydration,
   scheduleLocalThreadTabsMigration,
@@ -517,5 +518,195 @@ describe("resolveFixedPanelTabsHydration", () => {
         server: { revision: 4, tabs: [remoteTab] },
       }),
     ).toBeNull();
+  });
+});
+
+describe("parseThreadTabs parity", () => {
+  it("matches threadTabsSchema across all tab kinds, fileOpenerOwner, terminal targets, and invalid cases", () => {
+    const validTabs = [
+      { id: "t1", kind: "thread-info" },
+      { id: "t2", kind: "git-diff" },
+      { id: "t3", kind: "new-tab" },
+      {
+        id: "t4",
+        kind: "plugin-fixed",
+        pluginId: "plg",
+        tabId: "main",
+      },
+      {
+        id: "t5",
+        kind: "plugin-panel",
+        actionId: "open",
+        pluginId: "plg",
+        paramsJson: null,
+        title: "Panel",
+        fileOpenerOwner: {
+          kind: "workspace-file-preview",
+          environmentId: "env_1",
+          projectId: "proj_1",
+          threadId: "thr_1",
+          tab: {
+            lineRange: { startLineNumber: 2, endLineNumber: 5 },
+            path: "src/a.ts",
+            source: { kind: "merge-base", ref: "main" },
+            statusLabel: "deleted",
+          },
+        },
+      },
+      {
+        id: "t6",
+        kind: "plugin-panel",
+        actionId: "open",
+        pluginId: "plg",
+        paramsJson: "{}",
+        title: "Host File",
+        fileOpenerOwner: {
+          kind: "host-file-preview",
+          hostId: "host_1",
+          tab: { lineRange: null, path: "/etc/hosts" },
+        },
+      },
+      {
+        id: "t7",
+        kind: "plugin-panel",
+        actionId: "open",
+        pluginId: "plg",
+        paramsJson: null,
+        title: "Storage File",
+        fileOpenerOwner: {
+          kind: "thread-storage-file-preview",
+          environmentId: null,
+          threadId: "thr_1",
+          tab: { lineRange: null, path: "out.txt" },
+        },
+      },
+      {
+        id: "t8",
+        kind: "workspace-file-preview",
+        environmentId: "env_1",
+        lineRange: null,
+        path: "README.md",
+        projectId: null,
+        source: { kind: "working-tree" },
+        statusLabel: null,
+      },
+      {
+        id: "t9",
+        kind: "host-file-preview",
+        environmentId: null,
+        lineRange: null,
+        path: "/tmp/a.txt",
+        threadId: "thr_1",
+      },
+      {
+        id: "t10",
+        kind: "thread-storage-file-preview",
+        environmentId: null,
+        isPinned: true,
+        lineRange: { startLineNumber: 1, endLineNumber: 1 },
+        path: "log.txt",
+        threadId: "thr_1",
+      },
+      {
+        id: "t11",
+        kind: "attachment-file-preview",
+        name: "spec.md",
+        path: "uploads/spec.md",
+        projectId: "proj_1",
+      },
+      {
+        id: "t12",
+        kind: "browser",
+        environmentId: null,
+        desktopTarget: {
+          hostId: "host_1",
+          instanceId: "inst_1",
+          generation: "gen_1",
+        },
+        title: "Docs",
+        url: "https://example.com",
+      },
+      {
+        id: "t13",
+        kind: "side-chat",
+        sourceMessageText: "hello",
+        sourceSeqEnd: 4,
+        threadId: null,
+        title: "Side",
+      },
+      {
+        id: "t14",
+        kind: "terminal",
+        terminalId: "term_1",
+        target: { kind: "host_path", hostId: "host_1", cwd: " /tmp/work " },
+      },
+      {
+        id: "t15",
+        kind: "terminal",
+        terminalId: "term_2",
+        target: { kind: "thread", threadId: "thr_1", environmentId: "env_1" },
+      },
+      {
+        id: "t16",
+        kind: "terminal",
+        terminalId: "term_3",
+        target: { kind: "environment", environmentId: "env_1" },
+      },
+    ];
+
+    const cases: unknown[] = [
+      [],
+      validTabs,
+      [
+        { id: "dup", kind: "thread-info" },
+        { id: "dup", kind: "git-diff" },
+      ],
+      [{ id: "t1", kind: "thread-info", extra: true }],
+      [
+        {
+          id: "t1",
+          kind: "workspace-file-preview",
+          environmentId: null,
+          lineRange: { startLineNumber: 5, endLineNumber: 2 },
+          path: "a.ts",
+          projectId: null,
+          source: { kind: "head" },
+          statusLabel: null,
+        },
+      ],
+      [
+        {
+          id: "t1",
+          kind: "plugin-panel",
+          actionId: "open",
+          pluginId: "plg",
+          paramsJson: null,
+          title: "Bad Host Owner",
+          fileOpenerOwner: {
+            kind: "host-file-preview",
+            tab: { lineRange: null, path: "/a" },
+          },
+        },
+      ],
+      [
+        {
+          id: "t1",
+          kind: "terminal",
+          terminalId: "term_1",
+          target: { kind: "host_path", hostId: "host_1", cwd: "   " },
+        },
+      ],
+      "not-an-array",
+    ];
+
+    for (const candidate of cases) {
+      const expected = threadTabsSchema.safeParse(candidate);
+      const label = JSON.stringify(candidate).slice(0, 120);
+      if (expected.success) {
+        expect(parseThreadTabs(candidate), label).toEqual(expected.data);
+      } else {
+        expect(() => parseThreadTabs(candidate), label).toThrow();
+      }
+    }
   });
 });

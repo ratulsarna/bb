@@ -1,12 +1,20 @@
 import { SERVER_MOVE_STEP_IDS } from "@bb/domain";
+import {
+  SERVER_MOVED_ERROR_CODE,
+  serverMovedErrorDetailsSchema,
+} from "@bb/host-daemon-contract";
 import { BbHttpError } from "@bb/sdk/browser";
-import type { ServerMoveStatus } from "@bb/server-contract";
+import {
+  serverMoveCheckItemSchema,
+  type ServerMoveStatus,
+} from "@bb/server-contract";
 import { makeHost } from "@bb/test-helpers/domain-fixtures";
 import { describe, expect, it } from "vitest";
 import {
   canMoveServerHere,
   movedServerUrlFromError,
   resolveServerMoveOverlay,
+  serverMoveBlockedItems,
   serverMoveDestinationProbeUrl,
   serverMoveDestinationUrl,
   serverMoveOverlayPollIntervalMs,
@@ -410,5 +418,79 @@ describe("resolveServerMoveOverlay", () => {
         intervalMs: 500,
       }),
     ).toBe(500);
+  });
+
+  it("matches serverMoveCheckItemSchema and serverMovedErrorDetailsSchema parity", () => {
+    const itemCases: unknown[] = [
+      [{ id: "c1", severity: "blocker", title: "Busy", detail: null }],
+      [
+        {
+          id: "c1",
+          severity: "warning",
+          title: "Warn",
+          detail: "details",
+        },
+        { id: "c2", severity: "info", title: "Info", detail: null },
+      ],
+      [],
+      [{ id: "", severity: "blocker", title: "Bad", detail: null }],
+      [{ id: "c1", severity: "other", title: "Bad", detail: null }],
+      [{ id: "c1", severity: "blocker", title: "Bad", detail: null, extra: 1 }],
+      "not-array",
+    ];
+    for (const items of itemCases) {
+      const error = new BbHttpError({
+        status: 409,
+        code: "server_move_blocked",
+        message: "blocked",
+        body: { details: { items } },
+      });
+      const expected = serverMoveCheckItemSchema.array().safeParse(items);
+      expect(serverMoveBlockedItems(error)).toEqual(
+        expected.success && expected.data.length > 0 ? expected.data : null,
+      );
+    }
+
+    const detailCases: unknown[] = [
+      {
+        serverUrl: "https://new.example.com",
+        toHostName: "desk",
+        movedAt: 100,
+      },
+      {
+        serverUrl: "https://new.example.com",
+        toHostName: "desk",
+        movedAt: 0,
+      },
+      {
+        serverUrl: "",
+        toHostName: "desk",
+        movedAt: 100,
+      },
+      {
+        serverUrl: "https://new.example.com",
+        toHostName: "desk",
+        movedAt: -1,
+      },
+      {
+        serverUrl: "https://new.example.com",
+        toHostName: "desk",
+        movedAt: 100,
+        extra: true,
+      },
+      null,
+    ];
+    for (const details of detailCases) {
+      const error = new BbHttpError({
+        status: 410,
+        code: SERVER_MOVED_ERROR_CODE,
+        message: "moved",
+        body: { details },
+      });
+      const expected = serverMovedErrorDetailsSchema.safeParse(details);
+      expect(movedServerUrlFromError(error)).toBe(
+        expected.success ? expected.data.serverUrl : null,
+      );
+    }
   });
 });

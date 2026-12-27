@@ -43,6 +43,7 @@ function isTrackedModule(id: string): boolean {
     !path.startsWith("\0") &&
     !path.includes("/node_modules/") &&
     !path.includes("/src/test/") &&
+    !path.endsWith("/packages/sdk/src/browser-areas.ts") &&
     !/\.test\.[cm]?[jt]sx?$/.test(path) &&
     /\.[cm]?[jt]sx?$/.test(path)
   );

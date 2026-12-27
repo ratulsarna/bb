@@ -1,3 +1,4 @@
+import type { JsonValue } from "@bb/domain";
 import type {
   PluginApplyUpdateResult as SdkPluginApplyUpdateResult,
   PluginSettingDescriptor,
@@ -7,7 +8,6 @@ import type {
   PluginSourceDetail as SdkPluginSourceDetail,
   PluginUpdateCheckEntry,
 } from "@bb/server-contract";
-import { pluginSettingsUpdateRequestSchema } from "@bb/server-contract/plugins";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { invalidatePluginList } from "../cache-owners/plugin-cache-owner";
 import { createPluginsClient } from "./plugin-client";
@@ -245,15 +245,76 @@ async function fetchPluginSettingsView(
   }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isValidJsonValue(
+  value: unknown,
+  seen: Set<object> = new Set(),
+): value is JsonValue {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean"
+  ) {
+    return true;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value);
+  }
+  if (typeof value !== "object" || seen.has(value)) {
+    return false;
+  }
+  if (Array.isArray(value)) {
+    seen.add(value);
+    const valid = value.every((item) => isValidJsonValue(item, seen));
+    seen.delete(value);
+    return valid;
+  }
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  seen.add(value);
+  for (const key of Object.keys(value)) {
+    if (!isValidJsonValue(value[key], seen)) {
+      seen.delete(value);
+      return false;
+    }
+  }
+  seen.delete(value);
+  return true;
+}
+
+export function parsePluginSettingsValues(
+  values: unknown,
+): Record<string, JsonValue> {
+  if (!isPlainObject(values)) {
+    throw new Error("Invalid plugin settings values");
+  }
+  const result: Record<string, JsonValue> = {};
+  for (const [key, value] of Object.entries(values)) {
+    if (!isValidJsonValue(value)) {
+      throw new Error(`Invalid plugin setting value for ${key}`);
+    }
+    result[key] = value;
+  }
+  return result;
+}
+
 export async function updatePluginSettings(
   fetchImpl: FetchLike,
   pluginId: string,
   values: Record<string, unknown>,
 ): Promise<PluginSettingsView> {
-  const request = pluginSettingsUpdateRequestSchema.parse({ values });
+  const validatedValues = parsePluginSettingsValues(values);
   const result = await createPluginsClient(fetchImpl).updateSettings({
     pluginId,
-    values: request.values,
+    values: validatedValues,
   });
   return { schema: result.schema, values: result.values };
 }

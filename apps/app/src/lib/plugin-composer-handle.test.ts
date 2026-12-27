@@ -1,6 +1,13 @@
 import { appendQuoteAndAttachmentsToDraft } from "@get-bb/plugin-sdk/internal/composer-handle";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { PromptTextMention } from "@bb/domain";
+import {
+  permissionModeSchema,
+  reasoningLevelSchema,
+  serviceTierSchema,
+  type PromptTextMention,
+} from "@bb/domain";
+import { createThreadEnvironmentArgsSchema } from "@bb/server-contract/shared";
+import { z } from "zod";
 import type { PromptDraftState } from "@bb/client-core";
 import type { ComposerEditorState } from "@get-bb/plugin-sdk/internal/composer-handle";
 import {
@@ -21,6 +28,7 @@ import {
   composerHandleController,
   composerDraftFromPromptDraft,
   createCoreComposerActions,
+  parseComposerSelection,
   type ComposerSource,
 } from "./plugin-composer-handle";
 
@@ -675,3 +683,192 @@ describe.each(["core", "plugin"] as const)(
     });
   },
 );
+
+describe("parseComposerSelection parity", () => {
+  const zodSelectionSchema = z.object({
+    projectId: z.string().min(1).optional(),
+    environment: createThreadEnvironmentArgsSchema.optional(),
+    providerId: z.string().min(1).optional(),
+    model: z.string().min(1).optional(),
+    reasoningLevel: reasoningLevelSchema.optional(),
+    serviceTier: serviceTierSchema.optional(),
+    permissionMode: permissionModeSchema.optional(),
+  });
+  const labels: Record<string, string> = {
+    projectId: "project",
+    environment: "environment",
+    providerId: "provider",
+    model: "model",
+    reasoningLevel: "reasoning level",
+    serviceTier: "service tier",
+    permissionMode: "permission mode",
+  };
+
+  it("matches Zod composerSelectionSchema across all environment variants and error messages", () => {
+    const cases: unknown[] = [
+      {},
+      {
+        projectId: "proj_1",
+        providerId: "codex",
+        model: "gpt-5",
+        reasoningLevel: "high",
+        serviceTier: "flex",
+        permissionMode: "full",
+        extraIgnored: true,
+      },
+      { environment: { type: "reuse", environmentId: "env_1" } },
+      { environment: { type: "project-default" } },
+      {
+        environment: {
+          type: "host",
+          workspace: { type: "personal" },
+        },
+      },
+      {
+        environment: {
+          type: "host",
+          hostId: "host_1",
+          workspace: { type: "personal" },
+        },
+      },
+      {
+        environment: {
+          type: "host",
+          hostId: "host_1",
+          workspace: {
+            type: "unmanaged",
+            path: "/Users/dev/repo///",
+            branch: { kind: "existing", name: "feature/foo" },
+          },
+        },
+      },
+      {
+        environment: {
+          type: "host",
+          hostId: "host_1",
+          workspace: {
+            type: "unmanaged",
+            path: "c:/Users/dev/../repo/",
+            branch: { kind: "new", baseBranch: "main" },
+          },
+        },
+      },
+      {
+        environment: {
+          type: "host",
+          hostId: "host_1",
+          workspace: { type: "unmanaged", path: null },
+        },
+      },
+      {
+        environment: {
+          type: "host",
+          hostId: "host_1",
+          workspace: {
+            type: "managed-worktree",
+            baseBranch: { kind: "default" },
+          },
+        },
+      },
+      {
+        environment: {
+          type: "host",
+          hostId: "host_1",
+          workspace: {
+            type: "managed-worktree",
+            baseBranch: { kind: "named", name: "release/1.0" },
+          },
+        },
+      },
+      {
+        environment: {
+          type: "provider",
+          environmentProviderId: "prov_1",
+        },
+      },
+      {
+        environment: {
+          type: "provider",
+          environmentProviderId: "prov_1",
+          machine: { type: "existing", hostId: "host_1" },
+          inputs: { a: [1, true, null] },
+        },
+      },
+      {
+        environment: {
+          type: "provider",
+          environmentProviderId: "prov_1",
+          machine: { type: "new", machineProviderId: "mp_1" },
+          inputs: null,
+        },
+      },
+      null,
+      [],
+      { projectId: "" },
+      { providerId: "" },
+      { model: "" },
+      { reasoningLevel: "" },
+      { serviceTier: "" },
+      { permissionMode: "invalid" },
+      {
+        environment: {
+          type: "host",
+          workspace: { type: "unmanaged", path: "/repo" },
+        },
+      },
+      {
+        environment: {
+          type: "host",
+          hostId: "host_1",
+          workspace: {
+            type: "unmanaged",
+            path: "/repo",
+            branch: { kind: "existing", name: "HEAD" },
+          },
+        },
+      },
+      {
+        environment: {
+          type: "host",
+          hostId: "host_1",
+          workspace: {
+            type: "unmanaged",
+            path: "/repo",
+            branch: { kind: "existing", name: "main", extra: true },
+          },
+        },
+      },
+      {
+        environment: {
+          type: "provider",
+          environmentProviderId: "prov_1",
+          inputs: Number.NaN,
+        },
+      },
+    ];
+
+    for (const candidate of cases) {
+      const expected = zodSelectionSchema.safeParse(candidate);
+      const label = JSON.stringify(candidate);
+      if (expected.success) {
+        const expectedClean = Object.fromEntries(
+          Object.entries(expected.data).filter(
+            ([, value]) => value !== undefined,
+          ),
+        );
+        expect(parseComposerSelection(candidate), label).toEqual(expectedClean);
+      } else {
+        const field = expected.error.issues[0]?.path[0];
+        const fieldLabel =
+          typeof field === "string" && field in labels ? labels[field] : null;
+        const expectedMessage =
+          fieldLabel === null
+            ? "The selection is not valid."
+            : `The selection's ${fieldLabel} is not valid.`;
+        expect(() => parseComposerSelection(candidate), label).toThrow(
+          expectedMessage,
+        );
+      }
+    }
+  });
+});
