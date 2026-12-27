@@ -60,13 +60,52 @@ function waitForBackgroundResumeOrImport(id: string): Promise<void> {
   });
 }
 
+function supportsModulePreload(): boolean {
+  if (typeof document === "undefined") return false;
+  const link = document.createElement("link");
+  return (
+    typeof link.relList?.supports === "function" &&
+    link.relList.supports("modulepreload")
+  );
+}
+
+function preloadModuleLink(url: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const link = document.createElement("link");
+    link.rel = "modulepreload";
+    link.crossOrigin = "anonymous";
+    link.setAttribute("fetchpriority", "low");
+    link.href = url;
+    const cleanup = () => {
+      link.onload = null;
+      link.onerror = null;
+      link.remove();
+    };
+    link.onload = () => {
+      cleanup();
+      resolve();
+    };
+    link.onerror = () => {
+      cleanup();
+      reject(new Error(`Prefetch failed: ${url}`));
+    };
+    document.head.append(link);
+  });
+}
+
 async function fetchSplitAsset(path: string): Promise<void> {
   const url = new URL(path, document.baseURI).href;
   if (requested.has(url) || performance.getEntriesByName(url).length > 0)
     return;
   requested.add(url);
   try {
+    if (supportsModulePreload()) {
+      await preloadModuleLink(url);
+      return;
+    }
     const response = await fetch(url, {
+      mode: "cors",
+      credentials: "same-origin",
       cache: "force-cache",
       priority: "low",
     });

@@ -230,6 +230,94 @@ describe("split-prefetch pacing and interaction gating", () => {
       await imported;
       await downloading;
       expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        1,
+        new URL("/assets/a.js", document.baseURI).href,
+        {
+          mode: "cors",
+          credentials: "same-origin",
+          cache: "force-cache",
+          priority: "low",
+        },
+      );
+    } finally {
+      manifest.remove();
+    }
+  });
+
+  it("uses crossorigin modulepreload links when supported so prefetches share the ES module CORS cache key", async () => {
+    vi.resetModules();
+
+    const originalCreateElement = document.createElement.bind(document);
+    const createdLinks: HTMLLinkElement[] = [];
+    vi.spyOn(document, "createElement").mockImplementation(((
+      tagName: string,
+      options?: ElementCreationOptions,
+    ) => {
+      const element = originalCreateElement(tagName, options);
+      if (tagName.toLowerCase() === "link") {
+        const link = element as HTMLLinkElement;
+        Object.defineProperty(link, "relList", {
+          configurable: true,
+          value: {
+            supports: (token: string) => token === "modulepreload",
+          },
+        });
+        createdLinks.push(link);
+      }
+      return element;
+    }) as typeof document.createElement);
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const manifest = document.createElement("script");
+    manifest.id = "bb-prefetch-modulepreload-manifest";
+    manifest.textContent = JSON.stringify([
+      "/assets/mod-a.js",
+      "/assets/mod-b.js",
+      "/assets/mod-c.js",
+    ]);
+    document.head.append(manifest);
+
+    try {
+      const { downloadSplit } = await import("./split-prefetch");
+      const downloading = downloadSplit("modulepreload-manifest");
+      await Promise.resolve();
+
+      const activeLinks = createdLinks.filter(
+        (link) => link.rel === "modulepreload",
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(activeLinks).toHaveLength(2);
+      expect(activeLinks[0]?.crossOrigin).toBe("anonymous");
+      expect(activeLinks[0]?.getAttribute("fetchpriority")).toBe("low");
+      expect(activeLinks[0]?.href).toBe(
+        new URL("/assets/mod-a.js", document.baseURI).href,
+      );
+      expect(activeLinks[1]?.href).toBe(
+        new URL("/assets/mod-b.js", document.baseURI).href,
+      );
+
+      activeLinks[0]?.onload?.(new Event("load"));
+      await vi.waitFor(() => {
+        expect(
+          createdLinks.filter((link) => link.rel === "modulepreload"),
+        ).toHaveLength(3);
+      });
+      const updatedLinks = createdLinks.filter(
+        (link) => link.rel === "modulepreload",
+      );
+      expect(updatedLinks[2]?.href).toBe(
+        new URL("/assets/mod-c.js", document.baseURI).href,
+      );
+
+      activeLinks[1]?.onload?.(new Event("load"));
+      updatedLinks[2]?.onload?.(new Event("load"));
+      await downloading;
+      expect(
+        document.head.querySelectorAll('link[rel="modulepreload"]'),
+      ).toHaveLength(0);
     } finally {
       manifest.remove();
     }
