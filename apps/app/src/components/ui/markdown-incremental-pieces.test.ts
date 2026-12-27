@@ -17,7 +17,8 @@ import {
 } from "react";
 import type { Root } from "mdast";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import remarkBreaks from "remark-breaks";
 import { STREAMING_MARKDOWN_FIXTURES } from "@/test/fixtures/streaming-markdown";
 import {
   repairStreamingMarkdownTail,
@@ -27,9 +28,11 @@ import {
 import {
   createMarkdownPieceCache,
   findMarkdownPieceCandidates,
+  freezeCachedParsedMarkdownTreesForTest,
   resolveMarkdownPieces,
   type MarkdownPieceRenderConfig,
 } from "./markdown-incremental-pieces";
+import { remarkHeadingIds } from "./markdown-link-target";
 import { MARKDOWN_HTML_SUPPORT, MarkdownHtml } from "./markdown-html";
 import { normalizeMathFences } from "./markdown-math-fences";
 
@@ -674,5 +677,96 @@ describe("resolveMarkdownPieces html", () => {
         resolveMarkdownPieces(cache, recordingConfig, body).children,
       ),
     ).toEqual(["<div>\n\nInside **div**.\n\n</div>\n\n"]);
+  });
+
+  it("reuses deep-frozen cached trees without structuredClone across read-only and mutating pipelines", () => {
+    const cloneSpy = vi.spyOn(globalThis, "structuredClone");
+    try {
+      const readOnlyBody = [
+        "## Overview",
+        "Paragraph with **bold**, `code`, [link](https://example.com), and ![pic](https://example.com/a.png).",
+        "```ts\nconst answer = 42;\n```",
+        "| a | b |\n| - | - |\n| 1 | 2 |",
+        "- item one\n- item two",
+        "$$\n\\frac{1}{2}\n$$",
+      ].join("\n\n");
+
+      const firstReadOnly = renderPieces(
+        createMarkdownPieceCache(),
+        readOnlyBody,
+        config,
+      );
+      expect(freezeCachedParsedMarkdownTreesForTest()).toBeGreaterThan(0);
+      const secondReadOnly = renderPieces(
+        createMarkdownPieceCache(),
+        readOnlyBody,
+        config,
+      );
+      expect(secondReadOnly).toEqual(firstReadOnly);
+      expect(secondReadOnly.html).toContain(
+        `data-markdown-image-offset="${readOnlyBody.indexOf("![pic]")}"`,
+      );
+
+      const readOnlyHtmlBody =
+        "Press <kbd>Ctrl</kbd> to copy.\n\nParagraph with **bold**.\n\n```js\nconsole.log(1);\n```";
+      const firstHtml = renderHtmlPieces(
+        createMarkdownPieceCache(),
+        htmlConfig,
+        readOnlyHtmlBody,
+      );
+      freezeCachedParsedMarkdownTreesForTest();
+      const secondHtml = renderHtmlPieces(
+        createMarkdownPieceCache(),
+        htmlConfig,
+        readOnlyHtmlBody,
+      );
+      expect(secondHtml).toBe(firstHtml);
+      expect(secondHtml).toBe(renderHtmlWholeDocument(readOnlyHtmlBody));
+
+      const mutatingConfig: MarkdownPieceRenderConfig = {
+        ...config,
+        codeFenceRendererRegistry: new Map([
+          ["mermaid", { status: "loading" }],
+        ]),
+        remarkPlugins: [
+          ...config.remarkPlugins,
+          remarkHeadingIds,
+          remarkBreaks,
+        ],
+      };
+      const mutatingBody = [
+        "# Section One",
+        "Line one\nLine two with @thread:thr_mentioned",
+        '::inline-vis{file="chart.html"}',
+        "```mermaid\ngraph TD\nA-->B\n```",
+      ].join("\n\n");
+
+      const firstMutating = renderPieces(
+        createMarkdownPieceCache(),
+        mutatingBody,
+        mutatingConfig,
+      );
+      freezeCachedParsedMarkdownTreesForTest();
+      const secondMutating = renderPieces(
+        createMarkdownPieceCache(),
+        mutatingBody,
+        mutatingConfig,
+      );
+      expect(secondMutating).toEqual(firstMutating);
+      expect(secondMutating.html).toContain('id="section-one"');
+      expect(secondMutating.html).toContain("<br/>");
+      expect(secondMutating.html).toContain("bb-thread-mention");
+      expect(secondMutating.html).toContain("bb-message-directive");
+      expect(secondMutating.mounts).toHaveLength(1);
+      const rootClones = cloneSpy.mock.calls.filter(
+        ([arg]) =>
+          typeof arg === "object" &&
+          arg !== null &&
+          (arg as { type?: unknown }).type === "root",
+      );
+      expect(rootClones).toEqual([]);
+    } finally {
+      cloneSpy.mockRestore();
+    }
   });
 });

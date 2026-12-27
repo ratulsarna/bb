@@ -12,9 +12,16 @@ import ReactMarkdown, {
   type UrlTransform,
 } from "react-markdown";
 import type { Nodes, Root } from "mdast";
+import remarkBreaks from "remark-breaks";
+import remarkDirective from "remark-directive";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 import type rehypeSanitize from "rehype-sanitize";
 import type { Processor } from "unified";
 import { EXIT, visit } from "unist-util-visit";
+import { remarkInlineDollarMath } from "./markdown-inline-dollar-math.js";
+import { remarkHeadingIds } from "./markdown-link-target.js";
+import { remarkThreadMentions } from "./markdown-thread-mentions.js";
 import {
   EMPTY_MOUNTED_MESSAGE_DIRECTIVES,
   MESSAGE_DIRECTIVE_MOUNT_LIMIT,
@@ -98,8 +105,15 @@ interface ParseMarkdownPieceArgs {
   sourceOffset: number;
 }
 
+interface ParsedMarkdownTreeMeta {
+  codeLanguages: ReadonlySet<string> | null;
+  hasDirectives: boolean;
+  hasHeadings: boolean;
+}
+
 interface ParsedMarkdownTree {
   messageDirectiveRegistry: MessageDirectiveRegistry | null;
+  meta: ParsedMarkdownTreeMeta;
   remarkPlugins: MarkdownPluginList;
   tree: ReturnType<NonNullable<Processor["parser"]>>;
 }
@@ -350,6 +364,169 @@ function remarkMarkdownPieceSummary(target: MarkdownPieceSummaryTarget) {
   };
 }
 
+const READ_ONLY_REMARK_PLUGINS = new Set<unknown>([
+  remarkDirective,
+  remarkGfm,
+  remarkInlineDollarMath,
+  remarkMath,
+]);
+const MARKDOWN_CHARACTER_REFERENCE_PATTERN =
+  /&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);/iu;
+
+function collectParsedMarkdownTreeMeta(
+  root: ReturnType<NonNullable<Processor["parser"]>>,
+): ParsedMarkdownTreeMeta {
+  let codeLanguages: Set<string> | null = null;
+  let hasDirectives = false;
+  let hasHeadings = false;
+  const stack: unknown[] = [root];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (typeof current !== "object" || current === null) continue;
+    const node = current as {
+      children?: unknown[];
+      lang?: unknown;
+      type?: unknown;
+    };
+    const type = node.type;
+    if (type === "heading") {
+      hasHeadings = true;
+    } else if (type === "textDirective" || type === "leafDirective") {
+      hasDirectives = true;
+    } else if (type === "code" && typeof node.lang === "string") {
+      if (codeLanguages === null) codeLanguages = new Set();
+      codeLanguages.add(node.lang.toLowerCase());
+    }
+    const children = node.children;
+    if (Array.isArray(children)) {
+      for (let i = 0; i < children.length; i += 1) {
+        stack.push(children[i]);
+      }
+    }
+  }
+  return { codeLanguages, hasDirectives, hasHeadings };
+}
+
+function documentMayTriggerThreadMentions(document: string): boolean {
+  if (
+    document.includes("&") &&
+    MARKDOWN_CHARACTER_REFERENCE_PATTERN.test(document)
+  ) {
+    return true;
+  }
+  const unescaped = document.includes("\\")
+    ? document.replaceAll("\\", "")
+    : document;
+  return (
+    unescaped.includes("@thread") ||
+    unescaped.includes("@proj") ||
+    unescaped.includes("thr_")
+  );
+}
+
+function needsMutableParsedTree(
+  config: MarkdownPieceRenderConfig,
+  document: string,
+  meta: ParsedMarkdownTreeMeta,
+): boolean {
+  if (config.messageDirectiveRegistry !== null && meta.hasDirectives) {
+    return true;
+  }
+  if (
+    config.codeFenceRendererRegistry !== null &&
+    meta.codeLanguages !== null
+  ) {
+    for (const language of meta.codeLanguages) {
+      if (config.codeFenceRendererRegistry.has(language)) {
+        return true;
+      }
+    }
+  }
+  for (let i = 0; i < config.remarkPlugins.length; i += 1) {
+    const entry = config.remarkPlugins[i];
+    const plugin = Array.isArray(entry) ? entry[0] : entry;
+    if (READ_ONLY_REMARK_PLUGINS.has(plugin)) continue;
+    if (plugin === remarkHeadingIds) {
+      if (meta.hasHeadings) return true;
+      continue;
+    }
+    if (plugin === remarkBreaks) {
+      if (document.includes("\n") || document.includes("\r")) return true;
+      continue;
+    }
+    if (plugin === remarkThreadMentions) {
+      if (documentMayTriggerThreadMentions(document)) return true;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+function cloneMdastData(
+  data: Record<string, unknown>,
+): Record<string, unknown> {
+  const cloned: Record<string, unknown> = { ...data };
+  const hProperties = data["hProperties"];
+  if (typeof hProperties === "object" && hProperties !== null) {
+    cloned["hProperties"] = { ...(hProperties as Record<string, unknown>) };
+  }
+  const hChildren = data["hChildren"];
+  if (Array.isArray(hChildren)) {
+    cloned["hChildren"] = hChildren.map((child) =>
+      typeof child === "object" && child !== null
+        ? cloneMdastNode(child as Record<string, unknown>)
+        : child,
+    );
+  }
+  return cloned;
+}
+
+function cloneMdastNode<T extends object>(node: T): T {
+  const source = node as Record<string, unknown>;
+  const cloned: Record<string, unknown> = { ...source };
+  const children = source["children"];
+  if (Array.isArray(children)) {
+    const nextChildren = new Array<unknown>(children.length);
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i];
+      nextChildren[i] =
+        typeof child === "object" && child !== null
+          ? cloneMdastNode(child)
+          : child;
+    }
+    cloned["children"] = nextChildren;
+  }
+  const data = source["data"];
+  if (typeof data === "object" && data !== null) {
+    cloned["data"] = cloneMdastData(data as Record<string, unknown>);
+  }
+  return cloned as T;
+}
+
+function deepFreezeValue(value: unknown): void {
+  if (typeof value !== "object" || value === null || Object.isFrozen(value)) {
+    return;
+  }
+  Object.freeze(value);
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      deepFreezeValue(value[i]);
+    }
+    return;
+  }
+  for (const key of Object.keys(value)) {
+    deepFreezeValue((value as Record<string, unknown>)[key]);
+  }
+}
+
+export function freezeCachedParsedMarkdownTreesForTest(): number {
+  for (const entry of parsedMarkdownTrees.values()) {
+    deepFreezeValue(entry.tree);
+  }
+  return parsedMarkdownTrees.size;
+}
+
 function remarkReuseParsedTree(
   this: Processor,
   config: MarkdownPieceRenderConfig,
@@ -364,14 +541,15 @@ function remarkReuseParsedTree(
       parsedMarkdownTrees.delete(document);
       parsedMarkdownSourceLength -= document.length;
     }
-    const tree =
+    const isHit =
       cached !== undefined &&
       cached.remarkPlugins === config.remarkPlugins &&
-      cached.messageDirectiveRegistry === config.messageDirectiveRegistry
-        ? cached.tree
-        : parse(document, file);
+      cached.messageDirectiveRegistry === config.messageDirectiveRegistry;
+    const tree = isHit ? cached.tree : parse(document, file);
+    const meta = isHit ? cached.meta : collectParsedMarkdownTreeMeta(tree);
     parsedMarkdownTrees.set(document, {
       messageDirectiveRegistry: config.messageDirectiveRegistry,
+      meta,
       remarkPlugins: config.remarkPlugins,
       tree,
     });
@@ -381,7 +559,10 @@ function remarkReuseParsedTree(
       parsedMarkdownTrees.delete(oldest);
       parsedMarkdownSourceLength -= oldest.length;
     }
-    return structuredClone(tree);
+    if (!needsMutableParsedTree(config, document, meta)) {
+      return tree;
+    }
+    return cloneMdastNode(tree);
   };
 }
 
@@ -481,24 +662,18 @@ function parseMarkdownPiece({
       { registry: config.codeFenceRendererRegistry, sourceOffset },
     ]);
   }
-  remarkPlugins.push(() => (tree: Root) => {
-    visit(tree, "image", (node) => {
-      if (node.position?.start.offset === undefined) return;
-      node.data ??= {};
-      node.data.hProperties = {
-        ...node.data.hProperties,
-        "data-markdown-image-offset": sourceOffset + node.position.start.offset,
-      };
-    });
-  });
   const mayRenderHtml = config.html !== null && source.includes("<");
   if (reusesParsedTree || mayRenderHtml) {
     remarkPlugins.push([remarkReuseParsedTree, config]);
   }
+  const rehypePlugins: MarkdownPluginList =
+    source.includes("![") || mayRenderHtml
+      ? [...config.rehypePlugins, [rehypeMarkdownImageOffsets, sourceOffset]]
+      : config.rehypePlugins;
   const options: ReactMarkdownOptions = {
     children: source,
     components: config.components,
-    rehypePlugins: config.rehypePlugins,
+    rehypePlugins,
     remarkPlugins,
     urlTransform: config.urlTransform,
   };
@@ -509,10 +684,6 @@ function parseMarkdownPiece({
           createElement(config.html.renderer, {
             ...options,
             key: MARKDOWN_HTML_PIECE_KEY,
-            rehypePlugins: [
-              ...config.rehypePlugins,
-              [rehypeMarkdownImageOffsets, sourceOffset],
-            ],
           }),
         ]
       : markdownRootChildren(element),
