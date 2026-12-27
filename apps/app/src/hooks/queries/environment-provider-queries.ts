@@ -64,10 +64,14 @@ export function environmentProvidersQueryOptions(
 
 export function useSystemEnvironmentProviders(
   query: SystemEnvironmentProvidersQuery = {},
+  options?: { enabled?: boolean },
 ): {
   providers: readonly SystemEnvironmentProvider[] | undefined;
 } {
-  const result = useQuery(environmentProvidersQueryOptions(query));
+  const result = useQuery({
+    ...environmentProvidersQueryOptions(query),
+    enabled: options?.enabled ?? true,
+  });
   return {
     providers: result.isError ? NO_ENVIRONMENT_PROVIDERS : result.data,
   };

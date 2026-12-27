@@ -50,6 +50,7 @@ import {
   hashedAssetCacheControl,
   pluginImageResponse,
 } from "./plugin-image-response.js";
+import { conditionalJsonResponse } from "../http-etag.js";
 import {
   pluginApplyUpdateRequestSchema,
   pluginCachePruneRequestSchema,
@@ -511,11 +512,11 @@ export function registerPluginRoutes(
   app.get("/plugins", (context) => context.json({ plugins: plugins.list() }));
 
   app.get("/plugins/shell-summary", (context) =>
-    context.json(plugins.shellSummary()),
+    conditionalJsonResponse(context, plugins.shellSummary()),
   );
 
   app.get("/plugins/contributions", (context) =>
-    context.json({
+    conditionalJsonResponse(context, {
       cliCommands: plugins.listCliContributions(),
       mentionProviders: plugins.listMentionProviderContributions(),
     }),

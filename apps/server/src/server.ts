@@ -32,7 +32,7 @@ import {
   declineSameMachineWebSocketCompression,
   WEB_SOCKET_COMPRESSION,
 } from "./ws/compression.js";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 import { extname, join, resolve } from "node:path";
@@ -151,6 +151,7 @@ import {
 } from "./services/plugin-catalog/plugin-catalog-service.js";
 import { callHostRetryableOnlineRpcForWork } from "./services/hosts/online-rpc.js";
 import { requestMatchesEntityTag } from "./services/files/entity-tag.js";
+import { weakEntityTagForText } from "./http-etag.js";
 import {
   allowedAppOrigins,
   browserRequestProblem,
@@ -339,25 +340,59 @@ export function registerStaticAppRoutes(
 ): void {
   const root = resolve(staticDir);
   const shellPath = join(root, "index.html");
+  const maxCachedShellVariants = 4;
+  let cachedTemplate: {
+    mtimeMs: number;
+    size: number;
+    content: string;
+  } | null = null;
+  const cachedShellVariants = new Map<string, { html: string; etag: string }>();
+
+  const readAppShellTemplate = async (): Promise<string> => {
+    const fileStat = await stat(shellPath);
+    if (
+      cachedTemplate !== null &&
+      cachedTemplate.mtimeMs === fileStat.mtimeMs &&
+      cachedTemplate.size === fileStat.size
+    ) {
+      return cachedTemplate.content;
+    }
+    const content = await readFile(shellPath, "utf8");
+    cachedTemplate = {
+      mtimeMs: fileStat.mtimeMs,
+      size: fileStat.size,
+      content,
+    };
+    cachedShellVariants.clear();
+    return content;
+  };
 
   const serveAppShell = async (context: Context): Promise<Response> => {
     const ifNoneMatchHeader = context.req.header("if-none-match");
-    const template = await readFile(shellPath, "utf8");
-    const html = template.replace(
-      "</head>",
-      () => `${renderShellHead(context)}</head>`,
-    );
-    const etag = `W/"${createHash("sha256").update(html).digest("hex").slice(0, 32)}"`;
+    const template = await readAppShellTemplate();
+    const head = renderShellHead(context);
+    let rendered = cachedShellVariants.get(head);
+    if (rendered === undefined) {
+      const html = template.replace("</head>", () => `${head}</head>`);
+      rendered = { html, etag: weakEntityTagForText(html) };
+      if (cachedShellVariants.size >= maxCachedShellVariants) {
+        const oldestKey = cachedShellVariants.keys().next().value;
+        if (oldestKey !== undefined) {
+          cachedShellVariants.delete(oldestKey);
+        }
+      }
+      cachedShellVariants.set(head, rendered);
+    }
     const headers = new Headers();
     headers.set("cache-control", STATIC_INDEX_CACHE_CONTROL);
-    headers.set("etag", etag);
+    headers.set("etag", rendered.etag);
     headers.set("content-security-policy", "frame-ancestors 'none'");
     headers.set("x-frame-options", "DENY");
-    if (requestMatchesEntityTag(ifNoneMatchHeader, etag)) {
+    if (requestMatchesEntityTag(ifNoneMatchHeader, rendered.etag)) {
       return new Response(null, { status: 304, headers });
     }
     headers.set("content-type", "text/html");
-    return new Response(html, { headers });
+    return new Response(rendered.html, { headers });
   };
 
   const serveStaticFile = async (args: {

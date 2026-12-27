@@ -922,8 +922,11 @@ export function NewThreadComposer({
       ),
     [isProjectless, registeredEnvironmentProviders],
   );
-  const { providers: projectEnvironmentProviders } =
-    useSystemEnvironmentProviders({ projectId });
+  const { providers: scopedProjectEnvironmentProviders } =
+    useSystemEnvironmentProviders({ projectId }, { enabled: !isProjectless });
+  const projectEnvironmentProviders = isProjectless
+    ? registeredEnvironmentProviders
+    : scopedProjectEnvironmentProviders;
   const projectGitRemoteUrl = currentProject?.gitRemoteUrl;
   const environmentProvidersByHostId = useMemo(
     () =>
@@ -1125,6 +1128,7 @@ export function NewThreadComposer({
     ],
   );
 
+  const hostsPending = Boolean(hostsQuery.isPending);
   const resolveProviderRouting = useCallback(
     (environmentSelectionValue: string): ProviderRouting => {
       const effectiveValue = resolveRootComposeEffectiveEnvironmentValue({
@@ -1144,23 +1148,32 @@ export function NewThreadComposer({
         if (machine?.type === "existing") {
           return { query: { hostId: machine.hostId }, newMachine: false };
         }
+        const newMachine =
+          provider.machineProviderId !== null || machine?.type === "new";
         return {
           query: {},
-          newMachine:
-            provider.machineProviderId !== null || machine?.type === "new",
+          newMachine,
+          ...(!newMachine && hostsPending ? { pending: true } : {}),
         };
       }
       const parsed = parseEnvironmentValue(effectiveValue);
+      if (parsed?.type === "reuse" && parsed.environmentId !== null) {
+        return {
+          query: { environmentId: parsed.environmentId },
+          newMachine: false,
+        };
+      }
       return {
-        query:
-          parsed?.type === "reuse" && parsed.environmentId !== null
-            ? { environmentId: parsed.environmentId }
-            : {},
+        query: {},
         newMachine: false,
+        ...(hostsPending || environmentProviders === undefined
+          ? { pending: true }
+          : {}),
       };
     },
     [
       environmentProviders,
+      hostsPending,
       isProjectless,
       knownHostIds,
       primaryHostId,

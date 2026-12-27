@@ -410,10 +410,13 @@ export function useThreadCreationOptions(
   const providerRouting = resolveProviderRouting?.(
     rawEnvironmentSelectionValue,
   );
+  const providerRoutingPending = providerRouting?.pending === true;
+  const executionOptionsFetchEnabled =
+    executionOptionsQueryEnabled && !providerRoutingPending;
   const executionOptionsRouting: ExecutionOptionsRouting =
     providerRouting?.query ?? defaultCatalogRouting;
   const canResolveReadyProvider =
-    executionOptionsQueryEnabled &&
+    executionOptionsFetchEnabled &&
     scope === "new-thread" &&
     preferReadyProviderWhenUnset &&
     selectedProviderIdBeforeReadyFallback.length === 0;
@@ -456,7 +459,7 @@ export function useThreadCreationOptions(
       ? catalogProjectId
       : undefined);
   const executionOptionsQuery = useSystemExecutionOptions({
-    enabled: executionOptionsQueryEnabled,
+    enabled: executionOptionsFetchEnabled,
     ...executionOptionsRouting,
     providerId: executionOptionsProviderId,
     projectId: executionOptionsProjectId,
@@ -466,7 +469,8 @@ export function useThreadCreationOptions(
   const providers = executionOptionsQuery.data?.providers ?? EMPTY_PROVIDERS;
   const isLoadingModels =
     executionOptionsQueryEnabled &&
-    (executionOptionsQuery.isLoading ||
+    (providerRoutingPending ||
+      executionOptionsQuery.isLoading ||
       (executionOptionsQuery.isPlaceholderData &&
         (executionOptionsQuery.data?.models.length ?? 0) === 0));
   const modelLoadError =
@@ -474,16 +478,19 @@ export function useThreadCreationOptions(
   const modelLoadFailed =
     executionOptionsQuery.isError || modelLoadError !== null;
   const modelCatalogIsVerified =
+    !providerRoutingPending &&
     executionOptionsQuery.data !== undefined &&
     !executionOptionsQuery.isPlaceholderData &&
     !executionOptionsQuery.isError &&
     modelLoadError === null;
   const modelCatalogIsSettled =
     !executionOptionsQueryEnabled ||
-    executionOptionsQuery.isError ||
-    (executionOptionsQuery.data !== undefined &&
-      !executionOptionsQuery.isPlaceholderData);
+    (!providerRoutingPending &&
+      (executionOptionsQuery.isError ||
+        (executionOptionsQuery.data !== undefined &&
+          !executionOptionsQuery.isPlaceholderData)));
   const permissionModeIsVerified =
+    !providerRoutingPending &&
     executionOptionsQuery.data !== undefined &&
     !executionOptionsQuery.isPlaceholderData &&
     !executionOptionsQuery.isError;
@@ -627,7 +634,7 @@ export function useThreadCreationOptions(
     modelCatalogIsVerified &&
     baseCatalogSelection.activeModel?.reasoningDiscovery === "unknown";
   const selectedModelQuery = useSystemExecutionOptions({
-    enabled: executionOptionsQueryEnabled && needsSelectedModelDiscovery,
+    enabled: executionOptionsFetchEnabled && needsSelectedModelDiscovery,
     ...executionOptionsRouting,
     providerId: effectiveProviderId,
     projectId: executionOptionsProjectId,
