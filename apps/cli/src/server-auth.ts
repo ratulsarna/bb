@@ -1,7 +1,8 @@
 import { isLoopbackHostname } from "@bb/config/loopback";
 import { readLocalAccessTokenSync } from "@bb/config/local-access-token";
-import { BbHttpError } from "@bb/sdk";
-import { createDpopProof, createNodeDpopSigner } from "@bb/sdk/node";
+import { BbHttpError } from "@bb/sdk/http-error";
+import { createDpopProof } from "@bb/sdk/dpop";
+import { createNodeDpopSigner } from "@bb/sdk/node-dpop";
 import { z } from "zod";
 import { resolveCliDataDir } from "./cli-error-log.js";
 import {

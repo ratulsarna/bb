@@ -2,7 +2,6 @@ import { z } from "zod";
 import {
   canonicalizeHostPath,
   contextSnapshotSchema,
-  changedMessageLenientSchema,
   changedMessageSchema,
   threadUsageCostSchema,
   jsonValueSchema,
@@ -187,24 +186,12 @@ export const branchListQuerySchema = z.object({
 
 export const serverMessageSchema = changedMessageSchema;
 
-export const serverMessageLenientSchema = changedMessageLenientSchema;
-
-export const pluginSignalSchema = z
-  .object({
-    type: z.literal("plugin-signal"),
-    pluginId: z.string().min(1),
-    channel: z.string().min(1),
-    payload: z.unknown(),
-  })
-  .strict();
-export type PluginSignal = z.infer<typeof pluginSignalSchema>;
-
-export const pluginSignalLenientSchema = z.object({
-  type: z.literal("plugin-signal"),
-  pluginId: z.string().min(1),
-  channel: z.string().min(1),
-  payload: z.unknown(),
-});
+export {
+  pluginSignalLenientSchema,
+  pluginSignalSchema,
+  serverMessageLenientSchema,
+  type PluginSignal,
+} from "../realtime.js";
 
 export const workspaceFileSchema = z.object({
   path: z.string(),

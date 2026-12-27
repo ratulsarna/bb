@@ -1,4 +1,4 @@
-import { mobileAppDownloads } from "@bb/domain";
+import { mobileAppDownloads } from "@bb/domain/mobile-app";
 import type {
   DesktopQuitStatus,
   MachineEnvironmentReplace,
@@ -44,7 +44,7 @@ import type {
   UiPreferenceResponse,
   UiPreferencesResponse,
 } from "@bb/server-contract";
-import { systemVoiceTranscriptionResponseSchema } from "@bb/server-contract";
+import { systemVoiceTranscriptionResponseSchema } from "@bb/server-contract/system-voice";
 import {
   readExecutionOptions,
   signalRequestArgs,

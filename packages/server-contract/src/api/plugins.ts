@@ -6,26 +6,30 @@ import {
   pluginMarketplaceCollectionPluginIdSchema,
 } from "@bb/domain";
 import { z } from "zod";
-
-export const pluginRuntimeStatusSchema = z.enum([
-  "starting",
-  "running",
-  "error",
-  "incompatible",
-  "missing",
-  "disabled",
-  "degraded",
-  "needs-configuration",
-]);
-export type PluginRuntimeStatus = z.infer<typeof pluginRuntimeStatusSchema>;
-
-export const pluginUpdateOutcomeSchema = z.enum([
-  "current",
-  "update-available",
-  "pinned",
-  "incompatible",
-  "unavailable",
-]);
+import {
+  pluginShellSummaryShape,
+  pluginUpdateLastFailureSchema,
+  pluginUpdateOutcomeSchema,
+} from "./plugin-shell.js";
+export {
+  APP_SHELL_PLUGIN_LIST_ELEMENT_ID,
+  CURATED_PLUGIN_MARKETPLACE_NAME,
+  PLUGIN_SHELL_SUMMARY_VERSION,
+  pluginAppStateSchema,
+  pluginHasUpdateSurfaces,
+  pluginRuntimeStatusSchema,
+  pluginShellSummaryResponseSchema,
+  pluginShellSummarySchema,
+  pluginShellUpdate,
+  pluginShellUpdateSchema,
+  pluginUpdateOutcomeSchema,
+  toPluginShellSummary,
+  type PluginRuntimeStatus,
+  type PluginShellSource,
+  type PluginShellSummary,
+  type PluginShellSummaryResponse,
+  type PluginShellUpdate,
+} from "./plugin-shell.js";
 
 export const pluginResolvedVersionSchema = z.object({
   version: z.string(),
@@ -165,14 +169,7 @@ export const pluginUpdateStateSchema = z.object({
   blockedReasons: z.array(z.string()).optional(),
   rangeUpgrade: pluginRangeUpgradeSchema.optional(),
   lastCheckAt: z.number().optional(),
-  lastFailure: z
-    .object({
-      version: z.string(),
-      label: z.string(),
-      at: z.number(),
-      detail: z.string(),
-    })
-    .optional(),
+  lastFailure: pluginUpdateLastFailureSchema,
 });
 
 export const pluginHandlerStatsSchema = z.object({
@@ -196,25 +193,6 @@ export const pluginScheduleEntrySchema = z.object({
   lastError: z.string().nullable(),
 });
 
-export const pluginAppStateSchema = z.object({
-  hasApp: z.boolean(),
-  bundle: z
-    .object({
-      jsUrl: z.string(),
-      cssUrl: z.string().nullable(),
-      jsBytes: z.number().int().nonnegative(),
-      hash: z.string(),
-      sdkMajor: z.number(),
-      sdkVersion: z.string(),
-      compatible: z.boolean(),
-      runtimeSlots: z.array(z.string()),
-      staticChunkUrls: z.array(z.string()),
-      lazyChunkUrls: z.array(z.string()),
-      lazyRuntimeSlots: z.array(z.string()),
-    })
-    .nullable(),
-});
-
 export const pluginCapabilitySchema = z.object({
   kind: z.enum(["skill", "theme", "agent-tool", "thread-integration"]),
   id: z.string(),
@@ -235,22 +213,22 @@ export const installedPluginOfferedBySchema = z.object({
 });
 
 export const installedPluginSchema = z.object({
-  id: z.string(),
+  id: pluginShellSummaryShape.id,
   source: z.string(),
   rootDir: z.string(),
-  version: z.string(),
-  provenance: z.enum(["builtin", "direct", "catalog"]),
+  version: pluginShellSummaryShape.version,
+  provenance: pluginShellSummaryShape.provenance,
   isOrphanedBuiltin: z.boolean(),
   catalogEntryId: z.string().optional(),
-  catalogMarketplaceName: z.string().optional(),
+  catalogMarketplaceName: pluginShellSummaryShape.catalogMarketplaceName,
   offeredBy: installedPluginOfferedBySchema.nullable().default(null),
   publisherLabel: z.string().nullable().default(null),
   sourceDisplay: z.string(),
   sourceNotice: z.string().nullable().default(null),
   updateState: pluginUpdateStateSchema,
-  enabled: z.boolean(),
+  enabled: pluginShellSummaryShape.enabled,
   description: z.string().nullable(),
-  name: z.string().nullable(),
+  name: pluginShellSummaryShape.name,
   categoryId: pluginCatalogCategoryIdSchema.optional(),
   category: z.string().optional(),
   screenshots: z.array(z.string()),
@@ -262,31 +240,21 @@ export const installedPluginSchema = z.object({
   ),
   publishedAt: z.iso.datetime({ offset: true }).optional(),
   updatedAt: z.iso.datetime({ offset: true }).optional(),
-  icon: z.string().nullable(),
-  iconUrl: z.string().nullable(),
-  status: pluginRuntimeStatusSchema,
-  statusDetail: z.string().nullable(),
+  icon: pluginShellSummaryShape.icon,
+  iconUrl: pluginShellSummaryShape.iconUrl,
+  status: pluginShellSummaryShape.status,
+  statusDetail: pluginShellSummaryShape.statusDetail,
   handlerStats: pluginHandlerStatsSchema,
   services: z.array(pluginServiceEntrySchema),
   schedules: z.array(pluginScheduleEntrySchema),
   cliCommand: z.object({ name: z.string(), summary: z.string() }).nullable(),
   capabilities: pluginCapabilitySummarySchema.default([]),
-  hasSettings: z.boolean(),
-  app: pluginAppStateSchema,
-  logoUrl: z.string().nullable(),
-  logoDarkUrl: z.string().nullable(),
+  hasSettings: pluginShellSummaryShape.hasSettings,
+  app: pluginShellSummaryShape.app,
+  logoUrl: pluginShellSummaryShape.logoUrl,
+  logoDarkUrl: pluginShellSummaryShape.logoDarkUrl,
   providerIds: z.array(z.string()),
-  /**
-   * The plugin's declared icons (`bb.branding.experimental_icons`): declared
-   * name → hashed asset URL (`/api/v1/plugins/<id>/assets/icons/<name>.svg?h=…`).
-   * A timeline row or provider whose glyph is `"<pluginId>/<name>"` resolves
-   * here; a name that is absent (the plugin changed its map, or is gone)
-   * renders the per-kind fallback glyph. Identity-backed like `iconUrl`, so a
-   * disabled plugin's icons still resolve. Empty for a plugin that declares
-   * none; the server fills it for every plugin, with the same response-side
-   * tolerance as `providerIds` in @bb/sdk for servers older than the field.
-   */
-  icons: z.record(z.string(), z.string()),
+  icons: pluginShellSummaryShape.icons,
 });
 export type InstalledPlugin = z.infer<typeof installedPluginSchema>;
 
@@ -294,112 +262,6 @@ export const pluginListResponseSchema = z.object({
   plugins: z.array(installedPluginSchema),
 });
 export type PluginListResponse = z.infer<typeof pluginListResponseSchema>;
-
-export const pluginShellUpdateSchema = z.object({
-  tracked: z.boolean(),
-  availableLabel: z.string().optional(),
-  blockedLabel: z.string().optional(),
-  blockedReasons: z.array(z.string()).optional(),
-  lastFailure: pluginUpdateStateSchema.shape.lastFailure,
-});
-export type PluginShellUpdate = z.infer<typeof pluginShellUpdateSchema>;
-
-const pluginShellSummaryFields = {
-  id: true,
-  name: true,
-  version: true,
-  provenance: true,
-  catalogMarketplaceName: true,
-  enabled: true,
-  status: true,
-  statusDetail: true,
-  icon: true,
-  iconUrl: true,
-  logoUrl: true,
-  logoDarkUrl: true,
-  icons: true,
-  hasSettings: true,
-  app: true,
-} as const;
-
-export const pluginShellSummarySchema = installedPluginSchema
-  .pick(pluginShellSummaryFields)
-  .extend({ update: pluginShellUpdateSchema });
-export type PluginShellSummary = z.infer<typeof pluginShellSummarySchema>;
-
-export const PLUGIN_SHELL_SUMMARY_VERSION = 1;
-
-export const pluginShellSummaryResponseSchema = z.object({
-  version: z.literal(PLUGIN_SHELL_SUMMARY_VERSION),
-  plugins: z.array(pluginShellSummarySchema),
-});
-export type PluginShellSummaryResponse = z.infer<
-  typeof pluginShellSummaryResponseSchema
->;
-
-export type PluginShellSource = Pick<
-  InstalledPlugin,
-  keyof typeof pluginShellSummaryFields | "source" | "updateState"
->;
-
-export function pluginHasUpdateSurfaces(
-  plugin: Pick<InstalledPlugin, "source" | "provenance">,
-): boolean {
-  if (plugin.source.startsWith("builtin:") || plugin.source.startsWith("path:"))
-    return false;
-  return plugin.provenance === "direct" || plugin.provenance === "catalog";
-}
-
-export function pluginShellUpdate(
-  plugin: Pick<InstalledPlugin, "source" | "provenance" | "updateState">,
-): PluginShellUpdate {
-  const state = plugin.updateState;
-  if (!pluginHasUpdateSurfaces(plugin) || state.outcome === "pinned") {
-    return { tracked: false };
-  }
-  return {
-    tracked: true,
-    ...(state.availableLabel === undefined
-      ? {}
-      : { availableLabel: state.availableLabel }),
-    ...(state.blockedLabel === undefined
-      ? {}
-      : {
-          blockedLabel: state.blockedLabel,
-          blockedReasons: state.blockedReasons ?? [],
-        }),
-    ...(state.lastFailure === undefined
-      ? {}
-      : { lastFailure: state.lastFailure }),
-  };
-}
-
-export function toPluginShellSummary(
-  plugin: PluginShellSource,
-): PluginShellSummary {
-  return {
-    id: plugin.id,
-    name: plugin.name,
-    version: plugin.version,
-    provenance: plugin.provenance,
-    ...(plugin.catalogMarketplaceName === undefined
-      ? {}
-      : { catalogMarketplaceName: plugin.catalogMarketplaceName }),
-    enabled: plugin.enabled,
-    status: plugin.status,
-    statusDetail: plugin.statusDetail,
-    icon: plugin.icon,
-    iconUrl: plugin.iconUrl,
-    logoUrl: plugin.logoUrl,
-    logoDarkUrl: plugin.logoDarkUrl,
-    icons: plugin.icons,
-    hasSettings: plugin.hasSettings,
-    app: plugin.app,
-    update: pluginShellUpdate(plugin),
-  };
-}
-
-export const APP_SHELL_PLUGIN_LIST_ELEMENT_ID = "bb-plugin-list";
 
 export const pluginSourceSelectionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("root") }).strict(),
@@ -424,8 +286,6 @@ export const pluginInstallRequestSchema = z
   .strict();
 
 export const PLUGIN_MARKETPLACE_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/u;
-
-export const CURATED_PLUGIN_MARKETPLACE_NAME = "bb-community";
 
 export const pluginMarketplaceNameSchema = z
   .string()

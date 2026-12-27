@@ -1,6 +1,6 @@
 import { outputJson } from "../../command-result.js";
 import { Command } from "commander";
-import { threadPaneActionSchema } from "@bb/server-contract";
+import { threadPaneActionSchema } from "@bb/server-contract/realtime";
 import { action } from "../../action.js";
 import { createCliBbSdk } from "../../client.js";
 import {

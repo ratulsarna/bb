@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { dpopPrivateJwkSchema } from "@bb/sdk/node";
+import { dpopPrivateJwkSchema } from "@bb/sdk/node-dpop";
 import { z } from "zod";
 import { resolveCliDataDir } from "./cli-error-log.js";
 

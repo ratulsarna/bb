@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { BbHttpError } from "@bb/sdk";
+import { BbHttpError } from "@bb/sdk/http-error";
 import {
   beginJsonOutputTracking,
   isJsonInvocation,

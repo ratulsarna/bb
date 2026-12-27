@@ -8,7 +8,7 @@ import type {
 import {
   threadSectionMutationResponseSchema,
   threadSectionSchema,
-} from "@bb/server-contract";
+} from "@bb/server-contract/thread-sections";
 import { signalRequestArgs, type CreateSdkAreaArgs } from "./common.js";
 
 export type ThreadSectionCreateResult = ThreadSectionResponse;

@@ -181,6 +181,15 @@ async function rejectHelpForUnknownSubcommand(
   );
 }
 
+function isHelpInvocation(argv: readonly string[]): boolean {
+  const tokens = argv.slice(2);
+  const terminator = tokens.indexOf("--");
+  const scanned = terminator === -1 ? tokens : tokens.slice(0, terminator);
+  return scanned.some(
+    (token) => token === "--help" || token === "-h" || token === "help",
+  );
+}
+
 async function addJsonShapeHelp(): Promise<void> {
   const [{ JSON_SHAPE_BY_COMMAND_PATH, jsonShapeHelp }, resolution] =
     await Promise.all([
@@ -247,8 +256,10 @@ Quick start:
   for (const register of registrars) {
     register(program, deps);
   }
-  await addJsonShapeHelp();
-  await rejectHelpForUnknownSubcommand(deps.getUrl);
+  if (isHelpInvocation(process.argv)) {
+    await addJsonShapeHelp();
+    await rejectHelpForUnknownSubcommand(deps.getUrl);
+  }
   await parseProgram(deps.getUrl);
 }
 

@@ -1,7 +1,7 @@
 import {
   sidebarBootstrapResponseSchema,
   type SidebarBootstrapResponse,
-} from "@bb/server-contract";
+} from "@bb/server-contract/sidebar-bootstrap";
 import { createLastKnownCache } from "@/lib/last-known-cache";
 
 const sidebarBootstrapCache = createLastKnownCache({

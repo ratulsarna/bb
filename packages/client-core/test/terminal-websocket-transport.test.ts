@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type {
-  TerminalServerMessage,
-  TerminalSession,
+import {
+  terminalServerMessageSchema,
+  type TerminalServerMessage,
+  type TerminalSession,
 } from "@bb/server-contract";
 import {
+  parseTerminalServerMessage,
   TerminalWebSocketTransport,
   type TerminalBrowserSocket,
   type TerminalSocketConnectionState,
@@ -367,5 +369,75 @@ describe("TerminalWebSocketTransport", () => {
       reason: "heartbeat-timeout",
     });
     harness.transport.dispose();
+  });
+
+  it("matches terminalServerMessageSchema across all server message variants and invalid shapes", () => {
+    const baseSession = terminalSession();
+    const cases: unknown[] = [
+      {
+        type: "attached",
+        session: { ...baseSession, extra: "stripped" },
+        replayStartSeq: 0,
+        nextSeq: 3,
+      },
+      {
+        type: "output",
+        chunk: {
+          seq: 1,
+          dataBase64: Buffer.from("hello").toString("base64"),
+        },
+      },
+      {
+        type: "session-updated",
+        session: {
+          ...baseSession,
+          status: "disconnected",
+          exitCode: 0,
+          closeReason: "process-exit",
+          lastUserInputAt: 100,
+        },
+      },
+      {
+        type: "exited",
+        session: { ...baseSession, status: "exited", exitCode: 1 },
+      },
+      { type: "error", code: "terminal_exited", message: "ended" },
+      { type: "pong" },
+      { type: "pong", extra: true },
+      { type: "error", code: "", message: "bad" },
+      { type: "output", chunk: { seq: -1, dataBase64: "YQ==" } },
+      { type: "output", chunk: { seq: 0, dataBase64: "not-base64!" } },
+      { type: "output", chunk: { seq: 0, dataBase64: "YQ==", extra: 1 } },
+      {
+        type: "attached",
+        session: { ...baseSession, cols: 0 },
+        replayStartSeq: 0,
+        nextSeq: 0,
+      },
+      {
+        type: "attached",
+        session: { ...baseSession, rows: 201 },
+        replayStartSeq: 0,
+        nextSeq: 0,
+      },
+      {
+        type: "attached",
+        session: baseSession,
+        replayStartSeq: -1,
+        nextSeq: 0,
+      },
+      null,
+      "pong",
+    ];
+    for (const candidate of cases) {
+      const expected = terminalServerMessageSchema.safeParse(candidate);
+      const actual = parseTerminalServerMessage(candidate);
+      const label = JSON.stringify(candidate);
+      if (expected.success) {
+        expect(actual, label).toEqual(expected.data);
+      } else {
+        expect(actual, label).toBeNull();
+      }
+    }
   });
 });

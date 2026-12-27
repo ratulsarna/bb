@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { LifecycleApiError } from "@bb/server-contract";
+import {
+  lifecycleApiErrorSchema,
+  type LifecycleApiError,
+} from "@bb/server-contract";
 import { HttpError } from "./api";
 import {
   describeLifecycleError,
   formatLifecycleErrorDescription,
+  parseLifecycleApiError,
   type LifecycleErrorDescription,
 } from "./lifecycle-errors";
 
@@ -355,5 +359,95 @@ describe("describeLifecycleError", () => {
     expect(formatLifecycleErrorDescription(description)).toBe(
       'Failed to send message. Blocked by the "release-freeze" plugin: This project is frozen until the release ships.',
     );
+  });
+
+  it("matches lifecycleApiErrorSchema across all 8 error codes and invalid payloads", () => {
+    const cases: unknown[] = [
+      {
+        code: "environment_not_ready",
+        message: "not ready",
+        retryable: true,
+        details: {
+          environmentStatus: "provisioning",
+          hasPath: false,
+          extra: 1,
+        },
+        extraTop: true,
+      },
+      {
+        code: "thread_not_writable",
+        message: "archived",
+        details: { reason: "archived", archivedAt: 100, threadStatus: "idle" },
+      },
+      {
+        code: "thread_environment_unavailable",
+        message: "gone",
+        details: { reason: "destroyed", environmentStatus: null },
+      },
+      {
+        code: "host_unavailable",
+        message: "offline",
+        details: {
+          reason: "disconnected",
+          hostStatus: "disconnected",
+          suspendedAt: null,
+          destroyedAt: null,
+        },
+      },
+      {
+        code: "project_unavailable",
+        message: "deleted",
+        details: { reason: "deleted", deletedAt: 5 },
+      },
+      {
+        code: "parent_thread_invalid",
+        message: "cycle",
+        details: { reason: "cycle", subject: "parent" },
+      },
+      {
+        code: "dispatch_rejected",
+        message: "blocked",
+        details: { pluginId: "release-freeze" },
+      },
+      {
+        code: "dispatch_hook_failed",
+        message: "failed",
+        details: { pluginId: "gate-1" },
+      },
+      {
+        code: "dispatch_rejected",
+        message: "bad plugin id",
+        details: { pluginId: "BAD_ID" },
+      },
+      {
+        code: "host_unavailable",
+        message: "bad timestamp",
+        details: {
+          reason: "suspended",
+          hostStatus: null,
+          suspendedAt: -1,
+          destroyedAt: null,
+        },
+      },
+      {
+        code: "environment_not_ready",
+        message: "bad retryable",
+        retryable: "yes",
+        details: { environmentStatus: "ready", hasPath: true },
+      },
+      { code: "unknown_code", message: "x", details: {} },
+      null,
+      "error",
+    ];
+    for (const candidate of cases) {
+      const expected = lifecycleApiErrorSchema.safeParse(candidate);
+      const actual = parseLifecycleApiError(candidate);
+      const label = JSON.stringify(candidate);
+      if (expected.success) {
+        expect(actual, label).toEqual(expected.data);
+      } else {
+        expect(actual, label).toBeNull();
+      }
+    }
   });
 });

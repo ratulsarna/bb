@@ -1,16 +1,15 @@
 import { accessCredentialKindSchema } from "@bb/domain";
 import { z } from "zod";
+import { ACCESS_CREDENTIAL_REQUIRES_HTTPS_ERROR_CODE } from "./access-shell.js";
+export {
+  ACCESS_CREDENTIAL_REQUIRES_HTTPS_ERROR_CODE,
+  ACCESS_SIGN_IN_THIS_DEVICE_FIRST_ERROR_CODE,
+  ACCESS_UNAUTHENTICATED_ERROR_CODE,
+  APP_SHELL_ACCESS_ELEMENT_ID,
+  appShellAccessStateSchema,
+  type AppShellAccessState,
+} from "./access-shell.js";
 
-export const APP_SHELL_ACCESS_ELEMENT_ID = "bb-access";
-
-export const appShellAccessStateSchema = z
-  .object({ authenticated: z.boolean() })
-  .strict();
-export type AppShellAccessState = z.infer<typeof appShellAccessStateSchema>;
-
-export const ACCESS_UNAUTHENTICATED_ERROR_CODE = "unauthenticated";
-export const ACCESS_CREDENTIAL_REQUIRES_HTTPS_ERROR_CODE =
-  "credential_requires_https";
 export const ACCESS_TOKEN_EXPIRED_ERROR_CODE = "access_token_expired";
 export const ACCESS_INVALID_DPOP_PROOF_ERROR_CODE = "invalid_dpop_proof";
 export const ACCESS_PROBLEM_CODES = [
@@ -151,8 +150,6 @@ export const accessSignOutResponseSchema = z
   .strict();
 export type AccessSignOutResponse = z.infer<typeof accessSignOutResponseSchema>;
 
-export const ACCESS_SIGN_IN_THIS_DEVICE_FIRST_ERROR_CODE =
-  "sign_in_this_device_first";
 export const ACCESS_SERVER_ROUTES_EXPERIMENT_DISABLED_ERROR_CODE =
   "server_routes_experiment_disabled";
 

@@ -3,7 +3,6 @@ import {
   resolveContextProjectId,
   resolveContextThreadId,
 } from "./context-env.js";
-import { getGlobalDispatcher, type Dispatcher } from "undici";
 import { cliFetch } from "./client.js";
 
 export interface PluginCliContributionEntry {
@@ -367,8 +366,38 @@ async function writePluginCliOutput(
 }
 
 export const PLUGIN_CLI_HEADERS_TIMEOUT_MS = 65 * 60 * 1000;
-function getPluginCliDispatcher(): Dispatcher {
-  return getGlobalDispatcher().compose(
+
+const UNDICI_GLOBAL_DISPATCHER_SYMBOL = Symbol.for("undici.globalDispatcher.1");
+
+interface ComposableDispatcher {
+  compose(
+    interceptor: (
+      dispatch: (options: Record<string, unknown>, handler: unknown) => unknown,
+    ) => (options: Record<string, unknown>, handler: unknown) => unknown,
+  ): object;
+}
+
+function getGlobalBuiltInDispatcher(): ComposableDispatcher | undefined {
+  const registry = globalThis as Record<PropertyKey, unknown>;
+  let candidate = registry[UNDICI_GLOBAL_DISPATCHER_SYMBOL];
+  if (candidate === undefined && typeof Request === "function") {
+    new Request("http://127.0.0.1");
+    candidate = registry[UNDICI_GLOBAL_DISPATCHER_SYMBOL];
+  }
+  if (
+    typeof candidate === "object" &&
+    candidate !== null &&
+    typeof (candidate as { compose?: unknown }).compose === "function"
+  ) {
+    return candidate as ComposableDispatcher;
+  }
+  return undefined;
+}
+
+function getPluginCliDispatcher(): object | undefined {
+  const base = getGlobalBuiltInDispatcher();
+  if (base === undefined) return undefined;
+  return base.compose(
     (dispatch) => (options, handler) =>
       dispatch(
         { ...options, headersTimeout: PLUGIN_CLI_HEADERS_TIMEOUT_MS },
@@ -399,6 +428,7 @@ export async function runPluginCliCommand(
   }
   const threadId = resolveContextThreadId();
   const projectId = resolveContextProjectId();
+  const dispatcher = getPluginCliDispatcher();
   const response = await cliFetch(
     `${baseUrl}/api/v1/plugins/${encodeURIComponent(pluginId)}/cli`,
     {
@@ -410,7 +440,7 @@ export async function runPluginCliCommand(
         ...(threadId ? { threadId } : {}),
         ...(projectId ? { projectId } : {}),
       }),
-      dispatcher: getPluginCliDispatcher(),
+      ...(dispatcher !== undefined ? { dispatcher } : {}),
     },
   );
   const result = (await response.json().catch(() => null)) as {

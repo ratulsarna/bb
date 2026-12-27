@@ -1,8 +1,6 @@
-import {
-  createNodeBbSdk,
-  createNodeWebsocketFactory,
-  type BbSdk,
-} from "@bb/sdk/node";
+import { createBbSdk, type BbSdkAreas } from "@bb/sdk/core";
+import { createNodeTransport } from "@bb/sdk/node-transport";
+import { createNodeWebsocketFactory } from "@bb/sdk/node-websocket";
 import {
   CALLER_THREAD_HEADER_NAME,
   CALLER_THREAD_TOKEN_HEADER_NAME,
@@ -10,7 +8,6 @@ import {
   THREAD_TOKEN_ENV_NAME,
 } from "@bb/config/app-surface";
 import { loadCliServerHeaders } from "@bb/config/cli";
-import type { Dispatcher } from "undici";
 import { resolveContextThreadId } from "./context-env.js";
 import {
   deviceRequestHeaders,
@@ -21,7 +18,7 @@ import {
   type ServerAuthorization,
 } from "./server-auth.js";
 
-type CliRequestInit = RequestInit & { dispatcher?: Dispatcher };
+type CliRequestInit = RequestInit & { dispatcher?: object };
 
 function requestUrl(input: RequestInfo | URL): string {
   return input instanceof Request ? input.url : String(input);
@@ -107,10 +104,15 @@ function cliSdkFetch(timeoutMs: number | undefined): typeof cliFetch {
   };
 }
 
-export function createCliBbSdk(baseUrl: string, timeoutMs?: number): BbSdk {
-  return createNodeBbSdk({
-    baseUrl,
-    fetch: cliSdkFetch(timeoutMs),
-    websocket: createNodeWebsocketFactory({ headers: websocketHeaders }),
+export function createCliBbSdk(
+  baseUrl: string,
+  timeoutMs?: number,
+): BbSdkAreas {
+  return createBbSdk({
+    transport: createNodeTransport({
+      baseUrl,
+      fetch: cliSdkFetch(timeoutMs),
+      websocket: createNodeWebsocketFactory({ headers: websocketHeaders }),
+    }),
   });
 }

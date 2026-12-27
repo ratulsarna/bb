@@ -1,32 +1,33 @@
 import ReconnectingWebSocket from "partysocket/ws";
-import {
-  realtimeSubscriptionTargetSchema,
-  type ThreadTimelineSubscriptionTarget,
-} from "@bb/domain";
-import {
-  changedMessageLenientSchema,
-  pluginSignalLenientSchema,
-  pongMessageLenientSchema,
-  realtimeSubscriptionTargetKey,
-  threadOpenSignalLenientSchema,
-  threadPaneActionSignalLenientSchema,
-  threadTimelineSignalLenientSchema,
-} from "@bb/server-contract";
+import type { ThreadTimelineSubscriptionTarget } from "@bb/domain";
 import type {
-  ClientMessage,
   ChangedMessage,
+  ClientMessage,
   PluginSignal,
   RealtimeSubscriptionTarget,
+  ReceivedThreadTimelineSignal,
+} from "@bb/server-contract/realtime";
+import {
+  isValidRealtimeSubscriptionTarget,
+  parseRealtimeMessage,
+  realtimeSubscriptionTargetKey,
+} from "@bb/server-contract/realtime-client-parser";
+import type {
   ThreadOpenFile,
   ThreadOpenSignal,
   ThreadPaneActionSignal,
-  ReceivedThreadTimelineSignal,
 } from "@bb/server-contract";
 import { buildBrowserWebSocketUrl } from "./dev-websocket-url";
 import {
   isDocumentVisible,
   subscribeToDocumentVisibility,
 } from "./document-visibility";
+
+export {
+  isValidRealtimeSubscriptionTarget,
+  parseRealtimeMessage,
+  realtimeSubscriptionTargetKey,
+};
 
 type ChangeCallback = (message: ChangedMessage) => void;
 type ThreadOpenCallback = (signal: ThreadOpenSignal) => void;
@@ -96,28 +97,6 @@ type HeldThreadTimelineTagSource = (
 interface ActiveSubscription {
   count: number;
   target: RealtimeSubscriptionTarget;
-}
-
-function parseRealtimeMessage(parsed: unknown) {
-  if (typeof parsed !== "object" || parsed === null || !("type" in parsed)) {
-    return null;
-  }
-  switch (parsed.type) {
-    case "pong":
-      return pongMessageLenientSchema.safeParse(parsed);
-    case "thread-timeline":
-      return threadTimelineSignalLenientSchema.safeParse(parsed);
-    case "thread-open":
-      return threadOpenSignalLenientSchema.safeParse(parsed);
-    case "thread-pane-action":
-      return threadPaneActionSignalLenientSchema.safeParse(parsed);
-    case "plugin-signal":
-      return pluginSignalLenientSchema.safeParse(parsed);
-    case "changed":
-      return changedMessageLenientSchema.safeParse(parsed);
-    default:
-      return null;
-  }
 }
 
 export class WebSocketManager {
@@ -548,7 +527,7 @@ export class WebSocketManager {
       existing.count += 1;
       return;
     }
-    if (!realtimeSubscriptionTargetSchema.safeParse(target).success) {
+    if (!isValidRealtimeSubscriptionTarget(target)) {
       console.error(
         "Skipped invalid realtime subscription target",
         target.kind,

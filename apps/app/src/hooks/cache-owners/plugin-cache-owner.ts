@@ -1,9 +1,9 @@
-import {
-  toPluginShellSummary,
-  type InstalledPlugin,
-  type PluginInstallJob,
-  type PluginShellSummary,
-  type PluginUpdateJob,
+import { toPluginShellSummary } from "@bb/server-contract/plugin-shell-helpers";
+import type { PluginShellSummary } from "@bb/server-contract/plugin-shell";
+import type {
+  InstalledPlugin,
+  PluginInstallJob,
+  PluginUpdateJob,
 } from "@bb/server-contract";
 import { trackPluginUpdate } from "@/lib/plugin-update-tracking";
 import type { QueryClient } from "@tanstack/react-query";

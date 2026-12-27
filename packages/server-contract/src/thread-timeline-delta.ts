@@ -1,16 +1,18 @@
 import {
   THREAD_TIMELINE_WINDOW_FIELD_KEYS,
   TIMELINE_PAGE_FIELD_KEYS,
-  type ThreadTimelineDeltaResponse,
-  type ThreadTimelineReadResponse,
-  type ThreadTimelineResponse,
-  type TimelineDelta,
-  type TimelineDeltaFields,
-  type TimelinePageMetadata,
-  type TimelinePagePatch,
-  type TimelineRowOrder,
-  type TimelineRowPatch,
-  type TimelineRowPatchOperation,
+} from "./api/thread-client-constants.js";
+import type {
+  ThreadTimelineDeltaResponse,
+  ThreadTimelineReadResponse,
+  ThreadTimelineResponse,
+  TimelineDelta,
+  TimelineDeltaFields,
+  TimelinePageMetadata,
+  TimelinePagePatch,
+  TimelineRowOrder,
+  TimelineRowPatch,
+  TimelineRowPatchOperation,
 } from "./api/threads.js";
 import type { TimelineRow } from "./thread-timeline.js";
 

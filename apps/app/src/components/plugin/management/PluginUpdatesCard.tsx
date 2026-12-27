@@ -11,7 +11,7 @@ import { startPluginUpdate } from "@/hooks/queries/plugin-update-job-queries";
 import type { PluginListItem } from "@/hooks/queries/plugin-settings-queries";
 import { pluginAdminErrorMessage } from "@/lib/plugin-admin-error";
 import { DetailsDisclosure } from "./plugin-ui";
-import { pluginHasUpdateSurfaces } from "@bb/server-contract";
+import { pluginHasUpdateSurfaces } from "@bb/server-contract/plugin-shell";
 import { reviewableRangeUpgrade } from "./plugin-status";
 import { UpdatePluginDialog } from "./UpdatePluginDialog";
 

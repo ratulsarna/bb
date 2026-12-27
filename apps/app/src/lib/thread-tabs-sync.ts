@@ -1,10 +1,11 @@
 import { closeSecondaryPanelTabInState } from "@bb/client-core";
 import type { QueryClient } from "@tanstack/react-query";
-import {
-  threadTabsSchema,
-  type ThreadTab,
-  type ThreadTabsResponse,
-} from "@bb/server-contract";
+import type {
+  ThreadTab,
+  ThreadTabFileOpenerOwner,
+  ThreadTabsResponse,
+} from "@bb/server-contract/thread-tabs";
+import type { TerminalCreateTarget } from "@bb/server-contract/terminal-target";
 import { appToast } from "@/components/ui/app-toast";
 import {
   getCachedThreadTabs,
@@ -32,6 +33,622 @@ interface PersistThreadTabsArgs extends ThreadTabsSyncArgs {
 
 interface MigrateLocalThreadTabsArgs extends ThreadTabsSyncArgs {
   tabs: readonly FixedPanelTab[];
+}
+
+const THREAD_TAB_ID_MAX_LENGTH = 4_194_304;
+const THREAD_TAB_PATH_MAX_LENGTH = 32_768;
+const THREAD_TAB_TITLE_MAX_LENGTH = 1_024;
+const THREAD_TAB_URL_MAX_LENGTH = 4_096;
+const THREAD_TAB_PARAMS_MAX_LENGTH = 1_048_576;
+const THREAD_TAB_SOURCE_MESSAGE_MAX_LENGTH = 2_097_152;
+const THREAD_TAB_LIST_MAX_LENGTH = 200;
+const THREAD_TABS_JSON_MAX_LENGTH = 8_388_608;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function hasExactKeys(
+  value: Record<string, unknown>,
+  expected: readonly string[],
+): boolean {
+  const keys = Object.keys(value);
+  if (keys.length !== expected.length) {
+    return false;
+  }
+  for (const key of expected) {
+    if (!Object.hasOwn(value, key)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function hasOnlyKeys(
+  value: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+): boolean {
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isBoundedString(
+  value: unknown,
+  minLength: number,
+  maxLength?: number,
+): value is string {
+  return (
+    typeof value === "string" &&
+    value.length >= minLength &&
+    (maxLength === undefined || value.length <= maxLength)
+  );
+}
+
+function isNullableNonEmptyString(
+  value: unknown,
+  maxLength?: number,
+): value is string | null {
+  return value === null || isBoundedString(value, 1, maxLength);
+}
+
+function isPositiveSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function parseLineRange(
+  value: unknown,
+): { startLineNumber: number; endLineNumber: number } | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  if (
+    !isPlainObject(value) ||
+    !hasExactKeys(value, ["endLineNumber", "startLineNumber"]) ||
+    !isPositiveSafeInteger(value.startLineNumber) ||
+    !isPositiveSafeInteger(value.endLineNumber) ||
+    value.startLineNumber > value.endLineNumber
+  ) {
+    return undefined;
+  }
+  return {
+    endLineNumber: value.endLineNumber,
+    startLineNumber: value.startLineNumber,
+  };
+}
+
+function parseEnvironmentFileSource(
+  value: unknown,
+):
+  | { kind: "working-tree" }
+  | { kind: "head" }
+  | { kind: "merge-base"; ref: string }
+  | null {
+  if (!isPlainObject(value)) {
+    return null;
+  }
+  if (value.kind === "working-tree" && hasExactKeys(value, ["kind"])) {
+    return { kind: "working-tree" };
+  }
+  if (value.kind === "head" && hasExactKeys(value, ["kind"])) {
+    return { kind: "head" };
+  }
+  if (
+    value.kind === "merge-base" &&
+    hasExactKeys(value, ["kind", "ref"]) &&
+    isBoundedString(value.ref, 1, THREAD_TAB_PATH_MAX_LENGTH)
+  ) {
+    return { kind: "merge-base", ref: value.ref };
+  }
+  return null;
+}
+
+const HOST_FILE_OPENER_KEYS = new Set([
+  "environmentId",
+  "hostId",
+  "kind",
+  "tab",
+  "threadId",
+]);
+
+function parseFileOpenerOwner(value: unknown): ThreadTabFileOpenerOwner | null {
+  if (!isPlainObject(value)) {
+    return null;
+  }
+  switch (value.kind) {
+    case "workspace-file-preview": {
+      if (
+        !hasExactKeys(value, [
+          "environmentId",
+          "kind",
+          "projectId",
+          "tab",
+          "threadId",
+        ]) ||
+        !isNullableNonEmptyString(value.environmentId) ||
+        !isNullableNonEmptyString(value.projectId) ||
+        !isNullableNonEmptyString(value.threadId) ||
+        !isPlainObject(value.tab) ||
+        !hasExactKeys(value.tab, ["lineRange", "path", "source", "statusLabel"])
+      ) {
+        return null;
+      }
+      const lineRange = parseLineRange(value.tab.lineRange);
+      const source = parseEnvironmentFileSource(value.tab.source);
+      if (
+        lineRange === undefined ||
+        source === null ||
+        !isBoundedString(value.tab.path, 1, THREAD_TAB_PATH_MAX_LENGTH) ||
+        (value.tab.statusLabel !== null && value.tab.statusLabel !== "deleted")
+      ) {
+        return null;
+      }
+      return {
+        environmentId: value.environmentId,
+        kind: "workspace-file-preview",
+        projectId: value.projectId,
+        tab: {
+          lineRange,
+          path: value.tab.path,
+          source,
+          statusLabel: value.tab.statusLabel,
+        },
+        threadId: value.threadId,
+      };
+    }
+    case "host-file-preview": {
+      if (
+        !hasOnlyKeys(value, HOST_FILE_OPENER_KEYS) ||
+        !isPlainObject(value.tab) ||
+        !hasExactKeys(value.tab, ["lineRange", "path"])
+      ) {
+        return null;
+      }
+      const environmentId =
+        value.environmentId === undefined ? null : value.environmentId;
+      const hostId = value.hostId === undefined ? null : value.hostId;
+      const threadId = value.threadId === undefined ? null : value.threadId;
+      const lineRange = parseLineRange(value.tab.lineRange);
+      if (
+        !isNullableNonEmptyString(environmentId) ||
+        !isNullableNonEmptyString(hostId) ||
+        !isNullableNonEmptyString(threadId) ||
+        lineRange === undefined ||
+        !isBoundedString(value.tab.path, 1, THREAD_TAB_PATH_MAX_LENGTH) ||
+        !(hostId !== null || (environmentId !== null && threadId !== null))
+      ) {
+        return null;
+      }
+      return {
+        environmentId,
+        hostId,
+        kind: "host-file-preview",
+        tab: {
+          lineRange,
+          path: value.tab.path,
+        },
+        threadId,
+      };
+    }
+    case "thread-storage-file-preview": {
+      if (
+        !hasExactKeys(value, ["environmentId", "kind", "tab", "threadId"]) ||
+        !isNullableNonEmptyString(value.environmentId) ||
+        !isBoundedString(value.threadId, 1) ||
+        !isPlainObject(value.tab) ||
+        !hasExactKeys(value.tab, ["lineRange", "path"])
+      ) {
+        return null;
+      }
+      const lineRange = parseLineRange(value.tab.lineRange);
+      if (
+        lineRange === undefined ||
+        !isBoundedString(value.tab.path, 1, THREAD_TAB_PATH_MAX_LENGTH)
+      ) {
+        return null;
+      }
+      return {
+        environmentId: value.environmentId,
+        kind: "thread-storage-file-preview",
+        tab: {
+          lineRange,
+          path: value.tab.path,
+        },
+        threadId: value.threadId,
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+const TERMINAL_THREAD_TARGET_KEYS = new Set([
+  "kind",
+  "threadId",
+  "environmentId",
+]);
+
+function parseTerminalCreateTarget(
+  value: unknown,
+): TerminalCreateTarget | null {
+  if (!isPlainObject(value)) {
+    return null;
+  }
+  switch (value.kind) {
+    case "thread": {
+      if (
+        !hasOnlyKeys(value, TERMINAL_THREAD_TARGET_KEYS) ||
+        !isBoundedString(value.threadId, 1) ||
+        (value.environmentId !== undefined &&
+          !isBoundedString(value.environmentId, 1))
+      ) {
+        return null;
+      }
+      return {
+        kind: "thread",
+        threadId: value.threadId,
+        ...(value.environmentId !== undefined
+          ? { environmentId: value.environmentId }
+          : {}),
+      };
+    }
+    case "environment":
+      return hasExactKeys(value, ["kind", "environmentId"]) &&
+        isBoundedString(value.environmentId, 1)
+        ? { kind: "environment", environmentId: value.environmentId }
+        : null;
+    case "host_path": {
+      if (
+        !hasExactKeys(value, ["kind", "hostId", "cwd"]) ||
+        !isBoundedString(value.hostId, 1)
+      ) {
+        return null;
+      }
+      if (value.cwd === null) {
+        return { kind: "host_path", hostId: value.hostId, cwd: null };
+      }
+      if (typeof value.cwd !== "string") {
+        return null;
+      }
+      const trimmed = value.cwd.trim();
+      if (trimmed.length === 0) {
+        return null;
+      }
+      return { kind: "host_path", hostId: value.hostId, cwd: trimmed };
+    }
+    default:
+      return null;
+  }
+}
+
+const PLUGIN_PANEL_TAB_KEYS = new Set([
+  "actionId",
+  "fileOpenerOwner",
+  "id",
+  "kind",
+  "paramsJson",
+  "pluginId",
+  "title",
+]);
+const HOST_FILE_TAB_KEYS = new Set([
+  "environmentId",
+  "hostId",
+  "id",
+  "kind",
+  "lineRange",
+  "path",
+  "threadId",
+]);
+const BROWSER_TAB_KEYS = new Set([
+  "environmentId",
+  "id",
+  "kind",
+  "desktopTarget",
+  "title",
+  "url",
+]);
+const TERMINAL_TAB_KEYS = new Set(["id", "kind", "target", "terminalId"]);
+
+function parseThreadTab(value: unknown): ThreadTab | null {
+  if (
+    !isPlainObject(value) ||
+    !isBoundedString(value.id, 1, THREAD_TAB_ID_MAX_LENGTH)
+  ) {
+    return null;
+  }
+  switch (value.kind) {
+    case "thread-info":
+      return hasExactKeys(value, ["id", "kind"])
+        ? { id: value.id, kind: "thread-info" }
+        : null;
+    case "git-diff":
+      return hasExactKeys(value, ["id", "kind"])
+        ? { id: value.id, kind: "git-diff" }
+        : null;
+    case "new-tab":
+      return hasExactKeys(value, ["id", "kind"])
+        ? { id: value.id, kind: "new-tab" }
+        : null;
+    case "plugin-fixed":
+      return hasExactKeys(value, ["id", "kind", "pluginId", "tabId"]) &&
+        isBoundedString(value.pluginId, 1, THREAD_TAB_PATH_MAX_LENGTH) &&
+        isBoundedString(value.tabId, 1, THREAD_TAB_PATH_MAX_LENGTH)
+        ? {
+            id: value.id,
+            kind: "plugin-fixed",
+            pluginId: value.pluginId,
+            tabId: value.tabId,
+          }
+        : null;
+    case "plugin-panel": {
+      if (
+        !hasOnlyKeys(value, PLUGIN_PANEL_TAB_KEYS) ||
+        !isBoundedString(value.actionId, 1, THREAD_TAB_PATH_MAX_LENGTH) ||
+        !isBoundedString(value.pluginId, 1, THREAD_TAB_PATH_MAX_LENGTH) ||
+        !isBoundedString(value.title, 1, THREAD_TAB_TITLE_MAX_LENGTH) ||
+        !(
+          value.paramsJson === null ||
+          isBoundedString(value.paramsJson, 0, THREAD_TAB_PARAMS_MAX_LENGTH)
+        )
+      ) {
+        return null;
+      }
+      let fileOpenerOwner: ThreadTabFileOpenerOwner | undefined;
+      if (value.fileOpenerOwner !== undefined) {
+        const parsedOwner = parseFileOpenerOwner(value.fileOpenerOwner);
+        if (parsedOwner === null) {
+          return null;
+        }
+        fileOpenerOwner = parsedOwner;
+      }
+      return {
+        actionId: value.actionId,
+        ...(fileOpenerOwner !== undefined ? { fileOpenerOwner } : {}),
+        id: value.id,
+        kind: "plugin-panel",
+        paramsJson: value.paramsJson,
+        pluginId: value.pluginId,
+        title: value.title,
+      };
+    }
+    case "workspace-file-preview": {
+      if (
+        !hasExactKeys(value, [
+          "environmentId",
+          "id",
+          "kind",
+          "lineRange",
+          "path",
+          "projectId",
+          "source",
+          "statusLabel",
+        ]) ||
+        !isNullableNonEmptyString(value.environmentId) ||
+        !isNullableNonEmptyString(value.projectId) ||
+        !isBoundedString(value.path, 1, THREAD_TAB_PATH_MAX_LENGTH) ||
+        (value.statusLabel !== null && value.statusLabel !== "deleted")
+      ) {
+        return null;
+      }
+      const lineRange = parseLineRange(value.lineRange);
+      const source = parseEnvironmentFileSource(value.source);
+      if (lineRange === undefined || source === null) {
+        return null;
+      }
+      return {
+        environmentId: value.environmentId,
+        id: value.id,
+        kind: "workspace-file-preview",
+        lineRange,
+        path: value.path,
+        projectId: value.projectId,
+        source,
+        statusLabel: value.statusLabel,
+      };
+    }
+    case "host-file-preview": {
+      if (
+        !hasOnlyKeys(value, HOST_FILE_TAB_KEYS) ||
+        !Object.hasOwn(value, "environmentId") ||
+        !Object.hasOwn(value, "lineRange") ||
+        !Object.hasOwn(value, "path") ||
+        !Object.hasOwn(value, "threadId") ||
+        !isNullableNonEmptyString(value.environmentId) ||
+        !isNullableNonEmptyString(value.threadId) ||
+        !isBoundedString(value.path, 1, THREAD_TAB_PATH_MAX_LENGTH)
+      ) {
+        return null;
+      }
+      const hostId = value.hostId === undefined ? null : value.hostId;
+      const lineRange = parseLineRange(value.lineRange);
+      if (!isNullableNonEmptyString(hostId) || lineRange === undefined) {
+        return null;
+      }
+      return {
+        environmentId: value.environmentId,
+        hostId,
+        id: value.id,
+        kind: "host-file-preview",
+        lineRange,
+        path: value.path,
+        threadId: value.threadId,
+      };
+    }
+    case "thread-storage-file-preview": {
+      if (
+        !hasExactKeys(value, [
+          "environmentId",
+          "id",
+          "isPinned",
+          "kind",
+          "lineRange",
+          "path",
+          "threadId",
+        ]) ||
+        !isNullableNonEmptyString(value.environmentId) ||
+        typeof value.isPinned !== "boolean" ||
+        !isNullableNonEmptyString(value.threadId) ||
+        !isBoundedString(value.path, 1, THREAD_TAB_PATH_MAX_LENGTH)
+      ) {
+        return null;
+      }
+      const lineRange = parseLineRange(value.lineRange);
+      if (lineRange === undefined) {
+        return null;
+      }
+      return {
+        environmentId: value.environmentId,
+        id: value.id,
+        isPinned: value.isPinned,
+        kind: "thread-storage-file-preview",
+        lineRange,
+        path: value.path,
+        threadId: value.threadId,
+      };
+    }
+    case "attachment-file-preview":
+      return hasExactKeys(value, ["id", "kind", "name", "path", "projectId"]) &&
+        isBoundedString(value.name, 1, THREAD_TAB_TITLE_MAX_LENGTH) &&
+        isBoundedString(value.path, 1, THREAD_TAB_PATH_MAX_LENGTH) &&
+        isBoundedString(value.projectId, 1)
+        ? {
+            id: value.id,
+            kind: "attachment-file-preview",
+            name: value.name,
+            path: value.path,
+            projectId: value.projectId,
+          }
+        : null;
+    case "browser": {
+      if (
+        !hasOnlyKeys(value, BROWSER_TAB_KEYS) ||
+        !Object.hasOwn(value, "environmentId") ||
+        !Object.hasOwn(value, "title") ||
+        !Object.hasOwn(value, "url") ||
+        !isNullableNonEmptyString(value.environmentId) ||
+        !isNullableNonEmptyString(value.title, THREAD_TAB_TITLE_MAX_LENGTH) ||
+        !isBoundedString(value.url, 0, THREAD_TAB_URL_MAX_LENGTH)
+      ) {
+        return null;
+      }
+      let desktopTarget:
+        | { hostId: string; instanceId: string; generation: string }
+        | undefined;
+      if (value.desktopTarget !== undefined) {
+        if (
+          !isPlainObject(value.desktopTarget) ||
+          !hasExactKeys(value.desktopTarget, [
+            "hostId",
+            "instanceId",
+            "generation",
+          ]) ||
+          !isBoundedString(value.desktopTarget.hostId, 1) ||
+          !isBoundedString(value.desktopTarget.instanceId, 1) ||
+          !isBoundedString(value.desktopTarget.generation, 1)
+        ) {
+          return null;
+        }
+        desktopTarget = {
+          hostId: value.desktopTarget.hostId,
+          instanceId: value.desktopTarget.instanceId,
+          generation: value.desktopTarget.generation,
+        };
+      }
+      return {
+        environmentId: value.environmentId,
+        id: value.id,
+        kind: "browser",
+        ...(desktopTarget !== undefined ? { desktopTarget } : {}),
+        title: value.title,
+        url: value.url,
+      };
+    }
+    case "side-chat":
+      return hasExactKeys(value, [
+        "id",
+        "kind",
+        "sourceMessageText",
+        "sourceSeqEnd",
+        "threadId",
+        "title",
+      ]) &&
+        isBoundedString(
+          value.sourceMessageText,
+          0,
+          THREAD_TAB_SOURCE_MESSAGE_MAX_LENGTH,
+        ) &&
+        (value.sourceSeqEnd === null ||
+          isNonNegativeSafeInteger(value.sourceSeqEnd)) &&
+        isNullableNonEmptyString(value.threadId) &&
+        isBoundedString(value.title, 1, THREAD_TAB_TITLE_MAX_LENGTH)
+        ? {
+            id: value.id,
+            kind: "side-chat",
+            sourceMessageText: value.sourceMessageText,
+            sourceSeqEnd: value.sourceSeqEnd,
+            threadId: value.threadId,
+            title: value.title,
+          }
+        : null;
+    case "terminal": {
+      if (
+        !hasOnlyKeys(value, TERMINAL_TAB_KEYS) ||
+        !isBoundedString(value.terminalId, 1, THREAD_TAB_PATH_MAX_LENGTH)
+      ) {
+        return null;
+      }
+      let target: TerminalCreateTarget | undefined;
+      if (value.target !== undefined) {
+        const parsedTarget = parseTerminalCreateTarget(value.target);
+        if (parsedTarget === null) {
+          return null;
+        }
+        target = parsedTarget;
+      }
+      return {
+        id: value.id,
+        kind: "terminal",
+        ...(target !== undefined ? { target } : {}),
+        terminalId: value.terminalId,
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+export function parseThreadTabs(value: unknown): ThreadTab[] {
+  if (!Array.isArray(value) || value.length > THREAD_TAB_LIST_MAX_LENGTH) {
+    throw new Error("Invalid thread tabs");
+  }
+  const tabs: ThreadTab[] = [];
+  const seenIds = new Set<string>();
+  for (const item of value) {
+    const tab = parseThreadTab(item);
+    if (tab === null) {
+      throw new Error("Invalid thread tab");
+    }
+    if (seenIds.has(tab.id)) {
+      throw new Error(`Duplicate tab id: ${tab.id}`);
+    }
+    seenIds.add(tab.id);
+    tabs.push(tab);
+  }
+  if (JSON.stringify(tabs).length > THREAD_TABS_JSON_MAX_LENGTH) {
+    throw new Error("Thread tabs payload is too large");
+  }
+  return tabs;
 }
 
 const writeQueues = new WeakMap<QueryClient, Map<string, Promise<void>>>();
@@ -290,7 +907,7 @@ async function persistThreadTabs({
     try {
       const response = await sdk.threads.tabs.update({
         expectedRevision: current.revision,
-        tabs: threadTabsSchema.parse(tabsToPersist),
+        tabs: parseThreadTabs(tabsToPersist),
         threadId,
       });
       setCachedThreadTabs(queryClient, threadId, response);
@@ -317,7 +934,7 @@ async function migrateLocalThreadTabs({
   const tabsToPersist = persistedThreadTabs(tabs);
   const response = await sdk.threads.tabs.update({
     expectedRevision: 0,
-    tabs: threadTabsSchema.parse(tabsToPersist),
+    tabs: parseThreadTabs(tabsToPersist),
     threadId,
   });
   setCachedThreadTabs(queryClient, threadId, response);

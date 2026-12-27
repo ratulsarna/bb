@@ -2,7 +2,7 @@ import {
   pluginUpdateJobResponseSchema,
   pluginUpdateJobListResponseSchema,
   type PluginUpdateJob,
-} from "@bb/server-contract";
+} from "@bb/server-contract/plugins";
 export type { PluginUpdateJob } from "@bb/server-contract";
 import { jsonValueSchema, type JsonValue } from "@bb/domain";
 import {
@@ -63,7 +63,7 @@ import {
   type PluginSourceSelection,
   type PluginTokenResponse,
   type PluginUpdateCheckEntry,
-} from "@bb/server-contract";
+} from "@bb/server-contract/plugins";
 import { z } from "zod";
 import { waitForJob } from "../job-wait.js";
 import type { CreateSdkAreaArgs } from "./common.js";

@@ -27,3 +27,25 @@ export function parseThreadListThreadIds(value: string): string[] {
 export const THREAD_COUNT_ROOT_PARENT = "none";
 
 export const THREAD_MESSAGE_CONTEXT_LIMIT = 20;
+
+export const THREAD_TIMELINE_WINDOW_FIELD_KEYS = [
+  "contextBoundarySeq",
+  "completedTurnDisplay",
+  "activePromptMode",
+  "activeThinking",
+  "activeWorkflows",
+  "activeBackgroundCommands",
+  "pendingSteers",
+  "pendingTodos",
+  "extensionStates",
+  "providerCommands",
+  "sessionOptions",
+  "modelFallback",
+] as const;
+
+export const TIMELINE_PAGE_FIELD_KEYS = [
+  "returnedSegmentCount",
+  "olderCursor",
+  "historySnapshot",
+  "olderRowsSourceSeqEnd",
+] as const;

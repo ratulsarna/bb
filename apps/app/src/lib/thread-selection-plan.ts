@@ -1,8 +1,8 @@
 import type { Thread } from "@bb/domain";
-import {
-  THREAD_CASCADE_LIST_MAX_IDS,
-  type ThreadCascadeAction,
-  type ThreadCascadeListResponse,
+import { THREAD_CASCADE_LIST_MAX_IDS } from "@bb/server-contract/thread-constants";
+import type {
+  ThreadCascadeAction,
+  ThreadCascadeListResponse,
 } from "@bb/server-contract";
 import { sdk } from "@/lib/sdk";
 

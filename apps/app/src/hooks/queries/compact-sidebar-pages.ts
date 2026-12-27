@@ -1,10 +1,10 @@
 import { infiniteQueryOptions, useInfiniteQuery } from "@tanstack/react-query";
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import type { ThreadListEntry } from "@bb/domain";
-import {
-  DEFAULT_SIDEBAR_THREAD_PAGE_LIMIT,
-  type SidebarBootstrapResponse,
-  type SidebarThreadPageResponse,
+import { DEFAULT_SIDEBAR_THREAD_PAGE_LIMIT } from "@bb/server-contract/common";
+import type {
+  SidebarBootstrapResponse,
+  SidebarThreadPageResponse,
 } from "@bb/server-contract";
 import { useCallback, useEffect, useMemo } from "react";
 import { sdk } from "@/lib/sdk";

@@ -16,9 +16,9 @@ import {
 import {
   DEFAULT_TURN_RETRY_REASON,
   IDEMPOTENCY_KEY_HEADER,
-  threadImportResponseSchema,
-  threadTabsResponseSchema,
-} from "@bb/server-contract";
+} from "@bb/server-contract/thread-constants";
+import { threadImportResponseSchema } from "@bb/server-contract/thread-files";
+import { threadTabsResponseSchema } from "@bb/server-contract/thread-tabs";
 import type {
   CreateQueuedMessageRequest,
   CreateThreadRequest,

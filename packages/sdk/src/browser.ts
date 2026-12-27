@@ -1,9 +1,9 @@
 import {
   createBbSdk,
+  createBrowserBbSdkAreas,
   createBuiltinPlanCommandTextInput,
-  type BbSdk,
-  type BbSdkAreas,
-} from "./core.js";
+} from "./browser-areas.js";
+import type { BbSdk, BbSdkAreas } from "./core.js";
 import { createHttpTransport } from "./transport-http.js";
 import type {
   BbRealtimeSocketFactory,
@@ -39,7 +39,7 @@ export function createBrowserTransport(
 export function createBrowserBbSdk(
   args: CreateBrowserBbSdkArgs = {},
 ): BrowserBbSdk {
-  return createBbSdk({
+  return createBrowserBbSdkAreas({
     context: args.context,
     transport: createBrowserTransport(args),
   });

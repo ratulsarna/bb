@@ -2,12 +2,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import { fetchFrontendCandidates } from "@/lib/plugin-frontend";
 import { PLUGIN_SHELL_SUMMARY_VERSION } from "@bb/server-contract";
+import { pluginSettingsUpdateRequestSchema } from "@bb/server-contract/plugins";
 import { makePluginShellSummary } from "@/test/fixtures/plugins";
 import { markPluginShellSummaryStale } from "@/hooks/cache-owners/plugin-cache-owner";
 import { pluginShellSummaryQueryKey } from "./query-keys";
 import { fetchInstalledPlugins } from "./plugin-list-requests";
 import { toPluginListItem } from "./plugin-settings-queries";
-import { removePlugin } from "./plugin-management-queries";
+import {
+  parsePluginSettingsValues,
+  removePlugin,
+} from "./plugin-management-queries";
 
 const listPlugins = async (f: typeof fetch) => ({
   plugins: (await fetchInstalledPlugins(f)).map(toPluginListItem),
@@ -303,5 +307,31 @@ describe("removePlugin", () => {
     await expect(
       removePlugin(fetchReturning({ error: "unknown plugin" }, 404), "gone"),
     ).rejects.toThrow("unknown plugin");
+  });
+});
+
+describe("parsePluginSettingsValues parity", () => {
+  it("matches pluginSettingsUpdateRequestSchema across valid and invalid values", () => {
+    const cases: unknown[] = [
+      {},
+      { enabled: true, count: 3, label: "ok", nested: [null, { a: 1 }] },
+      null,
+      [],
+      { bad: undefined },
+      { bad: Number.NaN },
+      { bad: () => {} },
+    ];
+    for (const candidate of cases) {
+      const expected = pluginSettingsUpdateRequestSchema.safeParse({
+        values: candidate,
+      });
+      if (expected.success) {
+        expect(parsePluginSettingsValues(candidate)).toEqual(
+          expected.data.values,
+        );
+      } else {
+        expect(() => parsePluginSettingsValues(candidate)).toThrow();
+      }
+    }
   });
 });

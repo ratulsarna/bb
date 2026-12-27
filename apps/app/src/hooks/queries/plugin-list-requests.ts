@@ -1,9 +1,9 @@
 import {
-  pluginShellSummaryResponseSchema,
+  parsePluginShellSummaryResponse,
   toPluginShellSummary,
-  type InstalledPlugin,
-  type PluginShellSummary,
-} from "@bb/server-contract";
+} from "@bb/server-contract/plugin-shell-helpers";
+import type { PluginShellSummary } from "@bb/server-contract/plugin-shell";
+import type { InstalledPlugin } from "@bb/server-contract";
 import { request } from "@/lib/api";
 import { appSurfaceRequestInit } from "@/lib/app-surface";
 import { asHttpError } from "@/lib/http-error";
@@ -32,7 +32,11 @@ export async function fetchPluginShellSummary(
         appSurfaceRequestInit({ signal }),
       ),
     );
-    return pluginShellSummaryResponseSchema.parse(body).plugins;
+    const parsed = parsePluginShellSummaryResponse(body);
+    if (parsed === null) {
+      throw new Error("Invalid plugin shell summary response");
+    }
+    return parsed.plugins;
   } catch (error) {
     if (asHttpError(error)?.status !== 404) throw error;
   }

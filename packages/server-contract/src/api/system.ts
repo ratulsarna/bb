@@ -29,6 +29,12 @@ import {
   systemEnvironmentProviderSchema,
   systemEnvironmentProvidersResponseSchema,
 } from "./system-environment-providers.js";
+import { serverRouteSchema } from "./server-routes.js";
+export { serverRouteSchema, type ServerRoute } from "./server-routes.js";
+export {
+  systemProviderCatalogEntrySchema,
+  type SystemProviderCatalogEntry,
+} from "./system-provider-catalog.js";
 export {
   systemEnvironmentProviderSchema,
   systemEnvironmentProvidersResponseSchema,
@@ -512,14 +518,6 @@ export type ServerAccessAvailability = z.infer<
   typeof serverAccessAvailabilitySchema
 >;
 
-export const serverRouteSchema = z.object({
-  providerId: z.string().min(1),
-  kind: serverRouteKindSchema,
-  displayName: z.string().min(1),
-  url: z.string().url(),
-});
-export type ServerRoute = z.infer<typeof serverRouteSchema>;
-
 export const serverAccessStatusSchema = z.object({
   providers: z.array(
     z.object({
@@ -871,20 +869,6 @@ export interface SystemMobileAppReleasesResponse {
   android: (AndroidAppArtifact & { updatedAt: string }) | null;
 }
 
-export const systemProviderCatalogEntrySchema = z.object({
-  id: z.string(),
-  displayName: z.string(),
-  pluginId: z.string(),
-  pluginName: z.string(),
-  pluginEnabled: z.boolean(),
-  enabled: z.boolean(),
-  available: z.boolean(),
-  logoUrl: z.string().nullable(),
-  info: providerInfoSchema.nullable(),
-});
-export type SystemProviderCatalogEntry = z.infer<
-  typeof systemProviderCatalogEntrySchema
->;
 export const systemProviderEnabledRequestSchema = z
   .object({ enabled: z.boolean() })
   .strict();

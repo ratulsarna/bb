@@ -4,9 +4,11 @@ import { getMediaQuerySnapshot } from "@bb/shared-ui/hooks/use-media-query";
 import {
   applyThreadTimelineDelta,
   isThreadTimelineDelta,
-  type ReceivedThreadTimelineSignal,
-  type ThreadTimelineReadResponse,
-  type ThreadTimelineResponse,
+} from "@bb/server-contract/thread-timeline-delta";
+import type {
+  ReceivedThreadTimelineSignal,
+  ThreadTimelineReadResponse,
+  ThreadTimelineResponse,
 } from "@bb/server-contract";
 import { markStreamTrace } from "@/lib/stream-trace";
 import { wsManager } from "@/lib/ws";
