@@ -1,10 +1,5 @@
 // @vitest-environment jsdom
-import {
-  cleanup,
-  fireEvent,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { POINTER_COARSE_QUERY } from "@bb/shared-ui/hooks/use-pointer-coarse";
@@ -22,8 +17,9 @@ function findDiffView() {
 
 function hasFullFileContents(): boolean {
   return (
-    screen.getByTestId("bb-diff").getAttribute("data-has-full-file-contents") ===
-    "true"
+    screen
+      .getByTestId("bb-diff")
+      .getAttribute("data-has-full-file-contents") === "true"
   );
 }
 
@@ -52,6 +48,38 @@ const NEW_FILE_CONTENTS = OLD_FILE_CONTENTS.replace(
   "const b = 2;",
   "const b = 3;",
 );
+
+const RENAMED_PATCH = [
+  "diff --git a/src/old-file.ts b/src/file.ts",
+  "similarity index 80%",
+  "rename from src/old-file.ts",
+  "rename to src/file.ts",
+  "index 1111111..2222222 100644",
+  "--- a/src/old-file.ts",
+  "+++ b/src/file.ts",
+  "@@ -2,3 +2,3 @@",
+  " const a = 1;",
+  "-const b = 2;",
+  "+const b = 3;",
+  " const c = 4;",
+  "",
+].join("\n");
+
+const SVG_PATCH = [
+  "diff --git a/assets/icon.svg b/assets/icon.svg",
+  "index 1111111..2222222 100644",
+  "--- a/assets/icon.svg",
+  "+++ b/assets/icon.svg",
+  "@@ -1 +1 @@",
+  '-<svg viewBox="0 0 10 10"><rect width="4" height="4" /></svg>',
+  '+<svg viewBox="0 0 10 10"><rect width="8" height="8" /></svg>',
+  "",
+].join("\n");
+
+const OLD_SVG_CONTENTS =
+  '<svg viewBox="0 0 10 10"><rect width="4" height="4" /></svg>\n';
+const NEW_SVG_CONTENTS =
+  '<svg viewBox="0 0 10 10"><rect width="8" height="8" /></svg>\n';
 
 const ADDED_PATCH = [
   "diff --git a/src/new.ts b/src/new.ts",
@@ -169,6 +197,7 @@ describe("DiffFileCard context expansion", () => {
     expect(hasFullFileContents()).toBe(false);
 
     fireEvent.click(expandButton);
+    fireEvent.click(expandButton);
 
     await waitFor(() => {
       expect(onRequestFileContents).toHaveBeenCalledTimes(2);
@@ -183,6 +212,96 @@ describe("DiffFileCard context expansion", () => {
     expect(hasFullFileContents()).toBe(true);
   });
 
+  it("renders a modified text diff from the patch alone on fine pointers without idle prefetching and fetches contents only on demand", async () => {
+    stubPointer("fine");
+    const idleCallbacks: IdleRequestCallback[] = [];
+    vi.stubGlobal("requestIdleCallback", (callback: IdleRequestCallback) => {
+      idleCallbacks.push(callback);
+      return idleCallbacks.length;
+    });
+    const onRequestFileContents = vi.fn<RequestDiffFileContents>(
+      async (path, side) =>
+        textResult(
+          side === "old" ? OLD_FILE_CONTENTS : NEW_FILE_CONTENTS,
+          path,
+        ),
+    );
+
+    renderModifiedCard(onRequestFileContents);
+
+    await findDiffView();
+    const expandButton = await screen.findByRole("button", {
+      name: "Expand context",
+    });
+    for (const callback of idleCallbacks) {
+      callback({ didTimeout: false, timeRemaining: () => 50 });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(idleCallbacks).toHaveLength(0);
+    expect(onRequestFileContents).not.toHaveBeenCalled();
+    expect(hasFullFileContents()).toBe(false);
+
+    fireEvent.click(expandButton);
+    fireEvent.click(expandButton);
+
+    await waitFor(() => {
+      expect(onRequestFileContents).toHaveBeenCalledTimes(2);
+    });
+    expect(onRequestFileContents).toHaveBeenCalledWith("src/file.ts", "old");
+    expect(onRequestFileContents).toHaveBeenCalledWith("src/file.ts", "new");
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Expand context" }),
+      ).toBeNull();
+    });
+    expect(hasFullFileContents()).toBe(true);
+  });
+
+  it("defers renamed diff file content fetches until Expand context is clicked on fine pointers", async () => {
+    stubPointer("fine");
+    const onRequestFileContents = vi.fn<RequestDiffFileContents>(
+      async (path, side) =>
+        textResult(
+          side === "old" ? OLD_FILE_CONTENTS : NEW_FILE_CONTENTS,
+          path,
+        ),
+    );
+
+    renderSlot(
+      { component: DiffFileCard },
+      cardProps(
+        buildEntry({
+          path: "src/file.ts",
+          previousPath: "src/old-file.ts",
+          changeKind: "renamed",
+        }),
+        RENAMED_PATCH,
+        onRequestFileContents,
+      ),
+    );
+
+    await findDiffView();
+    const expandButton = await screen.findByRole("button", {
+      name: "Expand context",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(onRequestFileContents).not.toHaveBeenCalled();
+    expect(hasFullFileContents()).toBe(false);
+
+    fireEvent.click(expandButton);
+    fireEvent.click(expandButton);
+
+    await waitFor(() => {
+      expect(onRequestFileContents).toHaveBeenCalledTimes(2);
+    });
+    expect(onRequestFileContents).toHaveBeenCalledWith(
+      "src/old-file.ts",
+      "old",
+    );
+    expect(onRequestFileContents).toHaveBeenCalledWith("src/file.ts", "new");
+    await waitFor(() => expect(hasFullFileContents()).toBe(true));
+  });
+
   it("asks for a labelled repo file by its listed path, not the path inside the patch", async () => {
     stubPointer("fine");
     const onRequestFileContents = vi.fn<RequestDiffFileContents>(
@@ -194,6 +313,14 @@ describe("DiffFileCard context expansion", () => {
     );
 
     renderModifiedCard(onRequestFileContents, "api/src/file.ts");
+
+    const expandButton = await screen.findByRole("button", {
+      name: "Expand context",
+    });
+    expect(onRequestFileContents).not.toHaveBeenCalled();
+
+    fireEvent.click(expandButton);
+    fireEvent.click(expandButton);
 
     await waitFor(() => {
       expect(onRequestFileContents).toHaveBeenCalledTimes(2);
@@ -208,22 +335,67 @@ describe("DiffFileCard context expansion", () => {
     );
     await waitFor(() => expect(hasFullFileContents()).toBe(true));
   });
-  it("requests the contents during idle time on fine pointers without an explicit action", async () => {
+
+  it("offers a retry when the context fetch fails on fine pointers", async () => {
     stubPointer("fine");
+    let shouldFail = true;
     const onRequestFileContents = vi.fn<RequestDiffFileContents>(
-      async (path, side) =>
-        textResult(
+      async (path, side) => {
+        if (shouldFail) {
+          throw new Error("offline");
+        }
+        return textResult(
           side === "old" ? OLD_FILE_CONTENTS : NEW_FILE_CONTENTS,
           path,
-        ),
+        );
+      },
     );
 
     renderModifiedCard(onRequestFileContents);
 
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Expand context" }),
+    );
+    const retryButton = await screen.findByRole("button", { name: "Retry" });
+    expect(onRequestFileContents).toHaveBeenCalledTimes(2);
+
+    shouldFail = false;
+    fireEvent.click(retryButton);
+
+    await waitFor(() => {
+      expect(onRequestFileContents).toHaveBeenCalledTimes(4);
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    });
+    expect(hasFullFileContents()).toBe(true);
+  });
+
+  it("still loads SVG file contents for preview and preserves raw SVG diff mode", async () => {
+    stubPointer("fine");
+    const onRequestFileContents = vi.fn<RequestDiffFileContents>(
+      async (path, side) =>
+        textResult(side === "old" ? OLD_SVG_CONTENTS : NEW_SVG_CONTENTS, path),
+    );
+
+    renderSlot(
+      { component: DiffFileCard },
+      cardProps(
+        buildEntry({ path: "assets/icon.svg" }),
+        SVG_PATCH,
+        onRequestFileContents,
+      ),
+    );
+
     await waitFor(() => {
       expect(onRequestFileContents).toHaveBeenCalledTimes(2);
     });
-    expect(screen.queryByRole("button", { name: "Expand context" })).toBeNull();
+    const rawToggle = await screen.findByRole("button", {
+      name: "Show raw SVG diff for assets/icon.svg",
+    });
+    fireEvent.click(rawToggle);
+    await findDiffView();
+    expect(hasFullFileContents()).toBe(true);
   });
 
   it("offers a retry when the context fetch fails", async () => {

@@ -71,9 +71,11 @@ export function useDiffFileContentsRequester({
   mergeBaseRef,
 }: UseDiffFileContentsRequesterArgs): RequestDiffFileContents | undefined {
   const rpc = useRpc<typeof gitRpcContract>();
+  const targetType = target?.type;
+  const commitSha = target?.type === "commit" ? target.sha : undefined;
   const fileTarget = useMemo(
-    () => buildDiffFileTarget(target, mergeBaseRef),
-    [target, mergeBaseRef],
+    () => buildDiffFileTarget(targetType, commitSha, mergeBaseRef),
+    [targetType, commitSha, mergeBaseRef],
   );
 
   return useMemo<RequestDiffFileContents | undefined>(() => {
@@ -103,18 +105,24 @@ function buildFileSideQuery(
       return { target: "uncommitted", path, side };
     case "branch_committed":
     case "all":
-      return { target: target.target, mergeBaseRef: target.mergeBaseRef, path, side };
+      return {
+        target: target.target,
+        mergeBaseRef: target.mergeBaseRef,
+        path,
+        side,
+      };
     case "commit":
       return { target: "commit", sha: target.sha, path, side };
   }
 }
 
 function buildDiffFileTarget(
-  target: WorkspaceDiffTarget | undefined,
+  targetType: WorkspaceDiffTarget["type"] | undefined,
+  commitSha: string | undefined,
   mergeBaseRef: string | null,
 ): DiffFileTarget | undefined {
-  if (!target) return undefined;
-  switch (target.type) {
+  if (!targetType) return undefined;
+  switch (targetType) {
     case "uncommitted":
       return { target: "uncommitted" };
     case "branch_committed":
@@ -124,7 +132,9 @@ function buildDiffFileTarget(
     case "all":
       return mergeBaseRef ? { target: "all", mergeBaseRef } : undefined;
     case "commit":
-      return { target: "commit", sha: target.sha };
+      return commitSha !== undefined
+        ? { target: "commit", sha: commitSha }
+        : undefined;
   }
 }
 
