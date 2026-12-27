@@ -27,6 +27,14 @@ let refusedMoveCount = 0;
 let loggedRefusalCount = 0;
 let isolationDepth = 0;
 let isolationLabel: string | null = null;
+let asyncReparentGuardDepth = 0;
+let asyncReparentGuardLabel: string | null = null;
+let cachedFiberKey: string | null = null;
+let extraFiberKeys: string[] | null = null;
+let cachedContainerKey: string | null = null;
+let extraContainerKeys: string[] | null = null;
+let cachedListeningKey: string | null = null;
+let extraListeningKeys: string[] | null = null;
 
 export function foreignDomMutationCount(): number {
   return suppressedCount;
@@ -56,23 +64,106 @@ function isHierarchyRequestError(error: unknown): boolean {
   );
 }
 
-function hasOwnKeyWithPrefix(node: Node, prefixes: readonly string[]): boolean {
-  for (const key of Object.getOwnPropertyNames(node)) {
-    for (const prefix of prefixes) {
-      if (key.startsWith(prefix)) return true;
+function recordFiberKey(key: string): void {
+  if (cachedFiberKey === null) {
+    cachedFiberKey = key;
+  } else if (cachedFiberKey !== key) {
+    if (extraFiberKeys === null) {
+      extraFiberKeys = [cachedFiberKey];
+    } else if (!extraFiberKeys.includes(cachedFiberKey)) {
+      extraFiberKeys.push(cachedFiberKey);
+    }
+    cachedFiberKey = key;
+  }
+  if (cachedContainerKey === null && key.startsWith("__reactFiber$")) {
+    cachedContainerKey = `__reactContainer$${key.slice("__reactFiber$".length)}`;
+  }
+}
+
+function recordContainerKey(key: string): void {
+  if (key.startsWith("_reactListening")) {
+    if (cachedListeningKey === null) {
+      cachedListeningKey = key;
+    } else if (cachedListeningKey !== key) {
+      if (extraListeningKeys === null) {
+        extraListeningKeys = [cachedListeningKey];
+      } else if (!extraListeningKeys.includes(cachedListeningKey)) {
+        extraListeningKeys.push(cachedListeningKey);
+      }
+      cachedListeningKey = key;
+    }
+    return;
+  }
+  if (cachedContainerKey === null) {
+    cachedContainerKey = key;
+  } else if (cachedContainerKey !== key) {
+    if (extraContainerKeys === null) {
+      extraContainerKeys = [cachedContainerKey];
+    } else if (!extraContainerKeys.includes(cachedContainerKey)) {
+      extraContainerKeys.push(cachedContainerKey);
+    }
+    cachedContainerKey = key;
+  }
+  if (cachedFiberKey === null && key.startsWith("__reactContainer$")) {
+    cachedFiberKey = `__reactFiber$${key.slice("__reactContainer$".length)}`;
+  }
+}
+
+function hasAnyCachedKey(
+  node: Node,
+  primary: string | null,
+  extras: readonly string[] | null,
+): boolean {
+  if (primary !== null && Object.hasOwn(node, primary)) return true;
+  if (extras !== null) {
+    for (let i = 0; i < extras.length; i += 1) {
+      if (Object.hasOwn(node, extras[i]!)) return true;
     }
   }
   return false;
 }
 
+function findOwnKeyWithPrefix(
+  node: Node,
+  prefixes: readonly string[],
+): string | null {
+  const keys = Object.getOwnPropertyNames(node);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    for (let j = 0; j < prefixes.length; j += 1) {
+      if (key.startsWith(prefixes[j]!)) return key;
+    }
+  }
+  return null;
+}
+
 function isReactHostNode(node: Node): boolean {
-  return hasOwnKeyWithPrefix(node, REACT_FIBER_PREFIXES);
+  if (hasAnyCachedKey(node, cachedFiberKey, extraFiberKeys)) return true;
+  const found = findOwnKeyWithPrefix(node, REACT_FIBER_PREFIXES);
+  if (found === null) return false;
+  recordFiberKey(found);
+  return true;
 }
 
 function isReactParent(node: Node): boolean {
-  return (
-    isReactHostNode(node) || hasOwnKeyWithPrefix(node, REACT_CONTAINER_PREFIXES)
-  );
+  if (
+    hasAnyCachedKey(node, cachedFiberKey, extraFiberKeys) ||
+    hasAnyCachedKey(node, cachedContainerKey, extraContainerKeys) ||
+    hasAnyCachedKey(node, cachedListeningKey, extraListeningKeys)
+  ) {
+    return true;
+  }
+  const fiberKey = findOwnKeyWithPrefix(node, REACT_FIBER_PREFIXES);
+  if (fiberKey !== null) {
+    recordFiberKey(fiberKey);
+    return true;
+  }
+  const containerKey = findOwnKeyWithPrefix(node, REACT_CONTAINER_PREFIXES);
+  if (containerKey !== null) {
+    recordContainerKey(containerKey);
+    return true;
+  }
+  return false;
 }
 
 function recordSuppression(
@@ -97,10 +188,12 @@ function recordRefusedMove(node: Node, attemptedParent: Node): void {
   refusedMoveCount += 1;
   if (loggedRefusalCount >= MAX_LOGGED_SUPPRESSIONS) return;
   loggedRefusalCount += 1;
+  const activeLabel =
+    isolationDepth > 0 ? isolationLabel : asyncReparentGuardLabel;
   const owner =
-    isolationLabel === null
+    activeLabel === null
       ? "a plugin content script"
-      : `plugin "${isolationLabel}"`;
+      : `plugin "${activeLabel}"`;
   console.warn(
     `[bb] ${owner} tried to move ${describeNode(node)} out of React's tree. The ` +
       `move was blocked so the app does not crash when that node is later ` +
@@ -109,8 +202,12 @@ function recordRefusedMove(node: Node, attemptedParent: Node): void {
   );
 }
 
+function isReparentGuardActive(): boolean {
+  return (isolationDepth | asyncReparentGuardDepth) !== 0;
+}
+
 function refusePluginReparent(node: Node, newParent: Node): boolean {
-  if (isolationDepth === 0) return false;
+  if (!isReparentGuardActive()) return false;
   if (node.parentNode === newParent) return false;
   if (!isReactHostNode(node)) return false;
   if (node.parentNode === null && isReactParent(newParent)) return false;
@@ -147,14 +244,24 @@ export function runWithPluginDomIsolation<T>(fn: () => T, label?: string): T {
   }
 }
 
-function whenAborted(signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal.aborted) {
-      resolve();
-      return;
-    }
-    signal.addEventListener("abort", () => resolve(), { once: true });
-  });
+function enterAsyncReparentGuard(label?: string): string | null {
+  const previousLabel = asyncReparentGuardLabel;
+  asyncReparentGuardDepth += 1;
+  if (label !== undefined) asyncReparentGuardLabel = label;
+  return previousLabel;
+}
+
+function leaveAsyncReparentGuard(previousLabel: string | null): void {
+  asyncReparentGuardDepth -= 1;
+  asyncReparentGuardLabel = previousLabel;
+}
+
+function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
 }
 
 export async function runWithPluginDomIsolationAsync<T>(
@@ -162,26 +269,40 @@ export async function runWithPluginDomIsolationAsync<T>(
   label?: string,
   signal?: AbortSignal,
 ): Promise<T> {
-  const previousLabel = enterIsolation(label);
-  const work = Promise.resolve().then(fn);
+  const result = runWithPluginDomIsolation(fn, label);
+  if (!isPromiseLike(result) || signal?.aborted) {
+    return await result;
+  }
+  const previousLabel = enterAsyncReparentGuard(label);
+  let onAbort: (() => void) | null = null;
   try {
-    if (signal === undefined) return await work;
-    const winner = await Promise.race([
-      work.then((value) => ({ ok: true as const, value })),
-      whenAborted(signal).then(() => ({ ok: false as const })),
-    ]);
+    if (signal === undefined) return await result;
+    const aborted = new Promise<{ ok: false }>((resolve) => {
+      if (signal.aborted) {
+        resolve({ ok: false });
+        return;
+      }
+      onAbort = () => resolve({ ok: false });
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    const settled = result.then((value) => ({ ok: true as const, value }));
+    settled.catch(() => undefined);
+    const winner = await Promise.race([settled, aborted]);
     if (winner.ok) return winner.value;
   } finally {
-    leaveIsolation(previousLabel);
+    if (signal !== undefined && onAbort !== null) {
+      signal.removeEventListener("abort", onAbort);
+    }
+    leaveAsyncReparentGuard(previousLabel);
   }
-  return await work;
+  return await result;
 }
 
 function filterAppendNodes(
   parent: Node,
   nodes: Array<Node | string>,
 ): Array<Node | string> {
-  if (isolationDepth === 0) return nodes;
+  if (!isReparentGuardActive()) return nodes;
   const kept: Array<Node | string> = [];
   for (const node of nodes) {
     if (typeof node !== "string" && refusePluginReparent(node, parent)) {
@@ -257,7 +378,12 @@ export function installForeignDomMutationGuard(): void {
   const guardedInsertBefore: InsertBefore = function insertBefore<
     T extends Node,
   >(this: Node, node: T, child: Node | null): T {
-    if (refusePluginReparent(node, this)) return node;
+    if (
+      (isolationDepth | asyncReparentGuardDepth) !== 0 &&
+      refusePluginReparent(node, this)
+    ) {
+      return node;
+    }
     if (child != null && child.parentNode !== this) {
       recordSuppression("insertBefore", child, this);
       try {
@@ -270,7 +396,7 @@ export function installForeignDomMutationGuard(): void {
       return node;
     }
     try {
-      nativeInsertBefore.call(this, node, child);
+      return nativeInsertBefore.call(this, node, child) as T;
     } catch (error) {
       if (isNotFoundError(error)) {
         recordSuppression("insertBefore", child ?? node, this);
@@ -278,16 +404,24 @@ export function installForeignDomMutationGuard(): void {
       }
       throw error;
     }
-    return node;
   };
 
   const guardedReplaceChild: ReplaceChild = function replaceChild<
     T extends Node,
   >(this: Node, node: Node, child: T): T {
-    if (refusePluginReparent(node, this)) return child;
+    if (
+      (isolationDepth | asyncReparentGuardDepth) !== 0 &&
+      refusePluginReparent(node, this)
+    ) {
+      return child;
+    }
     if (child.parentNode !== this) {
       recordSuppression("replaceChild", child, this);
-      if (node.parentNode !== this && !refusePluginReparent(node, this)) {
+      if (
+        node.parentNode !== this &&
+        ((isolationDepth | asyncReparentGuardDepth) === 0 ||
+          !refusePluginReparent(node, this))
+      ) {
         try {
           nativeInsertBefore.call(this, node, null);
         } catch (error) {
@@ -299,7 +433,7 @@ export function installForeignDomMutationGuard(): void {
       return child;
     }
     try {
-      nativeReplaceChild.call(this, node, child);
+      return nativeReplaceChild.call(this, node, child) as T;
     } catch (error) {
       if (isNotFoundError(error)) {
         recordSuppression("replaceChild", child, this);
@@ -307,20 +441,27 @@ export function installForeignDomMutationGuard(): void {
       }
       throw error;
     }
-    return child;
   };
 
   const guardedAppendChild: AppendChild = function appendChild<T extends Node>(
     this: Node,
     node: T,
   ): T {
-    if (refusePluginReparent(node, this)) return node;
-    nativeAppendChild.call(this, node);
-    return node;
+    if (
+      (isolationDepth | asyncReparentGuardDepth) !== 0 &&
+      refusePluginReparent(node, this)
+    ) {
+      return node;
+    }
+    return nativeAppendChild.call(this, node) as T;
   };
 
   const guardedParentAppend = (native: AppendLike): AppendLike =>
     function append(this: ParentNode, ...nodes: Array<Node | string>): void {
+      if ((isolationDepth | asyncReparentGuardDepth) === 0) {
+        native.apply(this, nodes);
+        return;
+      }
       const kept = filterAppendNodes(this, nodes);
       if (kept.length === 0) return;
       native.apply(this, kept);
@@ -331,6 +472,10 @@ export function installForeignDomMutationGuard(): void {
     resolveParent: (self: Element) => Node | null,
   ): AppendLike =>
     function adjacent(this: Element, ...nodes: Array<Node | string>): void {
+      if ((isolationDepth | asyncReparentGuardDepth) === 0) {
+        native.apply(this, nodes);
+        return;
+      }
       const parent = resolveParent(this) ?? this;
       const kept = filterAppendNodes(parent, nodes);
       if (kept.length === 0) return;
@@ -367,6 +512,10 @@ export function installForeignDomMutationGuard(): void {
       this: ParentNode,
       ...nodes: Array<Node | string>
     ): void {
+      if ((isolationDepth | asyncReparentGuardDepth) === 0) {
+        native.apply(this, nodes);
+        return;
+      }
       native.apply(this, filterAppendNodes(this, nodes));
     };
   Element.prototype.replaceChildren = guardedReplaceChildren(
@@ -383,22 +532,26 @@ export function installForeignDomMutationGuard(): void {
     position: InsertPosition,
     element: Element,
   ): Element | null {
-    const parent =
-      position === "beforebegin" || position === "afterend"
-        ? this.parentNode
-        : this;
-    if (parent !== null && refusePluginReparent(element, parent)) return null;
+    if ((isolationDepth | asyncReparentGuardDepth) !== 0) {
+      const parent =
+        position === "beforebegin" || position === "afterend"
+          ? this.parentNode
+          : this;
+      if (parent !== null && refusePluginReparent(element, parent)) return null;
+    }
     return nativeInsertAdjacentElement.call(this, position, element);
   };
 
   if (nativeRangeInsertNode !== null) {
     Range.prototype.insertNode = function insertNode(node: Node): void {
-      const container = this.commonAncestorContainer;
-      const parent =
-        container.nodeType === Node.TEXT_NODE
-          ? container.parentNode
-          : container;
-      if (parent !== null && refusePluginReparent(node, parent)) return;
+      if ((isolationDepth | asyncReparentGuardDepth) !== 0) {
+        const container = this.commonAncestorContainer;
+        const parent =
+          container.nodeType === Node.TEXT_NODE
+            ? container.parentNode
+            : container;
+        if (parent !== null && refusePluginReparent(node, parent)) return;
+      }
       nativeRangeInsertNode.call(this, node);
     };
   }
@@ -553,4 +706,12 @@ export function uninstallForeignDomMutationGuardForTest(): void {
   loggedRefusalCount = 0;
   isolationDepth = 0;
   isolationLabel = null;
+  asyncReparentGuardDepth = 0;
+  asyncReparentGuardLabel = null;
+  cachedFiberKey = null;
+  extraFiberKeys = null;
+  cachedContainerKey = null;
+  extraContainerKeys = null;
+  cachedListeningKey = null;
+  extraListeningKeys = null;
 }

@@ -373,4 +373,144 @@ describe("foreign DOM mutation guard", () => {
     expect(observer).toBeInstanceOf(MutationObserver);
     observer.disconnect();
   });
+
+  it("does not leak callback isolation to concurrent app ticks during async mount await", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    installForeignDomMutationGuard();
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <a href="?path=src/app.ts" data-testid="concurrent-link">
+          src/app.ts
+        </a>,
+      );
+    });
+    const link = container.querySelector(
+      "[data-testid='concurrent-link']",
+    ) as HTMLAnchorElement;
+    const reactParent = link.parentNode!;
+    const foreign = document.createElement("span");
+
+    const checkIsolated = (): boolean => {
+      const before = pluginHostNodeMoveRefusalCount();
+      foreign.appendChild(link);
+      const after = pluginHostNodeMoveRefusalCount();
+      if (link.parentNode !== reactParent) {
+        reactParent.appendChild(link);
+      }
+      return after > before;
+    };
+
+    const pluginTrigger = document.createElement("button");
+    let finishMount: () => void = () => undefined;
+    const mount = runWithPluginDomIsolationAsync(async () => {
+      pluginTrigger.addEventListener("click", () => {
+        wrapLikeFileReveal(link);
+      });
+      await new Promise<void>((resolve) => {
+        finishMount = resolve;
+      });
+    }, "slow-plugin");
+
+    const appTrigger = document.createElement("button");
+    let listenerIsolated = false;
+    appTrigger.addEventListener("click", () => {
+      listenerIsolated = checkIsolated();
+    });
+
+    let timeoutIsolated = false;
+    const timeoutDone = new Promise<void>((resolve) => {
+      window.setTimeout(() => {
+        timeoutIsolated = checkIsolated();
+        resolve();
+      }, 5);
+    });
+
+    let microtaskInnerTrigger: HTMLButtonElement | null = null;
+    let microtaskIsolated = false;
+    const microtaskDone = new Promise<void>((resolve) => {
+      window.queueMicrotask(() => {
+        microtaskInnerTrigger = document.createElement("button");
+        microtaskInnerTrigger.addEventListener("click", () => {
+          microtaskIsolated = checkIsolated();
+        });
+        resolve();
+      });
+    });
+
+    const obsTarget = document.createElement("div");
+    let observerIsolated = false;
+    let finishObserver: () => void = () => undefined;
+    const observerDone = new Promise<void>((resolve) => {
+      finishObserver = resolve;
+    });
+    const observer = new MutationObserver(() => {
+      observerIsolated = checkIsolated();
+      observer.disconnect();
+      finishObserver();
+    });
+    observer.observe(obsTarget, { childList: true });
+
+    await microtaskDone;
+    finishMount();
+    await mount;
+
+    appTrigger.click();
+    microtaskInnerTrigger!.click();
+    await timeoutDone;
+    obsTarget.appendChild(document.createElement("i"));
+    await observerDone;
+
+    expect(listenerIsolated).toBe(false);
+    expect(timeoutIsolated).toBe(false);
+    expect(microtaskIsolated).toBe(false);
+    expect(observerIsolated).toBe(false);
+
+    pluginTrigger.click();
+    expect(link.parentNode).toBe(reactParent);
+    expect(pluginHostNodeMoveRefusalCount()).toBe(1);
+
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it("caches React fiber keys after first sight and falls back when a new key appears", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    installForeignDomMutationGuard();
+
+    const reactParent = document.createElement("div");
+    (reactParent as unknown as Record<string, unknown>)["__reactContainer$a1"] =
+      {};
+    const first = document.createElement("span");
+    (first as unknown as Record<string, unknown>)["__reactFiber$a1"] = {};
+    const second = document.createElement("span");
+    (second as unknown as Record<string, unknown>)["__reactFiber$a1"] = {};
+    const third = document.createElement("span");
+    (third as unknown as Record<string, unknown>)["__reactFiber$b2"] = {};
+
+    const spy = vi.spyOn(Object, "getOwnPropertyNames");
+
+    runWithPluginDomIsolation(() => {
+      reactParent.appendChild(first);
+      const callsAfterFirst = spy.mock.calls.length;
+      expect(callsAfterFirst).toBe(1);
+
+      reactParent.appendChild(second);
+      expect(spy.mock.calls.length).toBe(callsAfterFirst);
+
+      const foreign = document.createElement("div");
+      foreign.appendChild(second);
+      expect(second.parentNode).toBe(reactParent);
+      expect(spy.mock.calls.length).toBe(callsAfterFirst);
+
+      reactParent.appendChild(third);
+      foreign.appendChild(third);
+      expect(third.parentNode).toBe(reactParent);
+    }, "cache-test");
+
+    expect(pluginHostNodeMoveRefusalCount()).toBe(2);
+  });
 });
