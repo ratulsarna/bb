@@ -191,6 +191,64 @@ describe("useSectionThreadDnd item order", () => {
 
     expect(result.current?.pinnedItemIds).toEqual(["pinned-b", "pinned-a"]);
   });
+
+  it("performs zero render-phase setState re-renders when sidebar items arrive and keeps non-pinned order identity while idle", () => {
+    let renderCount = 0;
+    const result: { current: SectionThreadDndState | null } = { current: null };
+    function CountedHarness({ rootItems, pinnedThreads = [] }: HarnessProps) {
+      renderCount += 1;
+      const pinnedState = buildPinnedSidebarState({
+        groupEnvironmentThreads: true,
+        threads: pinnedThreads,
+      });
+      result.current = useSectionThreadDnd({
+        containerId: CHRONOLOGICAL_CONTAINER_ID,
+        enabled: true,
+        rootItems,
+        topLevelSectionOrder: ["pinned", "section:a", "section:b", "threads"],
+        onTopLevelSectionOrderChange: vi.fn(),
+        pinnedReorderPending: false,
+        pinnedThreads,
+        pinnedRootItems: pinnedState.rootItems,
+        pinnedRootNodes: pinnedState.rootNodes,
+        onReorderPinnedThread: vi.fn(),
+      });
+      return null;
+    }
+
+    const slot = renderSlot(
+      { component: CountedHarness },
+      { rootItems: [], pinnedThreads: [] },
+    );
+    expect(renderCount).toBe(1);
+
+    slot.rerender(<CountedHarness rootItems={ROOT_ITEMS} pinnedThreads={[]} />);
+    expect(renderCount).toBe(2);
+    const firstMap = result.current?.itemIdsByParentKey;
+    const sectionAParentKey =
+      LOOKUP.sectionParentKeyBySectionId.get("section:a")!;
+    const firstSectionAIds = firstMap?.get(sectionAParentKey);
+    expect(firstSectionAIds).toEqual(["peer-a", "dragged"]);
+
+    const reorderedRootItems = buildSectionThreadList(
+      [
+        createThread({ id: "dragged", sectionId: "a", createdAt: 10 }),
+        createThread({ id: "peer-a", sectionId: "a", createdAt: 1 }),
+        createThread({ id: "in-b", sectionId: "b", createdAt: 3 }),
+        createThread({ id: "loose", createdAt: 4 }),
+      ],
+      undefined,
+      SECTIONS,
+    );
+    slot.rerender(
+      <CountedHarness rootItems={reorderedRootItems} pinnedThreads={[]} />,
+    );
+    expect(renderCount).toBe(3);
+    expect(result.current?.itemIdsByParentKey).toBe(firstMap);
+    expect(result.current?.itemIdsByParentKey.get(sectionAParentKey)).toBe(
+      firstSectionAIds,
+    );
+  });
 });
 
 describe("useSectionThreadDnd pin mutations", () => {

@@ -12,6 +12,7 @@ import {
   buildSidebarEntitySectionId,
   normalizeSidebarSectionOrder,
 } from "../model/sidebar-section-order.js";
+import { usePublishedSidebarSections } from "../model/use-sidebar-data.js";
 import {
   sidebarManualSectionOrderAtom,
   sidebarOrganizationModeAtom,
@@ -55,27 +56,33 @@ export function useMoveDestinations():
   usePreferencesSync();
   const mode = useAtomValue(sidebarOrganizationModeAtom);
   const storedOrder = useAtomValue(sidebarManualSectionOrderAtom);
-  const { sections } = experimental_useSidebarThreads();
-  const destinations =
-    mode === "chronological"
-      ? normalizeSidebarSectionOrder({
-          storedOrder,
-          entitySectionIds: sections.map((section) =>
-            buildSidebarEntitySectionId("section", section.id),
-          ),
-          legacyEntityAnchor: "sections",
-          hasPinnedSection: true,
-        }).flatMap<ThreadSectionMoveDestination>((id) => {
-          if (id === "threads") return [{ label: "Threads", sectionId: null }];
-          const section = sections.find(
-            (candidate) =>
-              buildSidebarEntitySectionId("section", candidate.id) === id,
-          );
-          return section
-            ? [{ label: section.name, sectionId: section.id }]
-            : [];
-        })
-      : null;
+  const publishedSections = usePublishedSidebarSections();
+  const fallback = experimental_useSidebarThreads({
+    experimental_enabled:
+      mode === "chronological" && publishedSections === null,
+    experimental_paginateActive: true,
+  });
+  const sections = publishedSections ?? fallback.sections;
+  const destinations = useMemo<
+    readonly ThreadSectionMoveDestination[] | null
+  >(() => {
+    if (mode !== "chronological") return null;
+    return normalizeSidebarSectionOrder({
+      storedOrder,
+      entitySectionIds: sections.map((section) =>
+        buildSidebarEntitySectionId("section", section.id),
+      ),
+      legacyEntityAnchor: "sections",
+      hasPinnedSection: true,
+    }).flatMap<ThreadSectionMoveDestination>((id) => {
+      if (id === "threads") return [{ label: "Threads", sectionId: null }];
+      const section = sections.find(
+        (candidate) =>
+          buildSidebarEntitySectionId("section", candidate.id) === id,
+      );
+      return section ? [{ label: section.name, sectionId: section.id }] : [];
+    });
+  }, [mode, sections, storedOrder]);
   const key = JSON.stringify(destinations);
   return useMemo(
     () => JSON.parse(key) as readonly ThreadSectionMoveDestination[] | null,

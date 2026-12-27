@@ -1770,3 +1770,129 @@ describe("thread action rows", () => {
     expect(ran).toHaveBeenCalledWith("thr_c", 3);
   });
 });
+
+describe("lazy thread action collectors", () => {
+  it("defers menu-only and header collectors on boot while keeping inline row quick actions working", async () => {
+    const menuUseDataCalls = vi.fn();
+    const headerUseDataCalls = vi.fn();
+    const menuActionRun = vi.fn();
+    const lazyMenuAction: PluginThreadActionRegistration<string> = {
+      id: "lazy-menu",
+      title: "Lazy menu action",
+      icon: "Notification",
+      group: "5_plugin",
+      useData: () => {
+        menuUseDataCalls();
+        return "ready";
+      },
+      item: ({ data }) => ({
+        label: `Lazy ${data}`,
+        icon: "Notification",
+        run: menuActionRun,
+      }),
+    };
+    const lazyHeaderAction: PluginThreadActionRegistration<string> = {
+      id: "lazy-header",
+      title: "Lazy header action",
+      icon: "GitBranch",
+      group: "0_header",
+      placement: "header",
+      useData: () => {
+        headerUseDataCalls();
+        return "header";
+      },
+      item: ({ data }) => ({
+        label: `Header ${data}`,
+        icon: "GitBranch",
+        run: vi.fn(),
+      }),
+    };
+
+    const queryClient = sidebarQueryClient([baseThread]);
+    const store = createStore();
+    store.set(threadRequestsAtom, threadRequests);
+    setPluginSlotRegistrations(
+      "fixture",
+      makePluginRegistrationSet({
+        threadActions: [lazyMenuAction, lazyHeaderAction],
+      }),
+    );
+
+    let quickEntries: readonly PluginThreadActionEntry[] = [];
+    function Row({ keys }: { keys: readonly string[] }) {
+      quickEntries = useThreadActionEntries(baseThread, { keys });
+      return (
+        <ThreadActionsMenu
+          thread={baseThread}
+          trigger={(props) => (
+            <button {...props} type="button">
+              Thread actions
+            </button>
+          )}
+        />
+      );
+    }
+
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <Provider store={store}>
+          <MemoryRouter>
+            <CompactViewportOverrideProvider isCompactViewport={false}>
+              <ThreadActionCollectors
+                coreRegistrations={CORE_THREAD_ACTIONS}
+                requestRename={defaultRequestRename}
+              />
+              <Row keys={["bb--core/archive"]} />
+            </CompactViewportOverrideProvider>
+          </MemoryRouter>
+        </Provider>
+      </QueryClientProvider>,
+    );
+
+    expect(quickEntries.map((entry) => entry.key)).toEqual([
+      "bb--core/archive",
+    ]);
+    expect(menuUseDataCalls).not.toHaveBeenCalled();
+    expect(headerUseDataCalls).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Thread actions" }),
+      { button: 0 },
+    );
+    const lazyItem = await screen.findByRole("menuitem", {
+      name: "Lazy ready",
+    });
+    expect(menuUseDataCalls).toHaveBeenCalled();
+    expect(headerUseDataCalls).not.toHaveBeenCalled();
+    fireEvent.click(lazyItem);
+    expect(menuActionRun).toHaveBeenCalledOnce();
+
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    const callsBeforeRowCustomize = menuUseDataCalls.mock.calls.length;
+
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <Provider store={store}>
+          <MemoryRouter>
+            <CompactViewportOverrideProvider isCompactViewport={false}>
+              <ThreadActionCollectors
+                coreRegistrations={CORE_THREAD_ACTIONS}
+                requestRename={defaultRequestRename}
+              />
+              <Row keys={["bb--core/archive", "fixture/lazy-menu"]} />
+            </CompactViewportOverrideProvider>
+          </MemoryRouter>
+        </Provider>
+      </QueryClientProvider>,
+    );
+
+    expect(quickEntries.map((entry) => entry.key)).toEqual([
+      "bb--core/archive",
+      "fixture/lazy-menu",
+    ]);
+    expect(menuUseDataCalls.mock.calls.length).toBeGreaterThan(
+      callsBeforeRowCustomize,
+    );
+    expect(headerUseDataCalls).not.toHaveBeenCalled();
+  });
+});

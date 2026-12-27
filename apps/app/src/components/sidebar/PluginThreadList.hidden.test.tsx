@@ -86,6 +86,5 @@ it("a hidden plugin thread list mounts no rows and subscribes no thread ids", as
   expect(
     rendered.container.querySelectorAll("[data-sidebar-thread-id]"),
   ).toHaveLength(0);
-  expect(seen.length).toBeGreaterThan(0);
-  expect(seen.every((ids) => ids.length === 0)).toBe(true);
+  expect(seen).toEqual([]);
 });

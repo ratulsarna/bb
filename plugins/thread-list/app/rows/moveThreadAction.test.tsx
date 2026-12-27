@@ -20,6 +20,10 @@ import {
   preferenceValueAtom,
   resetPreferencesSyncForTest,
 } from "../preferences/preferences-sync.js";
+import {
+  resetSidebarDataCacheForTest,
+  useSidebarData,
+} from "../model/use-sidebar-data.js";
 
 installTestPluginRuntime();
 const { experimental_useAppPanel, useBbNavigate, useSdk } =
@@ -29,6 +33,8 @@ const { moveThreadAction } = await import("./moveThreadAction.js");
 afterEach(() => {
   cleanup();
   resetPreferencesSyncForTest();
+  resetSidebarDataCacheForTest();
+  vi.restoreAllMocks();
 });
 
 function makeSection(id: string, name: string) {
@@ -289,5 +295,118 @@ describe("Move to section for a selection", () => {
         makeTarget({ id: "b" }),
       ])?.choices?.items.map((choice) => choice.selected),
     ).toEqual([false, false, true]);
+  });
+});
+
+describe("Move to section sidebar subscription", () => {
+  interface TestPluginRuntime {
+    pluginSdkApp: {
+      experimental_useSidebarThreads: (options?: {
+        experimental_enabled?: boolean;
+        experimental_paginateActive?: boolean;
+      }) => unknown;
+    };
+  }
+
+  function getRuntime(): TestPluginRuntime {
+    return (globalThis as unknown as { __bbPluginRuntime: TestPluginRuntime })
+      .__bbPluginRuntime;
+  }
+
+  it("reads published sidebar sections without enabling a duplicate unpaginated thread subscription", async () => {
+    const spy = vi.spyOn(
+      getRuntime().pluginSdkApp,
+      "experimental_useSidebarThreads",
+    );
+    const store = createStore();
+    const collected: { current: Collected | null } = { current: null };
+
+    function SidebarPublisher() {
+      useSidebarData();
+      return null;
+    }
+
+    function Combined({ showMove }: { showMove: boolean }) {
+      return (
+        <StoreHarness store={store}>
+          <SidebarPublisher />
+          {showMove ? <Probe collected={collected} /> : null}
+        </StoreHarness>
+      );
+    }
+
+    const slot = renderSlot(
+      { component: Combined },
+      { showMove: false },
+      {
+        sidebarThreads: {
+          threads: [],
+          projects: [makePluginProject()],
+          sections: [
+            makeSection("sec_a", "Alpha"),
+            makeSection("sec_b", "Beta"),
+          ],
+        },
+        rpc: {
+          listPreferences: () => ({
+            preferences: {
+              organizationMode: "chronological",
+              manualSectionOrder: [
+                "pinned",
+                "threads",
+                "section:sec_b",
+                "section:sec_a",
+              ],
+            },
+          }),
+        },
+      },
+    );
+
+    await waitFor(() =>
+      expect(store.get(preferenceValueAtom("organizationMode"))).toBe(
+        "chronological",
+      ),
+    );
+    spy.mockClear();
+
+    slot.rerender(<Combined showMove />);
+    await waitFor(() =>
+      expect(collected.current?.item(makeTarget())?.choices?.items).toEqual([
+        { id: "threads", label: "Threads", selected: false, disabled: false },
+        { id: "sec_b", label: "Beta", selected: false, disabled: false },
+        { id: "sec_a", label: "Alpha", selected: true, disabled: true },
+      ]),
+    );
+
+    const moveCalls = spy.mock.calls.filter(
+      ([options]) => options?.experimental_enabled === false,
+    );
+    expect(moveCalls.length).toBeGreaterThan(0);
+    for (const [options] of moveCalls) {
+      expect(options?.experimental_paginateActive).toBe(true);
+    }
+    expect(spy.mock.calls.some(([options]) => options === undefined)).toBe(
+      false,
+    );
+  });
+
+  it("never requests an unpaginated full subscription even without a mounted sidebar list", async () => {
+    const spy = vi.spyOn(
+      getRuntime().pluginSdkApp,
+      "experimental_useSidebarThreads",
+    );
+    const { item, hydrated } = renderMove("project");
+    await hydrated();
+    await waitFor(() => expect(item(makeTarget())).toBeNull());
+
+    expect(spy.mock.calls.length).toBeGreaterThan(0);
+    for (const [options] of spy.mock.calls) {
+      expect(options?.experimental_paginateActive).toBe(true);
+    }
+    expect(spy.mock.calls.at(-1)?.[0]).toMatchObject({
+      experimental_enabled: false,
+      experimental_paginateActive: true,
+    });
   });
 });
