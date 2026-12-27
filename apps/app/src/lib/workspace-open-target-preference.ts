@@ -1,11 +1,11 @@
 import { useAtom } from "jotai";
 import { atomWithStorage } from "jotai/utils";
 import { useEffect } from "react";
-import {
-  workspaceOpenTargetIdSchema,
-  type WorkspaceOpenTarget,
-  type WorkspaceOpenTargetCapabilities,
-  type WorkspaceOpenTargetId,
+import { isWorkspaceOpenTargetId } from "@bb/host-daemon-contract/client-helpers";
+import type {
+  WorkspaceOpenTarget,
+  WorkspaceOpenTargetCapabilities,
+  WorkspaceOpenTargetId,
 } from "@bb/host-daemon-contract";
 import { createNullableLocalStorageEnumStorage } from "./browser-storage";
 
@@ -195,7 +195,7 @@ function resolveRankedWorkspaceOpenFileFallback(
 function isStoredWorkspaceOpenTargetPreference(
   value: string,
 ): value is WorkspaceOpenTargetId {
-  return workspaceOpenTargetIdSchema.safeParse(value).success;
+  return isWorkspaceOpenTargetId(value);
 }
 
 const workspaceOpenTargetPreferenceStorage =

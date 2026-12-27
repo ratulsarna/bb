@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   BB_DESKTOP_MAX_ZOOM_PERCENT,
   BB_DESKTOP_MIN_ZOOM_PERCENT,
-} from "@bb/desktop-contract";
+} from "@bb/desktop-contract/constants";
 import { Button } from "@bb/shared-ui/button";
 import { Icon } from "@bb/shared-ui/icon";
 import { cn } from "@bb/shared-ui/lib/utils";

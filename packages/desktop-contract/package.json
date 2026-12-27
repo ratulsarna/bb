@@ -9,6 +9,11 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./constants": {
+      "source": "./src/constants.ts",
+      "types": "./src/constants.ts",
+      "default": "./src/constants.ts"
+    },
     "./geometry": {
       "source": "./src/macos-window-chrome.ts",
       "types": "./src/macos-window-chrome.ts",

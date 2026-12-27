@@ -2,7 +2,6 @@ import { atom, useAtom, useStore } from "jotai";
 import { atomWithStorage } from "jotai/utils";
 import { atomFamily } from "jotai-family";
 import { useCallback } from "react";
-import { sessionOptionSelectionsSchema } from "@bb/domain/shared-types";
 import type {
   PermissionMode,
   ReasoningLevel,
@@ -138,6 +137,25 @@ const reasoningLevelAtomFamily = atomFamily((providerId: string) =>
     { getOnInit: true },
   ),
 );
+export function parseSessionOptionSelections(
+  input: unknown,
+): SessionOptionSelections | null {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    return null;
+  }
+  const result: SessionOptionSelections = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (
+      key.length === 0 ||
+      (typeof value !== "string" && typeof value !== "boolean")
+    ) {
+      return null;
+    }
+    result[key] = value;
+  }
+  return result;
+}
+
 const NO_SESSION_OPTION_SELECTIONS: SessionOptionSelections = {};
 const sessionOptionsStorage = createTabScopedStorage<SessionOptionSelections>(
   {
@@ -146,10 +164,8 @@ const sessionOptionsStorage = createTabScopedStorage<SessionOptionSelections>(
         return initialValue;
       }
       try {
-        const parsed = sessionOptionSelectionsSchema.safeParse(
-          JSON.parse(value),
-        );
-        return parsed.success ? parsed.data : initialValue;
+        const parsed = parseSessionOptionSelections(JSON.parse(value));
+        return parsed ?? initialValue;
       } catch {
         return initialValue;
       }

@@ -1,4 +1,24 @@
 export {
+  DEFAULT_MANAGED_BRANCH_PREFIX,
+  IDLE_PROVIDER_SESSION_TIMEOUT_MINUTES,
+  LOCAL_NETWORK_SERVER_ACCESS_PROVIDER_ID,
+  MANAGED_BRANCH_PREFIX_MAX_LENGTH,
+  MANUAL_SERVER_ACCESS_PROVIDER_ID,
+  defaultAppSettings,
+} from "./app-settings-defaults.js";
+export { builtInThemes, defaultAppTheme } from "./app-theme-defaults.js";
+export {
+  defaultExperiments,
+  earlyAdopterExperiments,
+  experimentKeys,
+} from "./experiments-defaults.js";
+export {
+  CORE_PLUGIN_ID,
+  GIT_PLUGIN_ID,
+  PLUGIN_ID_PATTERN,
+  isPluginId,
+} from "./plugin-ids.js";
+export {
   PERSONAL_PROJECT_ID,
   findLocalPathProjectSourceForHost,
   isLocalPathProjectSource,
@@ -6,6 +26,11 @@ export {
 export { RESTART_RESUME_RETRY_REASON } from "./queued-message-constants.js";
 export { formatServerDataSize } from "./server-move-helpers.js";
 export { promptTextMentionSchema } from "./shared-types.js";
+export {
+  RAW_THREAD_ID_PATTERN_SOURCE,
+  isRawThreadId,
+  rawThreadIdPattern,
+} from "./thread-ids.js";
 export * from "./context-snapshot.js";
 export * from "./active-thinking.js";
 export * from "./acp-cli.js";

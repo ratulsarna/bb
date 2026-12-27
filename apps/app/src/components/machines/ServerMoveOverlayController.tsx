@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   fetchServerHealth,
   type ServerMoveHealth,
-} from "@bb/host-daemon-contract";
+} from "@bb/host-daemon-contract/client-helpers";
 import type { ServerMoveStatus } from "@bb/server-contract";
 import { appToast } from "@/components/ui/app-toast";
 import { invalidateQueriesAfterServerMove } from "@/hooks/cache-owners/server-move-cache-owner";

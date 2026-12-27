@@ -1,7 +1,9 @@
 import {
   availableModelSchema,
+  promptTextMentionSchema,
   providerInfoSchema,
   resolvedThreadExecutionOptionsSchema,
+  sessionOptionSelectionsSchema,
 } from "@bb/domain";
 import {
   parseBridgeServers,
@@ -11,6 +13,8 @@ import {
 } from "@bb/mobile-bridge";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { initialPromptSeedSchema } from "@/components/promptbox/mentions/initial-prompt-draft";
+import { parseSessionOptionSelections } from "@/hooks/thread-creation-options/persisted-selection-fields";
 import { parseCachedModelCatalog } from "./model-catalog-cache";
 import {
   parseBridgeServersValue,
@@ -292,6 +296,77 @@ describe("boot zero-Zod validator parity", () => {
       expect(parseShellToPageEventValue(evt)).toEqual(
         parseShellToPageEvent(evt),
       );
+    }
+  });
+
+  it("matches initialPromptSeedSchema and sessionOptionSelectionsSchema", () => {
+    const zodSeedSchema = z.union([
+      z.string().min(1),
+      z.object({
+        text: z.string().min(1),
+        mentions: z.array(promptTextMentionSchema),
+      }),
+    ]);
+    const seeds: unknown[] = [
+      "hello",
+      "",
+      { text: "check @foo", mentions: [] },
+      {
+        text: "check @foo",
+        mentions: [
+          {
+            start: 6,
+            end: 10,
+            resource: {
+              kind: "folder",
+              folderId: "sec_1",
+              label: "Inbox",
+            },
+          },
+          {
+            start: 0,
+            end: 5,
+            resource: {
+              kind: "plugin",
+              pluginId: "git",
+              itemId: "pr:1",
+              label: "#1",
+              icon: null,
+            },
+          },
+        ],
+      },
+      { text: "", mentions: [] },
+      { text: "bad", mentions: [{ start: -1, end: 1, resource: {} }] },
+      null,
+      123,
+    ];
+    for (const seed of seeds) {
+      const zRes = zodSeedSchema.safeParse(seed);
+      const pRes = initialPromptSeedSchema.safeParse(seed);
+      expect(pRes.success).toBe(zRes.success);
+      if (zRes.success && pRes.success) {
+        expect(pRes.data).toEqual(zRes.data);
+      }
+    }
+
+    const sessionOptionSamples: unknown[] = [
+      {},
+      { mode: "fast", verbose: true },
+      { "": "bad" },
+      { count: 1 },
+      null,
+      [],
+      "invalid",
+    ];
+    for (const sample of sessionOptionSamples) {
+      const zRes = sessionOptionSelectionsSchema.safeParse(sample);
+      const pRes = parseSessionOptionSelections(sample);
+      if (zRes.success) {
+        expect(pRes).toEqual(zRes.data);
+      } else {
+        expect(pRes).toBeNull();
+      }
     }
   });
 });

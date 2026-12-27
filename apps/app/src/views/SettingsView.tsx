@@ -7,20 +7,19 @@ import { MachineAccessSettings } from "@/components/settings/MachineAccessSettin
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { Navigate, useLocation, matchPath } from "react-router-dom";
 import "@bb/shared-ui/icon-extended";
-import { managedBranchPrefixSchema } from "@bb/domain/app-settings";
-import { defaultAppSettings } from "@bb/domain/app-settings-defaults";
-import { builtInThemes, defaultAppTheme } from "@bb/domain/app-theme-defaults";
 import {
+  builtInThemes,
+  defaultAppSettings,
+  defaultAppTheme,
   defaultExperiments,
   earlyAdopterExperiments,
   experimentKeys,
-} from "@bb/domain/experiments-defaults";
-import type {
-  AppTheme,
-  ExperimentKey,
-  Experiments,
-  FaviconColorPreference,
-  PluginThemeMeta,
+  managedBranchPrefixSchema,
+  type AppTheme,
+  type ExperimentKey,
+  type Experiments,
+  type FaviconColorPreference,
+  type PluginThemeMeta,
 } from "@bb/domain";
 import type {
   WorkspaceOpenTarget,

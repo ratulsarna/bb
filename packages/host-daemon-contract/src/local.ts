@@ -3,9 +3,20 @@ import { hc } from "hono/client";
 import { z } from "zod";
 import type { EmptyInput, Endpoint } from "@bb/hono-typed-routes";
 
-export const DEFAULT_HOST_DAEMON_LOCAL_HEALTH_PATH = "/health";
-export const DEFAULT_HOST_DAEMON_LOCAL_BIND_HOST = "127.0.0.1";
-export const DEFAULT_HOST_DAEMON_LOCAL_HEALTH_VALUE = "ok";
+import {
+  DEFAULT_HOST_DAEMON_LOCAL_BIND_HOST,
+  DEFAULT_HOST_DAEMON_LOCAL_HEALTH_PATH,
+  DEFAULT_HOST_DAEMON_LOCAL_HEALTH_VALUE,
+  PATHS_EXIST_MAX_PATHS,
+  WORKSPACE_OPEN_TARGET_ICON_DATA_URL_MAX_LENGTH,
+} from "./client-helpers.js";
+export {
+  DEFAULT_HOST_DAEMON_LOCAL_BIND_HOST,
+  DEFAULT_HOST_DAEMON_LOCAL_HEALTH_PATH,
+  DEFAULT_HOST_DAEMON_LOCAL_HEALTH_VALUE,
+  PATHS_EXIST_MAX_PATHS,
+  WORKSPACE_OPEN_TARGET_ICON_DATA_URL_MAX_LENGTH,
+};
 
 export const workspaceOpenTargetIdSchema = z.string().trim().min(1).max(200);
 export type WorkspaceOpenTargetId = z.infer<typeof workspaceOpenTargetIdSchema>;
@@ -31,8 +42,6 @@ const workspaceOpenTargetKindSchema = z.enum(workspaceOpenTargetKindValues);
 export type WorkspaceOpenTargetKind = z.infer<
   typeof workspaceOpenTargetKindSchema
 >;
-
-export const WORKSPACE_OPEN_TARGET_ICON_DATA_URL_MAX_LENGTH = 200_000;
 
 const workspaceOpenTargetIconSchema = z.discriminatedUnion("kind", [
   z
@@ -123,8 +132,6 @@ export const pickFolderResponseSchema = z.object({
   path: z.string().nullable(),
 });
 export type PickFolderResponse = z.infer<typeof pickFolderResponseSchema>;
-
-export const PATHS_EXIST_MAX_PATHS = 200;
 
 export const pathsExistRequestSchema = z.object({
   paths: z

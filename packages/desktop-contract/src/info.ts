@@ -54,7 +54,16 @@ export type BbDesktopPairServerRequest = z.infer<
   typeof bbDesktopPairServerRequestSchema
 >;
 
-export const BB_DESKTOP_PAIR_SERVER_NOT_DEVICE_TARGET = "not_device_target";
+import {
+  BB_DESKTOP_MAX_ZOOM_PERCENT,
+  BB_DESKTOP_MIN_ZOOM_PERCENT,
+  BB_DESKTOP_PAIR_SERVER_NOT_DEVICE_TARGET,
+} from "./constants.js";
+export {
+  BB_DESKTOP_MAX_ZOOM_PERCENT,
+  BB_DESKTOP_MIN_ZOOM_PERCENT,
+  BB_DESKTOP_PAIR_SERVER_NOT_DEVICE_TARGET,
+};
 
 export const bbDesktopPairServerResultSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true) }).strict(),
@@ -72,8 +81,6 @@ export type BbDesktopPairServerResult = z.infer<
 
 export const bbDesktopZoomCommandSchema = z.enum(["in", "out", "reset"]);
 export type BbDesktopZoomCommand = z.infer<typeof bbDesktopZoomCommandSchema>;
-export const BB_DESKTOP_MIN_ZOOM_PERCENT = 50;
-export const BB_DESKTOP_MAX_ZOOM_PERCENT = 300;
 
 export type BbDesktopInfoChangeHandler = (info: BbDesktopInfo) => void;
 export type BbDesktopInfoUnsubscribe = () => void;
