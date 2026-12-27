@@ -135,7 +135,7 @@ const LazyPluginPanelRightPanelHost = defineSplit<
       (module) => module.PluginPanelRightPanelHost,
     ),
   loading: () => null,
-  tier: "intent",
+  tier: "preload",
 });
 
 function PluginPagePanelHost({
