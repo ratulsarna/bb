@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, type MouseEvent } from "react";
-import { useAtomValue } from "jotai";
+import { useAtom, useAtomValue } from "jotai";
 import {
   experimental_ProviderIcon as ProviderIcon,
   experimental_resolveThreadStatus,
@@ -75,11 +75,14 @@ const BOOT_ROW_SELECTED_CLASS =
   "bg-state-active bb-sidebar-selected-row text-sidebar-foreground";
 const BOOT_ROW_INTERACTIVE_CLASS =
   "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground bb-sidebar-accent-row";
+const BOOT_CHEVRON_BUTTON_CLASS =
+  "relative z-10 inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-subtle-foreground outline-none ring-sidebar-ring hover:bg-state-hover hover:text-muted-foreground focus-visible:ring-2";
 
 interface BootThreadListProps {
   activeThreadId: string | null;
   onNavigate?: () => void;
   onDataReadyForUpgrade: () => void;
+  onRequestImmediateUpgrade?: () => void;
 }
 
 interface BootSectionView {
@@ -87,6 +90,27 @@ interface BootSectionView {
   label: string;
   collapsed: boolean;
   items: readonly ProjectThreadItem[];
+}
+
+interface BootFlatRow {
+  thread: SidebarThread;
+  depth: number;
+  hasChildren: boolean;
+  isCollapsed: boolean;
+}
+
+type BootThreadWithOptionalChildHint = SidebarThread & {
+  childCount?: number;
+  hasChildren?: boolean;
+};
+
+function nodeHasChildren(node: ProjectThreadNode): boolean {
+  if (node.stats.childCount > 0 || node.children.length > 0) return true;
+  const thread = node.thread as BootThreadWithOptionalChildHint;
+  if (typeof thread.childCount === "number" && thread.childCount > 0) {
+    return true;
+  }
+  return thread.hasChildren === true;
 }
 
 function compareByTitleAscending(
@@ -132,12 +156,18 @@ function flattenBootNodes(
   collapsedThreadIds: ReadonlySet<string>,
   collapsedEnvironmentIds: ReadonlySet<string>,
   limit: number,
-  out: { thread: SidebarThread; depth: number }[] = [],
-): { thread: SidebarThread; depth: number }[] {
+  out: BootFlatRow[] = [],
+): BootFlatRow[] {
   const visitNode = (node: ProjectThreadNode, depth: number) => {
     if (out.length >= limit) return;
-    out.push({ thread: node.thread, depth });
-    if (collapsedThreadIds.has(node.thread.id)) return;
+    const isCollapsed = collapsedThreadIds.has(node.thread.id);
+    out.push({
+      thread: node.thread,
+      depth,
+      hasChildren: nodeHasChildren(node),
+      isCollapsed,
+    });
+    if (isCollapsed) return;
     for (const child of node.children) {
       visitItem(child, depth + 1);
       if (out.length >= limit) return;
@@ -196,19 +226,25 @@ function BootLoadingState() {
 interface BootThreadRowProps {
   thread: SidebarThread;
   depth: number;
+  hasChildren: boolean;
+  isCollapsed: boolean;
   isActive: boolean;
   showProviderIcons: boolean;
   providers: PluginProvidersState["providers"];
   onSelect: (threadId: string, split: boolean) => void;
+  onToggleParent: (threadId: string) => void;
 }
 
 const BootThreadRow = memo(function BootThreadRow({
   thread,
   depth,
+  hasChildren,
+  isCollapsed,
   isActive,
   showProviderIcons,
   providers,
   onSelect,
+  onToggleParent,
 }: BootThreadRowProps) {
   const rowStatus = useSidebarThreadRowStatus(thread.id);
   const trailingStatus = experimental_resolveThreadStatus({
@@ -224,6 +260,14 @@ const BootThreadRow = memo(function BootThreadRow({
       onSelect(thread.id, event.metaKey || event.ctrlKey);
     },
     [onSelect, thread.id],
+  );
+  const handleToggleClick = useCallback(
+    (event: MouseEvent<HTMLButtonElement>) => {
+      event.preventDefault();
+      event.stopPropagation();
+      onToggleParent(thread.id);
+    },
+    [onToggleParent, thread.id],
   );
   const provider = showProviderIcons
     ? providers.find((candidate) => candidate.id === thread.providerId)
@@ -264,6 +308,38 @@ const BootThreadRow = memo(function BootThreadRow({
           <ThreadTitle threadId={thread.id} />
         </span>
       </a>
+      {hasChildren ? (
+        <button
+          type="button"
+          data-sidebar-boot-toggle={thread.id}
+          aria-expanded={!isCollapsed}
+          aria-label={
+            isCollapsed
+              ? `Expand ${labelTitle} threads`
+              : `Collapse ${labelTitle} threads`
+          }
+          onClick={handleToggleClick}
+          className={BOOT_CHEVRON_BUTTON_CLASS}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            className={cn(
+              "size-3 transition-transform duration-150",
+              !isCollapsed && "rotate-90",
+            )}
+            aria-hidden="true"
+          >
+            <path
+              d="m9 6 6 6-6 6"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </button>
+      ) : null}
       {trailingStatus.indicator !== "none" ||
       trailingStatus.rowStatus !== null ? (
         <span
@@ -284,10 +360,11 @@ export function BootThreadList({
   activeThreadId,
   onNavigate,
   onDataReadyForUpgrade,
+  onRequestImmediateUpgrade,
 }: BootThreadListProps) {
   const navigate = useBbNavigate();
   const { providers } = experimental_useProviders();
-  const { status, sections, projects, personalProject, hostsById } =
+  const { status, sections, projects, personalProject, hostsById, page } =
     useSidebarData();
   const preferencesReady = usePreferencesReady();
   const scrollArea = useSidebarScrollArea();
@@ -304,7 +381,9 @@ export function BootThreadList({
   const showProviderIcons = useAtomValue(sidebarShowProviderIconsAtom);
   const collapsedProjects = useAtomValue(collapsedProjectIdsAtom);
   const collapsedSections = useAtomValue(collapsedSidebarSectionIdsAtom);
-  const collapsedThreads = useAtomValue(collapsedThreadIdsAtom);
+  const [collapsedThreads, setCollapsedThreads] = useAtom(
+    collapsedThreadIdsAtom,
+  );
   const collapsedEnvironments = useAtomValue(collapsedEnvironmentIdsAtom);
   const collapsedThreadSections = useAtomValue(
     sidebarCollapsedThreadSectionsAtom,
@@ -552,10 +631,23 @@ export function BootThreadList({
 
   const handleSelectThread = useCallback(
     (threadId: string, split: boolean) => {
+      onRequestImmediateUpgrade?.();
       onNavigate?.();
       navigate.toThread(threadId, split ? { split: true } : undefined);
     },
-    [navigate, onNavigate],
+    [navigate, onNavigate, onRequestImmediateUpgrade],
+  );
+
+  const handleToggleParent = useCallback(
+    (threadId: string) => {
+      setCollapsedThreads((current) =>
+        current.includes(threadId)
+          ? current.filter((id) => id !== threadId)
+          : [...current, threadId],
+      );
+      onRequestImmediateUpgrade?.();
+    },
+    [onRequestImmediateUpgrade, setCollapsedThreads],
   );
 
   if (!readyForUpgrade) {
@@ -606,15 +698,18 @@ export function BootThreadList({
                 </SidebarStickyTier>
                 {section.collapsed ? null : (
                   <div className="mt-1 space-y-0.5">
-                    {rows.map(({ thread, depth }) => (
+                    {rows.map(({ thread, depth, hasChildren, isCollapsed }) => (
                       <BootThreadRow
                         key={thread.id}
                         thread={thread}
                         depth={depth}
+                        hasChildren={hasChildren}
+                        isCollapsed={isCollapsed}
                         isActive={thread.id === activeThreadId}
                         showProviderIcons={showProviderIcons}
                         providers={providers}
                         onSelect={handleSelectThread}
+                        onToggleParent={handleToggleParent}
                       />
                     ))}
                   </div>
@@ -622,6 +717,24 @@ export function BootThreadList({
               </SidebarStickyGroup>
             );
           })}
+          {page?.hasNextPage ? (
+            <button
+              type="button"
+              disabled={page.isFetchingNextPage}
+              onClick={() => {
+                onRequestImmediateUpgrade?.();
+                void page.fetchNextPage();
+              }}
+              aria-label="Load more threads"
+              className="inline-flex h-7 items-center rounded-md px-2 text-xs text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground disabled:opacity-50"
+            >
+              {page.isFetchingNextPage
+                ? "Loading…"
+                : page.isFetchNextPageError
+                  ? "Retry loading"
+                  : "Load more threads"}
+            </button>
+          ) : null}
         </div>
       </SidebarGroupContent>
     </SidebarStickyStack>
