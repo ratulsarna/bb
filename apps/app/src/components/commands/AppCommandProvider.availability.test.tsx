@@ -342,6 +342,77 @@ describe("useIsAppCommandAvailable", () => {
     expect(querySelectorSpy.mock.calls.length).toBe(singleHandlerCalls);
     querySelectorSpy.mockRestore();
   });
+
+  it("handles same-tick register/unregister/re-register without lost commands, stale closures, or post-unmount notifications", async () => {
+    const calls: string[] = [];
+    function DynamicHandler({ label }: { label: string }) {
+      useAppCommandHandler("thread.new", () => {
+        calls.push(label);
+        return true;
+      });
+      return null;
+    }
+
+    function DispatchButton() {
+      const runner = useAppCommandRunner();
+      return (
+        <button
+          type="button"
+          data-testid="dispatch-thread-new"
+          onClick={() => runner.dispatch("thread.new", null)}
+        >
+          run
+        </button>
+      );
+    }
+
+    const view = render(
+      renderWithin(
+        <>
+          <DynamicHandler key="v1" label="v1" />
+          <RenderedAvailability command="thread.new" />
+          <DispatchButton />
+        </>,
+      ),
+    );
+    await act(async () => {});
+    expect(renderedAvailabilityOf("thread.new")).toBe("yes");
+
+    view.rerender(
+      renderWithin(
+        <>
+          <RenderedAvailability command="thread.new" />
+          <DispatchButton />
+        </>,
+      ),
+    );
+    view.rerender(
+      renderWithin(
+        <>
+          <DynamicHandler key="v2" label="v2" />
+          <RenderedAvailability command="thread.new" />
+          <DispatchButton />
+        </>,
+      ),
+    );
+
+    fireEvent.click(screen.getByTestId("dispatch-thread-new"));
+    expect(calls).toEqual(["v2"]);
+
+    await act(async () => {});
+    expect(renderedAvailabilityOf("thread.new")).toBe("yes");
+
+    view.rerender(
+      renderWithin(
+        <>
+          <RenderedAvailability command="thread.new" />
+          <DispatchButton />
+        </>,
+      ),
+    );
+    view.unmount();
+    await act(async () => {});
+  });
 });
 
 it("keeps native split availability until the last registered split unmounts", () => {

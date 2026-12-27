@@ -205,6 +205,68 @@ describe("useEnvironmentPullRequest refreshes", () => {
     expect(keyedQuery.refresh).toHaveBeenCalledTimes(2);
   });
 
+  it("refreshes on rapid A -> B -> A revisit after an in-flight PR mutation settles", async () => {
+    let now = 350_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const pendingMutation: {
+      resolve: ((value: { message: string }) => void) | null;
+    } = { resolve: null };
+    keyedQuery.markReady.mockImplementationOnce(
+      () =>
+        new Promise<{ message: string }>((resolve) => {
+          pendingMutation.resolve = resolve;
+        }),
+    );
+
+    const viewA = renderHook(() => useEnvironmentPullRequest("env-a"));
+    const actionsA = renderHook(() => usePullRequestActions("env-a"));
+    await settle();
+    expect(keyedQuery.refresh).toHaveBeenCalledTimes(1);
+
+    const pending = actionsA.result.current.markReady();
+    viewA.unmount();
+    actionsA.unmount();
+    await settle();
+
+    now += 500;
+    const viewB = renderHook(() => useEnvironmentPullRequest("env-b"));
+    await settle();
+    expect(keyedQuery.refresh).toHaveBeenCalledTimes(2);
+
+    pendingMutation.resolve?.({ message: "Ready" });
+    await pending;
+
+    viewB.unmount();
+    await settle();
+
+    now += 500;
+    renderHook(() => useEnvironmentPullRequest("env-a"));
+    await settle();
+    expect(keyedQuery.refresh.mock.calls).toEqual([
+      [{ environmentId: "env-a" }],
+      [{ environmentId: "env-b" }],
+      [{ environmentId: "env-a" }],
+    ]);
+  });
+
+  it("clears the cooldown when refresh rejects so rapid revisits retry immediately", async () => {
+    let now = 400_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    keyedQuery.refresh.mockRejectedValueOnce(new Error("daemon offline"));
+
+    const first = renderHook(() => useEnvironmentPullRequest("env-flaky"));
+    await settle();
+    expect(keyedQuery.refresh).toHaveBeenCalledTimes(1);
+
+    first.unmount();
+    await settle();
+
+    now += 500;
+    renderHook(() => useEnvironmentPullRequest("env-flaky"));
+    await settle();
+    expect(keyedQuery.refresh).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps an environment shown when its view remounts in one commit", async () => {
     keyedQuery.data = { "env-remount": row("open") };
     function View() {

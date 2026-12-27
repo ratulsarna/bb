@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import type { TiptapEditorHTMLElement } from "@tiptap/core";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+} from "@testing-library/react";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { ComposerBox } from "@/components/promptbox/ComposerBox";
 import { resetAllCrashedPluginSlotsForTest } from "@/components/plugin/PluginSlotMount";
@@ -137,5 +143,222 @@ describe("ComposerBox typing isolation", () => {
         }),
       );
     });
+  });
+
+  it("submits the exact typed text on immediate Enter even from an empty draft in the same tick", async () => {
+    await registerComposerPlugin();
+    const store = composerDraftStore("");
+    const submittedTexts: string[] = [];
+    const onSubmit = vi.fn(() => {
+      submittedTexts.push(store.getCurrent().text);
+      store.setDraft({ text: "", mentions: [], attachments: [] });
+    });
+    const view = render(
+      <ComposerTestProviders>
+        <ComposerBox
+          surface="thread"
+          draft={store}
+          onSubmit={onSubmit}
+          mentionMenuPlacement="top"
+          typeahead={testTypeaheadConfig()}
+          history={{ entries: [], onSelectEntry: vi.fn() }}
+        />
+      </ComposerTestProviders>,
+    );
+
+    const editorEl =
+      view.container.querySelector<TiptapEditorHTMLElement>(".ProseMirror");
+    if (!editorEl?.editor) throw new Error("Prompt editor did not mount");
+    const editor = editorEl.editor;
+
+    act(() => {
+      for (const ch of "ship now") {
+        editor.view.dispatch(editor.state.tr.insertText(ch));
+      }
+      editorEl.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(submittedTexts).toEqual(["ship now"]);
+    expect(store.getCurrent().text).toBe("");
+    expect(editor.getText()).toBe("");
+  });
+
+  it("preserves independent drafts across mid-typing thread switches and restores each thread cleanly", async () => {
+    await registerComposerPlugin();
+    const draftA = composerDraftStore("");
+    const draftB = composerDraftStore("");
+    const typeahead = testTypeaheadConfig();
+    const onSubmit = vi.fn();
+    const historyA = {
+      entries: [],
+      onSelectEntry: vi.fn(),
+      resetKey: "thr_a",
+    };
+    const historyB = {
+      entries: [],
+      onSelectEntry: vi.fn(),
+      resetKey: "thr_b",
+    };
+
+    const view = render(
+      <ComposerTestProviders>
+        <ComposerBox
+          surface="thread"
+          draft={draftA}
+          onSubmit={onSubmit}
+          mentionMenuPlacement="top"
+          typeahead={typeahead}
+          history={historyA}
+        />
+      </ComposerTestProviders>,
+    );
+
+    const getEditor = () => {
+      const el =
+        view.container.querySelector<TiptapEditorHTMLElement>(".ProseMirror");
+      if (!el?.editor) throw new Error("Prompt editor did not mount");
+      return el.editor;
+    };
+
+    for (const ch of "Draft A") {
+      act(() => {
+        const ed = getEditor();
+        ed.view.dispatch(ed.state.tr.insertText(ch));
+      });
+    }
+    expect(draftA.getCurrent().text).toBe("Draft A");
+
+    view.rerender(
+      <ComposerTestProviders>
+        <ComposerBox
+          surface="thread"
+          draft={draftB}
+          onSubmit={onSubmit}
+          mentionMenuPlacement="top"
+          typeahead={typeahead}
+          history={historyB}
+        />
+      </ComposerTestProviders>,
+    );
+    expect(getEditor().getText()).toBe("");
+    expect(draftA.getCurrent().text).toBe("Draft A");
+
+    for (const ch of "Draft B") {
+      act(() => {
+        const ed = getEditor();
+        ed.view.dispatch(ed.state.tr.insertText(ch));
+      });
+    }
+    expect(draftB.getCurrent().text).toBe("Draft B");
+    expect(draftA.getCurrent().text).toBe("Draft A");
+
+    view.rerender(
+      <ComposerTestProviders>
+        <ComposerBox
+          surface="thread"
+          draft={draftA}
+          onSubmit={onSubmit}
+          mentionMenuPlacement="top"
+          typeahead={typeahead}
+          history={historyA}
+        />
+      </ComposerTestProviders>,
+    );
+    expect(getEditor().getText()).toBe("Draft A");
+    expect(draftB.getCurrent().text).toBe("Draft B");
+  });
+
+  it("supports multi-step Up/Down history recall after typing, editing a recalled entry, and undo/redo", async () => {
+    await registerComposerPlugin();
+    const store = composerDraftStore("");
+    const entries = [
+      { text: "latest sent", mentions: [], attachments: [] },
+      { text: "older sent", mentions: [], attachments: [] },
+    ];
+    const history = {
+      entries,
+      onSelectEntry: (next: (typeof entries)[number]) => store.setDraft(next),
+      resetKey: "thr_hist",
+    };
+
+    const view = render(
+      <ComposerTestProviders>
+        <ComposerBox
+          surface="thread"
+          draft={store}
+          onSubmit={vi.fn()}
+          mentionMenuPlacement="top"
+          typeahead={testTypeaheadConfig()}
+          history={history}
+        />
+      </ComposerTestProviders>,
+    );
+
+    const editorEl =
+      view.container.querySelector<TiptapEditorHTMLElement>(".ProseMirror");
+    if (!editorEl?.editor) throw new Error("Prompt editor did not mount");
+    const editor = editorEl.editor;
+
+    act(() => {
+      editor.view.dispatch(editor.state.tr.insertText("temp"));
+    });
+    expect(store.getCurrent().text).toBe("temp");
+
+    fireEvent.keyDown(editorEl, { key: "z", ctrlKey: true });
+    expect(store.getCurrent().text).toBe("");
+
+    fireEvent.keyDown(editorEl, { key: "z", ctrlKey: true, shiftKey: true });
+    expect(store.getCurrent().text).toBe("temp");
+
+    fireEvent.keyDown(editorEl, { key: "z", ctrlKey: true });
+    expect(store.getCurrent().text).toBe("");
+
+    const pressKey = (key: string) => {
+      act(() => {
+        editor.commands.focus("end");
+        editorEl.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+    };
+
+    pressKey("ArrowUp");
+    expect(store.getCurrent().text).toBe("latest sent");
+    expect(editor.getText()).toBe("latest sent");
+
+    pressKey("ArrowUp");
+    expect(store.getCurrent().text).toBe("older sent");
+    expect(editor.getText()).toBe("older sent");
+
+    pressKey("ArrowDown");
+    expect(store.getCurrent().text).toBe("latest sent");
+    expect(editor.getText()).toBe("latest sent");
+
+    pressKey("ArrowDown");
+    expect(store.getCurrent().text).toBe("");
+    expect(editor.getText()).toBe("");
+
+    pressKey("ArrowUp");
+    expect(store.getCurrent().text).toBe("latest sent");
+
+    act(() => {
+      editor.commands.focus("end");
+      editor.view.dispatch(editor.state.tr.insertText(" edited"));
+    });
+    expect(store.getCurrent().text).toBe("latest sent edited");
+
+    pressKey("ArrowUp");
+    expect(store.getCurrent().text).toBe("latest sent edited");
   });
 });

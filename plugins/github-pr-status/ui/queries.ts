@@ -48,7 +48,9 @@ export function useEnvironmentPullRequest(
         shown !== null &&
         shouldRunRefreshOnShow(shown, DEFAULT_REFRESH_ON_SHOW_COOLDOWN_MS)
       ) {
-        refresh.mutate({ environmentId: shown }).catch(() => {});
+        refresh.mutate({ environmentId: shown }).catch(() => {
+          clearRefreshOnShowCooldown(shown);
+        });
       }
     },
   });
@@ -93,7 +95,9 @@ function useEnvironmentPullRequests(
             DEFAULT_REFRESH_ON_SHOW_COOLDOWN_MS,
           )
         ) {
-          refresh.mutate({ environmentId }).catch(() => {});
+          refresh.mutate({ environmentId }).catch(() => {
+            clearRefreshOnShowCooldown(environmentId);
+          });
         }
       }
     },
@@ -200,14 +204,18 @@ export function usePullRequestActions(environmentId: string) {
       return runWithToast(
         { loading: "Marking pull request ready", ...UPDATE_FAILURE },
         () => markReady.mutate({ environmentId }),
-      );
+      ).finally(() => {
+        clearRefreshOnShowCooldown(environmentId);
+      });
     },
     markDraft: () => {
       clearRefreshOnShowCooldown(environmentId);
       return runWithToast(
         { loading: "Converting pull request to draft", ...UPDATE_FAILURE },
         () => markDraft.mutate({ environmentId }),
-      );
+      ).finally(() => {
+        clearRefreshOnShowCooldown(environmentId);
+      });
     },
     merge: (method: PullRequestMergeMethod) => {
       clearRefreshOnShowCooldown(environmentId);
@@ -220,7 +228,9 @@ export function usePullRequestActions(environmentId: string) {
           fallback: "Pull request was not merged",
         },
         () => merge.mutate({ environmentId, method }),
-      );
+      ).finally(() => {
+        clearRefreshOnShowCooldown(environmentId);
+      });
     },
   };
 }

@@ -2100,6 +2100,8 @@ function PromptBoxInternalEditor({
         }
         const nextValue = promptEditorValueFromDoc(updatedEditor.state.doc);
         lastSyncedEditorValueRef.current = nextValue;
+        valueRef.current = nextValue.text;
+        mentionRangesRef.current = nextValue.mentions;
         onChangeRef.current(nextValue.text, nextValue.mentions);
         syncTriggerStateRef.current(updatedEditor);
         if (transaction.getMeta("uiEvent") !== undefined) {
@@ -2240,7 +2242,16 @@ function PromptBoxInternalEditor({
     scheduleRevealEditorSelection();
   }, [minHeight, scheduleRevealEditorSelection]);
 
+  const historySessionRef = useRef<{
+    activeHistoryIndex: number | null;
+    recalledHistoryDraft: ComposerDraftSnapshot | null;
+  }>({ activeHistoryIndex, recalledHistoryDraft });
+
   const resetHistorySession = useCallback(() => {
+    historySessionRef.current = {
+      activeHistoryIndex: null,
+      recalledHistoryDraft: null,
+    };
     if (!hasActiveHistorySessionRef.current) return;
     hasActiveHistorySessionRef.current = false;
     setActiveHistoryIndex(null);
@@ -2248,10 +2259,6 @@ function PromptBoxInternalEditor({
     setRecalledHistoryDraft(null);
   }, []);
 
-  const historySessionRef = useRef<{
-    activeHistoryIndex: number | null;
-    recalledHistoryDraft: ComposerDraftSnapshot | null;
-  }>({ activeHistoryIndex, recalledHistoryDraft });
   useLayoutEffect(() => {
     historySessionRef.current = { activeHistoryIndex, recalledHistoryDraft };
   }, [activeHistoryIndex, recalledHistoryDraft]);
@@ -3014,12 +3021,29 @@ function PromptBoxInternalEditor({
   const submitPrompt = useCallback(() => {
     const shouldBlurAfterSubmit = blurAfterPointerSubmitRef.current;
     blurAfterPointerSubmitRef.current = false;
-    if (!canPrimarySubmit) return;
+    const liveHasInput =
+      valueRef.current.trim().length > 0 ||
+      attachmentItemsRef.current.length > 0;
+    const canRunPrimary =
+      primarySubmitAction !== null &&
+      (!primarySubmitAction.requiresInput || liveHasInput) &&
+      !isAttaching &&
+      !isSubmitting &&
+      !submitDisabled &&
+      !showVoiceActionGroup;
+    if (!canRunPrimary) return;
     dispatchSubmit();
     if (shouldBlurAfterSubmit) {
       blurPromptEditor(editorRef.current);
     }
-  }, [canPrimarySubmit, dispatchSubmit]);
+  }, [
+    dispatchSubmit,
+    isAttaching,
+    isSubmitting,
+    primarySubmitAction,
+    showVoiceActionGroup,
+    submitDisabled,
+  ]);
 
   useLayoutEffect(() => {
     const baseline = voiceSubmitBaselineRef.current;
@@ -3112,10 +3136,27 @@ function PromptBoxInternalEditor({
   );
 
   const submitModifierPrompt = useCallback(() => {
-    if (!canModifierSubmit || !onModifierSubmit) return;
+    const liveHasInput =
+      valueRef.current.trim().length > 0 ||
+      attachmentItemsRef.current.length > 0;
+    const canRunModifier =
+      modifierSubmitAction !== null &&
+      (!modifierSubmitAction.requiresInput || liveHasInput) &&
+      !isAttaching &&
+      !isSubmitting &&
+      !submitDisabled &&
+      !showVoiceActionGroup;
+    if (!canRunModifier || !onModifierSubmit) return;
     if (editorRef.current) cancelPromptThreadLinkPaste(editorRef.current);
     onModifierSubmit();
-  }, [canModifierSubmit, onModifierSubmit]);
+  }, [
+    isAttaching,
+    isSubmitting,
+    modifierSubmitAction,
+    onModifierSubmit,
+    showVoiceActionGroup,
+    submitDisabled,
+  ]);
 
   const applyHistoryDraft = useCallback(
     (draft: ComposerDraftSnapshot) => {
@@ -3283,8 +3324,12 @@ function PromptBoxInternalEditor({
           if (activeHistoryIndex === null) {
             setTemporaryHistoryDraft(history.currentDraft);
           }
-          setActiveHistoryIndex(nextHistoryIndex);
           const nextDraft = history.entries[nextHistoryIndex];
+          historySessionRef.current = {
+            activeHistoryIndex: nextHistoryIndex,
+            recalledHistoryDraft: nextDraft,
+          };
+          setActiveHistoryIndex(nextHistoryIndex);
           setRecalledHistoryDraft(nextDraft);
           applyHistoryDraft(nextDraft);
           return true;
@@ -3297,16 +3342,21 @@ function PromptBoxInternalEditor({
         ) {
           event.preventDefault();
           if (activeHistoryIndex === 0) {
-            if (temporaryHistoryDraft) {
-              applyHistoryDraft(temporaryHistoryDraft);
-            }
+            const restoredDraft = temporaryHistoryDraft;
             resetHistorySession();
+            if (restoredDraft) {
+              applyHistoryDraft(restoredDraft);
+            }
             return true;
           }
 
           const nextHistoryIndex = activeHistoryIndex - 1;
-          setActiveHistoryIndex(nextHistoryIndex);
           const nextDraft = history.entries[nextHistoryIndex];
+          historySessionRef.current = {
+            activeHistoryIndex: nextHistoryIndex,
+            recalledHistoryDraft: nextDraft,
+          };
+          setActiveHistoryIndex(nextHistoryIndex);
           setRecalledHistoryDraft(nextDraft);
           applyHistoryDraft(nextDraft);
           return true;
