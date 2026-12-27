@@ -2,9 +2,13 @@ import { runGit } from "bb-environment-provider-host/git";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { throwIfProvisionAborted } from "bb-environment-provider-host/transcript";
+import {
+  isProvisionAbortError,
+  throwIfProvisionAborted,
+} from "bb-environment-provider-host/transcript";
 
 export const WORKTREE_INCLUDE_FILE_NAME = ".worktreeinclude";
+const COPY_CONCURRENCY = 16;
 
 interface CopyWorktreeIncludeFilesArgs {
   sourcePath: string;
@@ -100,6 +104,7 @@ function describeError(error: unknown): string {
 export async function copyWorktreeIncludeFiles(
   args: CopyWorktreeIncludeFilesArgs,
 ): Promise<CopyWorktreeIncludeFilesResult> {
+  throwIfProvisionAborted(args.signal);
   const contents = await readIncludeFile(args.sourcePath);
   if (contents === null || !hasPattern(contents)) {
     return EMPTY_RESULT;
@@ -121,33 +126,89 @@ export async function copyWorktreeIncludeFiles(
     };
   }
 
+  const outcomes = new Array<
+    { kind: "copied" | "skipped"; value: string } | undefined
+  >(relativePaths.length);
+  const verifiedDirs = new Map<string, Promise<boolean>>([
+    [targetRealPath, Promise.resolve(true)],
+  ]);
+
+  function ensureTargetDir(dirPath: string): Promise<boolean> {
+    let pending = verifiedDirs.get(dirPath);
+    if (pending === undefined) {
+      pending = (async () => {
+        await fs.mkdir(dirPath, { recursive: true });
+        const parentRealPath = await fs.realpath(dirPath);
+        return isInside(targetRealPath, parentRealPath);
+      })();
+      verifiedDirs.set(dirPath, pending);
+    }
+    return pending;
+  }
+
+  let nextIndex = 0;
+  const workerCount = Math.min(COPY_CONCURRENCY, relativePaths.length);
+
+  async function worker(): Promise<void> {
+    while (true) {
+      if (args.signal?.aborted) return;
+      const index = nextIndex;
+      if (index >= relativePaths.length) return;
+      nextIndex = index + 1;
+      const relativePath = relativePaths[index];
+      if (relativePath === undefined) continue;
+      const sourceFile = path.join(args.sourcePath, relativePath);
+      const targetFile = path.join(targetRealPath, relativePath);
+      try {
+        const stats = await fs.lstat(sourceFile);
+        if (stats.isSymbolicLink()) {
+          outcomes[index] = {
+            kind: "skipped",
+            value: `${relativePath}: symlink`,
+          };
+          continue;
+        }
+        if (await pathPresent(targetFile)) {
+          outcomes[index] = {
+            kind: "skipped",
+            value: `${relativePath}: already exists in the worktree`,
+          };
+          continue;
+        }
+        if (!(await ensureTargetDir(path.dirname(targetFile)))) {
+          outcomes[index] = {
+            kind: "skipped",
+            value: `${relativePath}: destination escapes the worktree`,
+          };
+          continue;
+        }
+        await fs.copyFile(
+          sourceFile,
+          targetFile,
+          fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE,
+        );
+        outcomes[index] = { kind: "copied", value: relativePath };
+      } catch (error) {
+        if (isProvisionAbortError(error)) {
+          throw error;
+        }
+        outcomes[index] = {
+          kind: "skipped",
+          value: `${relativePath}: ${describeError(error)}`,
+        };
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  throwIfProvisionAborted(args.signal);
+
   const copied: string[] = [];
   const skipped: string[] = [];
-  for (const relativePath of relativePaths) {
-    throwIfProvisionAborted(args.signal);
-    const sourceFile = path.join(args.sourcePath, relativePath);
-    const targetFile = path.join(targetRealPath, relativePath);
-    try {
-      const stats = await fs.lstat(sourceFile);
-      if (stats.isSymbolicLink()) {
-        skipped.push(`${relativePath}: symlink`);
-        continue;
-      }
-      if (await pathPresent(targetFile)) {
-        skipped.push(`${relativePath}: already exists in the worktree`);
-        continue;
-      }
-      await fs.mkdir(path.dirname(targetFile), { recursive: true });
-      const parentRealPath = await fs.realpath(path.dirname(targetFile));
-      if (!isInside(targetRealPath, parentRealPath)) {
-        skipped.push(`${relativePath}: destination escapes the worktree`);
-        continue;
-      }
-      await fs.copyFile(sourceFile, targetFile, fsConstants.COPYFILE_EXCL);
-      copied.push(relativePath);
-    } catch (error) {
-      skipped.push(`${relativePath}: ${describeError(error)}`);
-    }
+  for (const outcome of outcomes) {
+    if (outcome === undefined) continue;
+    if (outcome.kind === "copied") copied.push(outcome.value);
+    else skipped.push(outcome.value);
   }
 
   return { ran: true, copied, skipped };

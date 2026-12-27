@@ -291,14 +291,14 @@ export async function fetchRemoteBaseBranch(args: {
   fetchFailureFallback: boolean;
   onProgress: ProgressCallback | undefined;
   signal: AbortSignal | undefined;
-}): Promise<void> {
+}): Promise<{ offline: boolean }> {
   const remoteBase = await resolveRemoteBaseBranch(
     args.sourcePath,
     args.baseBranch,
     args.signal,
   );
   if (!remoteBase) {
-    return;
+    return { offline: false };
   }
 
   const startedAt = Date.now();
@@ -386,6 +386,7 @@ export async function fetchRemoteBaseBranch(args: {
       startedAt,
       metadata: { durationMs: Date.now() - startedAt },
     });
+    return { offline: false };
   } catch (error) {
     emitStep({
       onProgress: args.onProgress,
@@ -421,6 +422,7 @@ export async function fetchRemoteBaseBranch(args: {
       text: `Using the last fetched ${args.baseBranch} (${fallbackCommit}); it may be out of date`,
       status: "completed",
     });
+    return { offline: true };
   }
 }
 
@@ -528,7 +530,6 @@ async function refreshWorktreeIndex(
 }
 
 async function finishWorktreeSetup(args: CreateWorktreeArgs): Promise<void> {
-  await refreshWorktreeIndex(args.targetPath, args.signal);
   if (args.role === "workspace") {
     emitCwd({
       onProgress: args.onProgress,
@@ -543,12 +544,15 @@ async function finishWorktreeSetup(args: CreateWorktreeArgs): Promise<void> {
       status: "completed",
     });
   }
-  await copyIncludedFiles({
-    sourcePath: args.sourcePath,
-    targetPath: args.targetPath,
-    onProgress: args.onProgress,
-    signal: args.signal,
-  });
+  await Promise.all([
+    refreshWorktreeIndex(args.targetPath, args.signal),
+    copyIncludedFiles({
+      sourcePath: args.sourcePath,
+      targetPath: args.targetPath,
+      onProgress: args.onProgress,
+      signal: args.signal,
+    }),
+  ]);
   await fs.writeFile(
     args.completionPath,
     `${args.branchName ?? DETACHED_COMPLETION}\n`,

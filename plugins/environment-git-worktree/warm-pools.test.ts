@@ -66,7 +66,8 @@ async function setup(args: {
     | { status: "busy" }
     | { status: "timed-out" };
   remoteBase?: { ref: string; commit: string; offline: boolean } | null;
-  baseCommit?: string;
+  baseCommit?: string | (() => string);
+  refreshOffline?: boolean;
   offBase?: string[];
   branches?: Record<string, string>;
   restore?: (call: ExperimentalFakeHostRpcCall) => unknown;
@@ -114,10 +115,15 @@ async function setup(args: {
         const refresh = args.refresh?.();
         if (refresh !== undefined) return refresh;
         const input = call.input as { memberPaths: string[] };
+        const commit =
+          typeof args.baseCommit === "function"
+            ? args.baseCommit()
+            : (args.baseCommit ?? "base");
         return {
           status: "refreshed",
           ref: "origin/main",
-          commit: args.baseCommit ?? "base",
+          commit,
+          offline: args.refreshOffline ?? false,
           members: input.memberPaths.map((path) => ({
             path,
             head: args.offBase?.includes(path) ? "diverged" : "base",
@@ -873,6 +879,8 @@ describe("warm worktree handoff", () => {
 
   it("only builds fresh worktrees for named bases", async () => {
     const fixture = await setup({ members: [READY] });
+    await fixture.resize(1);
+    fixture.hostCalls.length = 0;
     await fixture.provider.create({
       ...fixture.context("env_thread", "bb/named-thr_3"),
       inputs: { branch: { kind: "named", name: "release" }, folders: [] },
@@ -880,6 +888,242 @@ describe("warm worktree handoff", () => {
     expect(fixture.hostCalls.map((call) => call.method)).toEqual([
       "create",
       "nameBranch",
+    ]);
+    await fixture.harness.lifecycle.dispose();
+  });
+
+  it("reuses a fresh cached remote base within the TTL without reading the remote again, and refreshes in the background", async () => {
+    let commit = "1111111111111111";
+    const second: Member = {
+      ...READY,
+      id: "env_second",
+      path: "/worktrees/env_second-1/bb",
+      branchName: "bb/env_second",
+      createdAt: READY.createdAt + 1,
+    };
+    const fixture = await setup({
+      members: [READY, second],
+      size: 2,
+      baseCommit: () => commit,
+      check: (call) => ({
+        status: "usable",
+        head:
+          (call.input as { base: { commit: string } | null }).base?.commit ??
+          "base",
+      }),
+    });
+    await fixture.resize(2);
+    commit = "2222222222222222";
+    const refreshCountBefore = fixture.hostCalls.filter(
+      (call) => call.method === "refreshPoolBase",
+    ).length;
+
+    const firstResult = await fixture.provider.create(
+      fixture.context("env_first", "bb/first-thr_1"),
+    );
+    expect(firstResult).toMatchObject({ status: "created", path: READY.path });
+    expect(fixture.remoteReads()).toBe(0);
+    const firstClaim = fixture.hostCalls.find(
+      (call) => call.method === "claimPoolMember",
+    );
+    expect(firstClaim?.input).toMatchObject({
+      base: { ref: "origin/main", commit: "1111111111111111", offline: false },
+    });
+
+    await vi.waitFor(() => {
+      const refreshes = fixture.hostCalls.filter(
+        (call) => call.method === "refreshPoolBase",
+      );
+      expect(refreshes.length).toBeGreaterThan(refreshCountBefore);
+      expect(refreshes.at(-1)?.input).toEqual({
+        sourcePath: SOURCE_PATH,
+        memberPaths: [],
+      });
+    });
+
+    const secondResult = await fixture.provider.create(
+      fixture.context("env_second_thread", "bb/second-thr_2"),
+    );
+    expect(secondResult).toMatchObject({
+      status: "created",
+      path: second.path,
+    });
+    expect(fixture.remoteReads()).toBe(0);
+    const claims = fixture.hostCalls.filter(
+      (call) => call.method === "claimPoolMember",
+    );
+    expect(claims[1]?.input).toMatchObject({
+      base: { ref: "origin/main", commit: "2222222222222222", offline: false },
+    });
+    await fixture.harness.lifecycle.dispose();
+  });
+
+  it("reuses a cached folder remote base within the TTL and refreshes both repositories in the background", async () => {
+    const fixture = await setup({
+      members: [WARM_WITH_API],
+      folders: ["/code/api"],
+      baseCommit: "aaaaaaaaaaaaaaaa",
+      check: () => ({ status: "usable", head: "aaaaaaaaaaaaaaaa" }),
+    });
+    await fixture.resize(1);
+    const refreshesBefore = fixture.hostCalls.filter(
+      (call) => call.method === "refreshPoolBase",
+    ).length;
+
+    const result = await fixture.provider.create({
+      ...fixture.context("env_folder_cached", "bb/folders-thr_f"),
+      inputs: { branch: { kind: "default" }, folders: ["/code/api"] },
+    });
+    expect(result).toMatchObject({ status: "created", path: READY.path });
+    expect(fixture.remoteReads()).toBe(0);
+    expect(
+      fixture.hostCalls
+        .filter((call) => call.method === "claimPoolMember")
+        .map((call) => call.input),
+    ).toEqual([
+      {
+        sourcePath: SOURCE_PATH,
+        path: READY.path,
+        placeholder: READY.branchName,
+        base: {
+          ref: "origin/main",
+          commit: "aaaaaaaaaaaaaaaa",
+          offline: false,
+        },
+        checkTimeoutMs: 15_000,
+      },
+      {
+        sourcePath: "/code/api",
+        path: "/worktrees/env_warm-1/api",
+        placeholder: READY.branchName,
+        base: {
+          ref: "origin/main",
+          commit: "aaaaaaaaaaaaaaaa",
+          offline: false,
+        },
+        checkTimeoutMs: 15_000,
+      },
+    ]);
+    await vi.waitFor(() => {
+      const bgRefreshes = fixture.hostCalls
+        .filter((call) => call.method === "refreshPoolBase")
+        .slice(refreshesBefore)
+        .map((call) => call.input);
+      expect(bgRefreshes).toEqual(
+        expect.arrayContaining([
+          { sourcePath: SOURCE_PATH, memberPaths: [] },
+          { sourcePath: "/code/api", memberPaths: [] },
+        ]),
+      );
+    });
+    await fixture.harness.lifecycle.dispose();
+  });
+
+  it("refreshes from the remote again once the cached base TTL expires", async () => {
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const second: Member = {
+        ...READY,
+        id: "env_second",
+        path: "/worktrees/env_second-1/bb",
+        branchName: "bb/env_second",
+        createdAt: now - 2_000,
+      };
+      const fixture = await setup({
+        members: [{ ...READY, createdAt: now - 3_000 }, second],
+        size: 2,
+        baseCommit: "1111111111111111",
+        remoteBase: {
+          ref: "origin/main",
+          commit: "2222222222222222",
+          offline: false,
+        },
+        check: (call) => ({
+          status: "usable",
+          head:
+            (call.input as { base: { commit: string } | null }).base?.commit ??
+            "2222222222222222",
+        }),
+      });
+      await fixture.resize(2);
+
+      now += 61_000;
+      const afterExpiry = await fixture.provider.create(
+        fixture.context("env_expired", "bb/expired-thr_1"),
+      );
+      expect(afterExpiry).toMatchObject({
+        status: "created",
+        path: READY.path,
+      });
+      expect(fixture.remoteReads()).toBe(1);
+      const claimsAfterFirst = fixture.hostCalls.filter(
+        (call) => call.method === "claimPoolMember",
+      );
+      expect(claimsAfterFirst[0]?.input).toMatchObject({ base: null });
+
+      now += 5_000;
+      const withinRefreshedTtl = await fixture.provider.create(
+        fixture.context("env_reused", "bb/reused-thr_2"),
+      );
+      expect(withinRefreshedTtl).toMatchObject({
+        status: "created",
+        path: second.path,
+      });
+      expect(fixture.remoteReads()).toBe(1);
+      const claimsAfterSecond = fixture.hostCalls.filter(
+        (call) => call.method === "claimPoolMember",
+      );
+      expect(claimsAfterSecond[1]?.input).toMatchObject({
+        base: {
+          ref: "origin/main",
+          commit: "2222222222222222",
+          offline: false,
+        },
+      });
+      await fixture.harness.lifecycle.dispose();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("rejects a stale pool member against the cached base commit without hitting the remote", async () => {
+    const fixture = await setup({
+      members: [READY],
+      baseCommit: "rewritten_commit",
+      check: (call) =>
+        (call.input as { base: { commit: string } | null }).base?.commit ===
+        "rewritten_commit"
+          ? { status: "refused", reason: "it is not on origin/main" }
+          : { status: "usable", head: "base" },
+    });
+    await fixture.resize(1);
+
+    const result = await fixture.provider.create(
+      fixture.context("env_stale_check", "bb/stale-thr_s"),
+    );
+    expect(result).toMatchObject({ path: "/worktrees/cold/bb" });
+    expect(fixture.remoteReads()).toBe(0);
+    expect(fixture.deleted).toEqual([READY.id]);
+    await fixture.harness.lifecycle.dispose();
+  });
+
+  it("propagates offline status from a cached reconcile refresh during handoff", async () => {
+    const fixture = await setup({
+      members: [READY],
+      baseCommit: "0123456789abcdef",
+      refreshOffline: true,
+      check: () => ({ status: "usable", head: "0123456789abcdef" }),
+    });
+    await fixture.resize(1);
+
+    const result = await fixture.provider.create(
+      fixture.context("env_offline_cached", "bb/offline-cached-thr_o"),
+    );
+    expect(result).toMatchObject({ status: "created", path: READY.path });
+    expect(fixture.remoteReads()).toBe(0);
+    expect(fixture.steps).toEqual([
+      "Using a warm worktree at the last fetched origin/main (0123456); it may be out of date",
     ]);
     await fixture.harness.lifecycle.dispose();
   });

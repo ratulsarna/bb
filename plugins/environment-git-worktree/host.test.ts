@@ -1890,6 +1890,7 @@ describe("warm worktree handoff", () => {
       status: "refreshed",
       ref: "origin/main",
       commit: upstream,
+      offline: false,
       members: [{ path, head: upstream, branch: "bb/env_warm", onBase: true }],
     });
   });
@@ -2111,5 +2112,70 @@ describe("warm worktree handoff", () => {
       await harness.experimental_call("claimPoolMember", claim(base(head))),
     ).toEqual({ status: "busy", base: base(head) });
     expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  it("skips git ls-remote when given a cached base, advances to a newer local origin ref, and still rejects a rewritten base", async ({
+    onTestFinished,
+  }) => {
+    const { sourcePath, clone, harness, path, head, base, claim } =
+      await warmWorktree(onTestFinished);
+    const runGit = hostGit.runGit;
+    let lsRemoteCalls = 0;
+    const gitSpy = vi
+      .spyOn(hostGit, "runGit")
+      .mockImplementation((args, options) => {
+        if (args[0] === "ls-remote") lsRemoteCalls += 1;
+        return runGit(args, options);
+      });
+    onTestFinished(() => gitSpy.mockRestore());
+
+    expect(
+      await harness.experimental_call("claimPoolMember", claim(base(head))),
+    ).toEqual({ status: "usable", base: base(head), head });
+    expect(lsRemoteCalls).toBe(0);
+
+    const upstream = await commitIn(sourcePath, "local-fetched.txt");
+    await git(clone, "fetch", "--quiet", "origin");
+    expect(
+      await harness.experimental_call("claimPoolMember", claim(base(head))),
+    ).toEqual({ status: "usable", base: base(upstream), head });
+    expect(lsRemoteCalls).toBe(0);
+    expect((await git(path, "rev-parse", "HEAD")).trim()).toBe(upstream);
+
+    await git(sourcePath, "checkout", "--orphan", "rewritten-cached");
+    const rewritten = await commitIn(sourcePath, "rewritten-cached.txt");
+    await git(sourcePath, "branch", "-f", "main", rewritten);
+    await git(sourcePath, "checkout", "main");
+    await git(clone, "fetch", "--quiet", "origin");
+    expect(
+      await harness.experimental_call(
+        "claimPoolMember",
+        claim(base(rewritten)),
+      ),
+    ).toEqual({
+      status: "refused",
+      base: base(rewritten),
+      reason: "it is not on origin/main",
+    });
+    expect(lsRemoteCalls).toBe(0);
+  });
+
+  it("reports offline from refreshPoolBase when the remote cannot be reached", async ({
+    onTestFinished,
+  }) => {
+    const { clone, harness, path, head } = await warmWorktree(onTestFinished);
+    await git(clone, "remote", "set-url", "origin", `${clone}-missing`);
+    expect(
+      await harness.experimental_call("refreshPoolBase", {
+        sourcePath: clone,
+        memberPaths: [path],
+      }),
+    ).toEqual({
+      status: "refreshed",
+      ref: "origin/main",
+      commit: head,
+      offline: true,
+      members: [{ path, head, branch: "bb/env_warm", onBase: true }],
+    });
   });
 });

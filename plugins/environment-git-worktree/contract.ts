@@ -158,6 +158,7 @@ export const worktreeHostContract = defineRpcContract({
           status: z.literal("refreshed"),
           ref: z.string().min(1).nullable(),
           commit: z.string().min(1).nullable(),
+          offline: z.boolean(),
           members: z.array(
             z
               .object({

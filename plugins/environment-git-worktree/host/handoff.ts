@@ -39,11 +39,27 @@ async function readCommit(
   return result.exitCode === 0 && commit !== "" ? commit : null;
 }
 
+async function readPlaceholderHead(
+  cwd: string,
+  signal: AbortSignal | undefined,
+): Promise<{ head: string; branch: string } | null> {
+  const result = await runGit(
+    ["rev-parse", "HEAD^{commit}", "--symbolic-full-name", "HEAD"],
+    { cwd, allowFailure: true, ...signalOption(signal) },
+  );
+  if (result.exitCode !== 0) return null;
+  const [head = "", fullRef = ""] = result.stdout.trim().split("\n");
+  if (!/^[0-9a-f]{40,64}$/.test(head) || !fullRef.startsWith("refs/heads/"))
+    return null;
+  return { head, branch: fullRef.slice("refs/heads/".length) };
+}
+
 export type DefaultBaseState =
   | {
       status: "refreshed";
       ref: string | null;
       commit: string | null;
+      offline: boolean;
       members: {
         path: string;
         head: string | null;
@@ -79,14 +95,16 @@ export async function refreshDefaultBase(args: {
   const base = await resolveWorktreeBaseBranch(args.sourcePath, {
     kind: "default",
   });
+  let offline = false;
   if (base !== null) {
-    await fetchRemoteBaseBranch({
+    const fetched = await fetchRemoteBaseBranch({
       sourcePath: args.sourcePath,
       baseBranch: base.ref,
       fetchFailureFallback: base.fetchFailureFallback,
       onProgress: undefined,
       signal: args.signal,
     });
+    offline = fetched.offline;
   }
   const commit =
     base === null
@@ -96,6 +114,7 @@ export async function refreshDefaultBase(args: {
     status: "refreshed",
     ref: base?.ref ?? null,
     commit,
+    offline,
     members: await Promise.all(
       args.memberPaths.map(async (path) => {
         const head = await readCommit(path, "HEAD", args.signal).catch(
@@ -238,9 +257,14 @@ async function checkPoolMember(args: {
   placeholder: string;
   baseBranch: string;
   baseCommit: string;
+  baseCommitKnownLocal: boolean;
+  commonDir: string | undefined;
   signal: AbortSignal | undefined;
 }): Promise<PoolMemberCheck> {
-  if ((await readCommit(args.path, args.baseCommit, args.signal)) === null) {
+  if (
+    !args.baseCommitKnownLocal &&
+    (await readCommit(args.path, args.baseCommit, args.signal)) === null
+  ) {
     const base = await resolveWorktreeBaseBranch(args.sourcePath, {
       kind: "default",
     });
@@ -258,24 +282,33 @@ async function checkPoolMember(args: {
         reason: `${args.baseBranch} is not at the commit the remote reported`,
       };
   }
+  const commonDir =
+    args.commonDir ??
+    (await getGitCommonDir(args.path, signalOption(args.signal)));
   let locked = false;
   try {
     return await withGitRefMutationLock(
-      await getGitCommonDir(args.path),
+      commonDir,
       async (): Promise<PoolMemberCheck> => {
         locked = true;
-        const placeholder = await restorePlaceholderUnlocked({
-          sourcePath: args.sourcePath,
-          path: args.path,
-          placeholder: args.placeholder,
-          signal: args.signal,
-        });
-        if (placeholder.status === "used")
-          return {
-            status: "refused",
-            reason: `it was used on ${placeholder.branch ?? "a detached HEAD"}`,
-          };
-        const head = await readCommit(args.path, "HEAD", args.signal);
+        const quick = await readPlaceholderHead(args.path, args.signal);
+        let head: string | null;
+        if (quick !== null && quick.branch === args.placeholder) {
+          head = quick.head;
+        } else {
+          const placeholder = await restorePlaceholderUnlocked({
+            sourcePath: args.sourcePath,
+            path: args.path,
+            placeholder: args.placeholder,
+            signal: args.signal,
+          });
+          if (placeholder.status === "used")
+            return {
+              status: "refused",
+              reason: `it was used on ${placeholder.branch ?? "a detached HEAD"}`,
+            };
+          head = await readCommit(args.path, "HEAD", args.signal);
+        }
         if (head === null)
           return { status: "refused", reason: "the worktree has no commit" };
         if (
@@ -320,6 +353,8 @@ export async function claimPoolMember(args: {
   let base = args.base;
   let checked;
   try {
+    let baseCommitKnownLocal = false;
+    let commonDir: string | undefined;
     if (base === null) {
       try {
         base = await readRemoteBase({
@@ -330,6 +365,26 @@ export async function claimPoolMember(args: {
         if (checkSignal.aborted) throw error;
         return { status: "base-unavailable", reason: errorText(error) };
       }
+    } else {
+      const [localCommit, resolvedCommonDir] = await Promise.all([
+        readCommit(args.sourcePath, base.ref, checkSignal),
+        getGitCommonDir(args.path, signalOption(checkSignal)),
+      ]);
+      commonDir = resolvedCommonDir;
+      if (localCommit === base.commit) {
+        baseCommitKnownLocal = true;
+      } else if (
+        localCommit !== null &&
+        (await isAncestor(
+          args.sourcePath,
+          base.commit,
+          localCommit,
+          checkSignal,
+        ))
+      ) {
+        base = { ...base, commit: localCommit };
+        baseCommitKnownLocal = true;
+      }
     }
     if (base === null) return { status: "no-base" };
     checked = await checkPoolMember({
@@ -338,6 +393,8 @@ export async function claimPoolMember(args: {
       placeholder: args.placeholder,
       baseBranch: base.ref,
       baseCommit: base.commit,
+      baseCommitKnownLocal,
+      commonDir,
       signal: checkSignal,
     });
   } catch (error) {
