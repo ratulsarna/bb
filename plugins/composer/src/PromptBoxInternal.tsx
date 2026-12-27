@@ -32,6 +32,7 @@ import type { EditorView } from "@tiptap/pm/view";
 import { useEditor, type Editor } from "@tiptap/react";
 import { nanoid } from "nanoid";
 import {
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -1005,7 +1006,65 @@ function isIPadHardwareEnterCandidate(event: KeyboardEvent): boolean {
   );
 }
 
-export function PromptBoxInternal({
+const PromptBoxDraftBridge = memo(function PromptBoxDraftBridge({
+  onDraftSnapshot,
+}: {
+  onDraftSnapshot: (draft: ComposerDraftSnapshot) => void;
+}) {
+  const composer = useComposer();
+  const draft = composer.draft;
+  useLayoutEffect(() => {
+    onDraftSnapshot(draft);
+  }, [draft, onDraftSnapshot]);
+  return null;
+});
+
+function PromptBoxInitialDraftReader({
+  onReady,
+}: {
+  onReady: (draft: ComposerDraftSnapshot) => void;
+}) {
+  const composer = useComposer();
+  const draft = composer.draft;
+  useLayoutEffect(() => {
+    onReady(draft);
+  }, [draft, onReady]);
+  return null;
+}
+
+function readInitialRendererDraft(
+  renderer: object,
+): ComposerDraftSnapshot | null {
+  const candidate: unknown = Reflect.get(renderer, "initialDraft");
+  if (
+    typeof candidate !== "object" ||
+    candidate === null ||
+    !("text" in candidate) ||
+    !("mentions" in candidate) ||
+    !("attachments" in candidate) ||
+    typeof candidate.text !== "string" ||
+    !Array.isArray(candidate.mentions) ||
+    !Array.isArray(candidate.attachments)
+  ) {
+    return null;
+  }
+  return candidate as ComposerDraftSnapshot;
+}
+
+export function PromptBoxInternal(props: ExperimentalComposerInput) {
+  const renderer = useComposerRenderer();
+  const [initialDraft, setInitialDraft] =
+    useState<ComposerDraftSnapshot | null>(
+      () => props.history?.currentDraft ?? readInitialRendererDraft(renderer),
+    );
+  if (initialDraft === null) {
+    return <PromptBoxInitialDraftReader onReady={setInitialDraft} />;
+  }
+  return <PromptBoxInternalEditor {...props} initialDraft={initialDraft} />;
+}
+
+function PromptBoxInternalEditor({
+  initialDraft,
   id,
   onEscape,
   placeholder = "Ask anything. @ to mention files, folders, or sections",
@@ -1027,16 +1086,20 @@ export function PromptBoxInternal({
   compact,
   history,
   voice,
-}: ExperimentalComposerInput) {
+}: ExperimentalComposerInput & { initialDraft: ComposerDraftSnapshot }) {
   const compactWhen = compact?.when ?? null;
   const compactPlaceholder = compact?.placeholder;
   const renderer = useComposerRenderer();
   const rendererRef = useRef(renderer);
   rendererRef.current = renderer;
   const composer = useComposer();
-  const composerDraft = composer.draft;
-  const value = composerDraft.text;
-  const mentionRanges = composerDraft.mentions;
+  const initialValueText = initialDraft.text;
+  const initialValueMentions = initialDraft.mentions;
+  const [hasText, setHasText] = useState(
+    () => initialValueText.trim().length > 0,
+  );
+  const hasTextRef = useRef(hasText);
+  const [voiceSubmitVersion, setVoiceSubmitVersion] = useState(0);
   const onChange = useCallback(
     (text: string, mentions: readonly ComposerMention[]) => {
       composer.replace({ text, mentions });
@@ -1134,8 +1197,9 @@ export function PromptBoxInternal({
   const promptActionFocusFrameRef = useRef<number | null>(null);
   const pendingFocusEndRef = useRef(false);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
-  const valueRef = useRef(value);
-  const mentionRangesRef = useRef<readonly ComposerMention[]>(mentionRanges);
+  const valueRef = useRef(initialValueText);
+  const mentionRangesRef =
+    useRef<readonly ComposerMention[]>(initialValueMentions);
   const placeholderRef = useRef(placeholder);
   const skipEditorChangeRef = useRef(false);
   const lastSyncedEditorValueRef = useRef<PromptEditorValueKey | null>(null);
@@ -1345,9 +1409,7 @@ export function PromptBoxInternal({
   const showCompactLayout =
     compact?.when === "always" &&
     (!showVoiceActionGroup ||
-      (value.trim().length === 0 &&
-        attachments.length === 0 &&
-        !pendingUploads?.length));
+      (!hasText && attachments.length === 0 && !pendingUploads?.length));
   const effectivePlaceholder = showCompactLayout
     ? compact.placeholder
     : placeholder;
@@ -1716,14 +1778,14 @@ export function PromptBoxInternal({
 
   const initialEditorContent = useMemo(() => {
     const initialValue: PromptEditorValueKey = {
-      text: value,
-      mentions: mentionRanges,
+      text: initialValueText,
+      mentions: initialValueMentions,
     };
     return {
       value: initialValue,
       content: promptEditorContentFromValue(initialValue),
     };
-    // oxlint-disable-next-line react/exhaustive-deps -- value/mentionRanges are read once per editor instance on purpose (see above).
+    // oxlint-disable-next-line react/exhaustive-deps -- initial draft is read once per editor instance on purpose.
   }, []);
 
   const editor = useEditor(
@@ -2038,6 +2100,8 @@ export function PromptBoxInternal({
         }
         const nextValue = promptEditorValueFromDoc(updatedEditor.state.doc);
         lastSyncedEditorValueRef.current = nextValue;
+        valueRef.current = nextValue.text;
+        mentionRangesRef.current = nextValue.mentions;
         onChangeRef.current(nextValue.text, nextValue.mentions);
         syncTriggerStateRef.current(updatedEditor);
         if (transaction.getMeta("uiEvent") !== undefined) {
@@ -2138,58 +2202,66 @@ export function PromptBoxInternal({
     isPointerCoarse,
   ]);
 
-  useEffect(() => {
-    mentionRangesRef.current = mentionRanges;
-  }, [mentionRanges]);
+  const syncEditorToDraft = useCallback(
+    (targetEditor: Editor | null, nextValue: PromptEditorValueKey) => {
+      if (!targetEditor || targetEditor.isDestroyed) return;
+      if (
+        arePromptEditorValuesEqual(lastSyncedEditorValueRef.current, nextValue)
+      ) {
+        return;
+      }
 
-  useEffect(() => {
-    valueRef.current = value;
-  }, [value]);
+      dismissedTriggerRef.current = null;
+      triggerKeyRef.current = "";
+
+      try {
+        skipEditorChangeRef.current = true;
+        cancelPromptThreadLinkPaste(targetEditor);
+        targetEditor.commands.setContent(
+          promptEditorContentFromValue(nextValue),
+        );
+        lastSyncedEditorValueRef.current = nextValue;
+      } finally {
+        skipEditorChangeRef.current = false;
+      }
+      syncTriggerState(targetEditor);
+      scheduleRevealEditorSelection();
+    },
+    [scheduleRevealEditorSelection, syncTriggerState],
+  );
 
   useLayoutEffect(() => {
     if (!editor) return;
-    const nextValue = {
-      text: value,
-      mentions: mentionRanges,
-    };
-    if (
-      arePromptEditorValuesEqual(lastSyncedEditorValueRef.current, nextValue)
-    ) {
-      return;
-    }
-
-    dismissedTriggerRef.current = null;
-    triggerKeyRef.current = "";
-
-    try {
-      skipEditorChangeRef.current = true;
-      cancelPromptThreadLinkPaste(editor);
-      editor.commands.setContent(promptEditorContentFromValue(nextValue));
-      lastSyncedEditorValueRef.current = nextValue;
-    } finally {
-      skipEditorChangeRef.current = false;
-    }
-    syncTriggerState(editor);
-    scheduleRevealEditorSelection();
-  }, [
-    editor,
-    mentionRanges,
-    scheduleRevealEditorSelection,
-    syncTriggerState,
-    value,
-  ]);
+    syncEditorToDraft(editor, {
+      text: valueRef.current,
+      mentions: mentionRangesRef.current,
+    });
+  }, [editor, syncEditorToDraft]);
 
   useLayoutEffect(() => {
     scheduleRevealEditorSelection();
   }, [minHeight, scheduleRevealEditorSelection]);
 
+  const historySessionRef = useRef<{
+    activeHistoryIndex: number | null;
+    recalledHistoryDraft: ComposerDraftSnapshot | null;
+  }>({ activeHistoryIndex, recalledHistoryDraft });
+
   const resetHistorySession = useCallback(() => {
+    historySessionRef.current = {
+      activeHistoryIndex: null,
+      recalledHistoryDraft: null,
+    };
     if (!hasActiveHistorySessionRef.current) return;
     hasActiveHistorySessionRef.current = false;
     setActiveHistoryIndex(null);
     setTemporaryHistoryDraft(null);
     setRecalledHistoryDraft(null);
   }, []);
+
+  useLayoutEffect(() => {
+    historySessionRef.current = { activeHistoryIndex, recalledHistoryDraft };
+  }, [activeHistoryIndex, recalledHistoryDraft]);
 
   useEffect(() => {
     if (!history) {
@@ -2276,9 +2348,8 @@ export function PromptBoxInternal({
     return cleanup;
   }, [compactWhen, showCompactLayout]);
 
-  const trimmedValue = value.trim();
   const hasAttachments = attachments.length > 0;
-  const hasSubmittableInput = trimmedValue.length > 0 || hasAttachments;
+  const hasSubmittableInput = hasText || hasAttachments;
 
   const activeTriggerKind = activeTrigger?.kind ?? null;
   const orderedCommandSuggestions = useMemo(
@@ -2950,19 +3021,66 @@ export function PromptBoxInternal({
   const submitPrompt = useCallback(() => {
     const shouldBlurAfterSubmit = blurAfterPointerSubmitRef.current;
     blurAfterPointerSubmitRef.current = false;
-    if (!canPrimarySubmit) return;
+    const liveHasInput =
+      valueRef.current.trim().length > 0 ||
+      attachmentItemsRef.current.length > 0;
+    const canRunPrimary =
+      primarySubmitAction !== null &&
+      (!primarySubmitAction.requiresInput || liveHasInput) &&
+      !isAttaching &&
+      !isSubmitting &&
+      !submitDisabled &&
+      !showVoiceActionGroup;
+    if (!canRunPrimary) return;
     dispatchSubmit();
     if (shouldBlurAfterSubmit) {
       blurPromptEditor(editorRef.current);
     }
-  }, [canPrimarySubmit, dispatchSubmit]);
+  }, [
+    dispatchSubmit,
+    isAttaching,
+    isSubmitting,
+    primarySubmitAction,
+    showVoiceActionGroup,
+    submitDisabled,
+  ]);
 
   useLayoutEffect(() => {
     const baseline = voiceSubmitBaselineRef.current;
-    if (baseline === null || value === baseline) return;
+    if (baseline === null || valueRef.current === baseline) return;
     voiceSubmitBaselineRef.current = null;
     if (canSubmitVoiceTranscript) dispatchSubmit();
-  }, [value, canSubmitVoiceTranscript, dispatchSubmit]);
+  }, [voiceSubmitVersion, canSubmitVoiceTranscript, dispatchSubmit]);
+
+  const handleDraftSnapshot = useCallback(
+    (draft: ComposerDraftSnapshot) => {
+      valueRef.current = draft.text;
+      mentionRangesRef.current = draft.mentions;
+      const nextHasText = draft.text.trim().length > 0;
+      if (hasTextRef.current !== nextHasText) {
+        hasTextRef.current = nextHasText;
+        setHasText(nextHasText);
+      }
+      const { activeHistoryIndex: historyIdx, recalledHistoryDraft: recalled } =
+        historySessionRef.current;
+      if (
+        historyIdx !== null &&
+        recalled !== null &&
+        !areDraftsEqual(draft, recalled)
+      ) {
+        resetHistorySession();
+      }
+      syncEditorToDraft(editorRef.current, {
+        text: draft.text,
+        mentions: draft.mentions,
+      });
+      const baseline = voiceSubmitBaselineRef.current;
+      if (baseline !== null && draft.text !== baseline) {
+        setVoiceSubmitVersion((version) => version + 1);
+      }
+    },
+    [resetHistorySession, syncEditorToDraft],
+  );
 
   const handleSubmitClick = useCallback(
     (event: ReactMouseEvent<HTMLButtonElement>) => {
@@ -3018,10 +3136,27 @@ export function PromptBoxInternal({
   );
 
   const submitModifierPrompt = useCallback(() => {
-    if (!canModifierSubmit || !onModifierSubmit) return;
+    const liveHasInput =
+      valueRef.current.trim().length > 0 ||
+      attachmentItemsRef.current.length > 0;
+    const canRunModifier =
+      modifierSubmitAction !== null &&
+      (!modifierSubmitAction.requiresInput || liveHasInput) &&
+      !isAttaching &&
+      !isSubmitting &&
+      !submitDisabled &&
+      !showVoiceActionGroup;
+    if (!canRunModifier || !onModifierSubmit) return;
     if (editorRef.current) cancelPromptThreadLinkPaste(editorRef.current);
     onModifierSubmit();
-  }, [canModifierSubmit, onModifierSubmit]);
+  }, [
+    isAttaching,
+    isSubmitting,
+    modifierSubmitAction,
+    onModifierSubmit,
+    showVoiceActionGroup,
+    submitDisabled,
+  ]);
 
   const applyHistoryDraft = useCallback(
     (draft: ComposerDraftSnapshot) => {
@@ -3189,8 +3324,12 @@ export function PromptBoxInternal({
           if (activeHistoryIndex === null) {
             setTemporaryHistoryDraft(history.currentDraft);
           }
-          setActiveHistoryIndex(nextHistoryIndex);
           const nextDraft = history.entries[nextHistoryIndex];
+          historySessionRef.current = {
+            activeHistoryIndex: nextHistoryIndex,
+            recalledHistoryDraft: nextDraft,
+          };
+          setActiveHistoryIndex(nextHistoryIndex);
           setRecalledHistoryDraft(nextDraft);
           applyHistoryDraft(nextDraft);
           return true;
@@ -3203,16 +3342,21 @@ export function PromptBoxInternal({
         ) {
           event.preventDefault();
           if (activeHistoryIndex === 0) {
-            if (temporaryHistoryDraft) {
-              applyHistoryDraft(temporaryHistoryDraft);
-            }
+            const restoredDraft = temporaryHistoryDraft;
             resetHistorySession();
+            if (restoredDraft) {
+              applyHistoryDraft(restoredDraft);
+            }
             return true;
           }
 
           const nextHistoryIndex = activeHistoryIndex - 1;
-          setActiveHistoryIndex(nextHistoryIndex);
           const nextDraft = history.entries[nextHistoryIndex];
+          historySessionRef.current = {
+            activeHistoryIndex: nextHistoryIndex,
+            recalledHistoryDraft: nextDraft,
+          };
+          setActiveHistoryIndex(nextHistoryIndex);
           setRecalledHistoryDraft(nextDraft);
           applyHistoryDraft(nextDraft);
           return true;
@@ -3328,6 +3472,7 @@ export function PromptBoxInternal({
         showCompactLayout && "overflow-hidden",
       )}
     >
+      <PromptBoxDraftBridge onDraftSnapshot={handleDraftSnapshot} />
       <input
         ref={attachmentInputRef}
         type="file"

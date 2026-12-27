@@ -365,12 +365,11 @@ export function ThreadContextCard() {
   return (
     <>
       <span ref={probeRef} aria-hidden className="hidden" />
-      {state.layout !== "banner" ? (
+      {state.layout !== "banner" && pinned ? (
         <div
           role="group"
           aria-label="Thread context"
           data-thread-context-card=""
-          hidden={!pinned}
           className={cn(
             "pointer-events-auto max-h-[min(36rem,calc(100%-1.5rem))] w-72 shrink-0",
             CARD_CLASS,

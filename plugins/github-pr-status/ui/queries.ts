@@ -5,7 +5,12 @@ import {
   type PullRequest,
   type PullRequestMergeMethod,
 } from "../contract";
-import { useRefetchOnShowAndFocus } from "./refetch-on-show";
+import {
+  clearRefreshOnShowCooldown,
+  DEFAULT_REFRESH_ON_SHOW_COOLDOWN_MS,
+  shouldRunRefreshOnShow,
+  useRefetchOnShowAndFocus,
+} from "./refetch-on-show";
 import {
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   experimental_useRpcMutation as useRpcMutation,
@@ -39,8 +44,14 @@ export function useEnvironmentPullRequest(
     loaded: row !== undefined,
     refetch: query.refetch,
     refreshOnShow: () => {
-      if (shown !== null)
-        refresh.mutate({ environmentId: shown }).catch(() => {});
+      if (
+        shown !== null &&
+        shouldRunRefreshOnShow(shown, DEFAULT_REFRESH_ON_SHOW_COOLDOWN_MS)
+      ) {
+        refresh.mutate({ environmentId: shown }).catch(() => {
+          clearRefreshOnShowCooldown(shown);
+        });
+      }
     },
   });
 
@@ -78,7 +89,16 @@ function useEnvironmentPullRequests(
     refetch: query.refetch,
     refreshOnShow: () => {
       for (const environmentId of environmentIds) {
-        refresh.mutate({ environmentId }).catch(() => {});
+        if (
+          shouldRunRefreshOnShow(
+            environmentId,
+            DEFAULT_REFRESH_ON_SHOW_COOLDOWN_MS,
+          )
+        ) {
+          refresh.mutate({ environmentId }).catch(() => {
+            clearRefreshOnShowCooldown(environmentId);
+          });
+        }
       }
     },
   });
@@ -179,17 +199,26 @@ export function usePullRequestActions(environmentId: string) {
   return {
     isPending: markReady.isPending || markDraft.isPending || merge.isPending,
     mergeMethod,
-    markReady: () =>
-      runWithToast(
+    markReady: () => {
+      clearRefreshOnShowCooldown(environmentId);
+      return runWithToast(
         { loading: "Marking pull request ready", ...UPDATE_FAILURE },
         () => markReady.mutate({ environmentId }),
-      ),
-    markDraft: () =>
-      runWithToast(
+      ).finally(() => {
+        clearRefreshOnShowCooldown(environmentId);
+      });
+    },
+    markDraft: () => {
+      clearRefreshOnShowCooldown(environmentId);
+      return runWithToast(
         { loading: "Converting pull request to draft", ...UPDATE_FAILURE },
         () => markDraft.mutate({ environmentId }),
-      ),
+      ).finally(() => {
+        clearRefreshOnShowCooldown(environmentId);
+      });
+    },
     merge: (method: PullRequestMergeMethod) => {
+      clearRefreshOnShowCooldown(environmentId);
       window.localStorage.setItem(MERGE_METHOD_STORAGE_KEY, method);
       setMergeMethod(method);
       return runWithToast(
@@ -199,7 +228,9 @@ export function usePullRequestActions(environmentId: string) {
           fallback: "Pull request was not merged",
         },
         () => merge.mutate({ environmentId, method }),
-      );
+      ).finally(() => {
+        clearRefreshOnShowCooldown(environmentId);
+      });
     },
   };
 }
