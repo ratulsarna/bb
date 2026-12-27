@@ -34,7 +34,6 @@ import {
   usePluginThreadRowStatuses,
 } from "./plugin-thread-row-status";
 import { useThreadActions } from "@/components/thread/ThreadActionsProvider";
-import { useRetiredSidebarEnvironmentPullRequest } from "./retired-sidebar-pull-request";
 import { useHosts } from "@/hooks/queries/host-queries";
 import { useArchivedThreads, useThreads } from "@/hooks/queries/thread-queries";
 import { useSidebarNavigation } from "@/hooks/queries/sidebar-navigation-query";
@@ -447,7 +446,7 @@ export function useSidebarThreadShortcut(
   return useHostSidebarThreadShortcut(threadId) ?? null;
 }
 
-interface RetiredSidebarThreadPullRequestState {
+export interface RetiredSidebarThreadPullRequestState {
   isLoading: boolean;
   pullRequest: {
     number: number;
@@ -463,37 +462,4 @@ interface RetiredSidebarThreadPullRequestState {
       state: PullRequest["mergeability"]["state"];
     };
   } | null;
-}
-
-export function useSidebarThreadPullRequest(
-  threadId: string,
-): RetiredSidebarThreadPullRequestState {
-  const entry = useSidebarThreadEntry(threadId);
-  const environmentId = entry?.environmentId ?? null;
-  const { isLoading, pullRequest } =
-    useRetiredSidebarEnvironmentPullRequest(environmentId);
-
-  return useMemo<RetiredSidebarThreadPullRequestState>(
-    () => ({
-      isLoading,
-      pullRequest:
-        pullRequest === null
-          ? null
-          : {
-              number: pullRequest.number,
-              title: pullRequest.title,
-              url: pullRequest.url,
-              state: pullRequest.state,
-              attention: pullRequest.attention,
-              experimental_autoMerge: pullRequest.autoMerge,
-              experimental_inMergeQueue: pullRequest.inMergeQueue,
-              experimental_checks: { state: pullRequest.checks.state },
-              experimental_review: { state: pullRequest.review.state },
-              experimental_mergeability: {
-                state: pullRequest.mergeability.state,
-              },
-            },
-    }),
-    [isLoading, pullRequest],
-  );
 }
