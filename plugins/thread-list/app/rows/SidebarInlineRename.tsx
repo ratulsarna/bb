@@ -1,4 +1,12 @@
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react";
 import {
   useInlineRename,
   useRenameController,
@@ -7,8 +15,95 @@ import {
   type RenameController,
   type RenameSession,
 } from "@/components/ui/inline-rename";
-import { InlineRenameEditor } from "@/components/ui/inline-rename-editor";
-import { RenameSessionDialog } from "@/components/ui/rename-session-dialog";
+import type { InlineRenameEditor as InlineRenameEditorType } from "@/components/ui/inline-rename-editor";
+import type { RenameSessionDialog as RenameSessionDialogType } from "@/components/ui/rename-session-dialog";
+
+type RenameEditorComponent = typeof InlineRenameEditorType;
+type RenameDialogComponent = typeof RenameSessionDialogType;
+
+let loadedRenameEditor: RenameEditorComponent | null = null;
+let loadRenameEditorPromise: Promise<RenameEditorComponent> | null = null;
+
+function loadRenameEditor(): Promise<RenameEditorComponent> {
+  if (loadedRenameEditor !== null) return Promise.resolve(loadedRenameEditor);
+  loadRenameEditorPromise ??= import("@/components/ui/inline-rename-editor")
+    .then((mod) => {
+      loadedRenameEditor = mod.InlineRenameEditor;
+      return mod.InlineRenameEditor;
+    })
+    .catch((error: unknown) => {
+      loadRenameEditorPromise = null;
+      throw error;
+    });
+  return loadRenameEditorPromise;
+}
+
+let loadedRenameDialog: RenameDialogComponent | null = null;
+let loadRenameDialogPromise: Promise<RenameDialogComponent> | null = null;
+
+function loadRenameDialog(): Promise<RenameDialogComponent> {
+  if (loadedRenameDialog !== null) return Promise.resolve(loadedRenameDialog);
+  loadRenameDialogPromise ??= import("@/components/ui/rename-session-dialog")
+    .then((mod) => {
+      loadedRenameDialog = mod.RenameSessionDialog;
+      return mod.RenameSessionDialog;
+    })
+    .catch((error: unknown) => {
+      loadRenameDialogPromise = null;
+      throw error;
+    });
+  return loadRenameDialogPromise;
+}
+
+function DeferredInlineRenameEditor(
+  props: Parameters<RenameEditorComponent>[0],
+) {
+  const [Editor, setEditor] = useState<ComponentType<
+    Parameters<RenameEditorComponent>[0]
+  > | null>(() => loadedRenameEditor);
+
+  useEffect(() => {
+    if (Editor !== null) return;
+    let active = true;
+    void loadRenameEditor().then((resolved) => {
+      if (active) setEditor(() => resolved);
+    });
+    return () => {
+      active = false;
+    };
+  }, [Editor]);
+
+  if (Editor === null) return null;
+  return <Editor {...props} />;
+}
+
+function DeferredRenameSessionDialog({
+  controller,
+}: {
+  controller: RenameController;
+}) {
+  const presentation = useRenameSessionValue(
+    controller,
+    (session) => session.presentation,
+  );
+  const [Dialog, setDialog] = useState<RenameDialogComponent | null>(
+    () => loadedRenameDialog,
+  );
+
+  useEffect(() => {
+    if (presentation !== "dialog" || Dialog !== null) return;
+    let active = true;
+    void loadRenameDialog().then((resolved) => {
+      if (active) setDialog(() => resolved);
+    });
+    return () => {
+      active = false;
+    };
+  }, [Dialog, presentation]);
+
+  if (Dialog === null) return null;
+  return <Dialog controller={controller} />;
+}
 
 const SidebarRenameContext = createContext<RenameController | null>(null);
 
@@ -17,7 +112,7 @@ export function SidebarRenameProvider({ children }: { children: ReactNode }) {
   return (
     <SidebarRenameContext.Provider value={controller}>
       {children}
-      <RenameSessionDialog controller={controller} />
+      <DeferredRenameSessionDialog controller={controller} />
     </SidebarRenameContext.Provider>
   );
 }
@@ -46,5 +141,8 @@ export function useSidebarRename(args: InlineRenameArgs) {
   if (!controller) {
     throw new Error("useSidebarRename requires a SidebarRenameProvider");
   }
-  return useInlineRename(args, { controller, Editor: InlineRenameEditor });
+  return useInlineRename(args, {
+    controller,
+    Editor: DeferredInlineRenameEditor,
+  });
 }

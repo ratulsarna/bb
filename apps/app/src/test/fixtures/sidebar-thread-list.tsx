@@ -31,6 +31,7 @@ import {
   setPluginSlotRegistrations,
   type PluginThreadListSlot,
 } from "@/lib/plugin-slots";
+import { settleLazyModules } from "@/test/lazy-modules";
 import { makePluginRegistrationSet } from "@/test/fixtures/plugins";
 import { collectPluginAppRegistrations } from "@get-bb/plugin-sdk/internal/plugin-app-collector";
 
@@ -67,7 +68,10 @@ export function stubPluginRpcFetch(
 
 async function loadPluginAppThreadActions(pluginId: string) {
   installPluginRuntime();
-  const module: { default?: unknown } = await import(
+  const module: {
+    default?: unknown;
+    preloadThreadList?: () => Promise<void>;
+  } = await import(
     /* @vite-ignore */ resolve(
       __dirname,
       `../../../../../plugins/${pluginId}/app.tsx`,
@@ -75,6 +79,9 @@ async function loadPluginAppThreadActions(pluginId: string) {
   );
   if (!isPluginAppDefinition(module.default)) {
     throw new Error(`${pluginId}'s app.tsx exports no plugin app definition`);
+  }
+  if (module.preloadThreadList !== undefined) {
+    await settleLazyModules(module.preloadThreadList());
   }
   const collected = collectPluginAppRegistrations(module.default);
   setPluginSlotRegistrations(

@@ -1,15 +1,53 @@
 import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentType,
+} from "react";
+import {
   definePluginApp,
   type PluginThreadListProps,
 } from "@get-bb/plugin-sdk/app";
-import { CompactViewportOverrideProvider } from "@/components/ui/hooks/use-compact-viewport";
-import { TooltipProvider } from "@/components/ui/tooltip";
+import { BootThreadList } from "./app/BootThreadList.js";
 import { PreferencesSync } from "./app/preferences/PreferencesSync.js";
-import { ProjectList } from "./app/list/ProjectList.js";
-import { useSidebarThreadReveal } from "./app/list/useSidebarThreadReveal.js";
 import { moveThreadAction } from "./app/rows/moveThreadAction.js";
-import { ThreadSelectionProvider } from "./app/selection/threadSelection.js";
-import { SidebarScrollAreaProvider } from "./app/ui/sidebar.js";
+import { SidebarScrollAreaProvider } from "./app/ui/sidebar-core.js";
+
+type FullThreadListComponent = ComponentType<
+  Pick<
+    PluginThreadListProps,
+    "activeThreadId" | "isCompactViewport" | "onNavigate"
+  >
+>;
+
+let loadedFullThreadList: FullThreadListComponent | null = null;
+let loadFullThreadListPromise: Promise<FullThreadListComponent> | null = null;
+
+function loadFullThreadList(): Promise<FullThreadListComponent> {
+  if (loadedFullThreadList !== null) {
+    return Promise.resolve(loadedFullThreadList);
+  }
+  loadFullThreadListPromise ??= import("./app/FullThreadList.js")
+    .then((mod) => {
+      loadedFullThreadList = mod.default;
+      return mod.default;
+    })
+    .catch((error: unknown) => {
+      loadFullThreadListPromise = null;
+      throw error;
+    });
+  return loadFullThreadListPromise;
+}
+
+export async function preloadThreadList(): Promise<void> {
+  await loadFullThreadList();
+}
+
+export function resetThreadListForTest(): void {
+  loadedFullThreadList = null;
+  loadFullThreadListPromise = null;
+}
 
 function ThreadList({
   activeThreadId,
@@ -17,27 +55,65 @@ function ThreadList({
   onNavigate,
   experimental_scrollElement,
 }: PluginThreadListProps) {
-  return (
-    <CompactViewportOverrideProvider isCompactViewport={isCompactViewport}>
-      <SidebarScrollAreaProvider scrollElement={experimental_scrollElement}>
-        <TooltipProvider>
-          <PreferencesSync />
-          <ThreadListReveal />
-          <ThreadSelectionProvider activeThreadId={activeThreadId}>
-            <ProjectList
-              activeThreadId={activeThreadId}
-              onProjectSelect={onNavigate}
-            />
-          </ThreadSelectionProvider>
-        </TooltipProvider>
-      </SidebarScrollAreaProvider>
-    </CompactViewportOverrideProvider>
+  const [FullList, setFullList] = useState<FullThreadListComponent | null>(
+    () => loadedFullThreadList,
   );
-}
+  const upgradeRequestedRef = useRef(false);
+  const mountedRef = useRef(true);
 
-function ThreadListReveal() {
-  useSidebarThreadReveal();
-  return null;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const requestFullUpgrade = useCallback(() => {
+    if (loadedFullThreadList !== null) {
+      setFullList(() => loadedFullThreadList);
+      return;
+    }
+    if (upgradeRequestedRef.current) return;
+    upgradeRequestedRef.current = true;
+    void loadFullThreadList()
+      .then((resolved) => {
+        if (mountedRef.current) {
+          setFullList(() => resolved);
+        }
+      })
+      .catch(() => {
+        upgradeRequestedRef.current = false;
+      });
+  }, []);
+
+  return (
+    <SidebarScrollAreaProvider scrollElement={experimental_scrollElement}>
+      <PreferencesSync />
+      {FullList !== null ? (
+        <FullList
+          activeThreadId={activeThreadId}
+          isCompactViewport={isCompactViewport}
+          onNavigate={onNavigate}
+        />
+      ) : (
+        <div
+          className="contents"
+          onPointerEnter={requestFullUpgrade}
+          onPointerDownCapture={requestFullUpgrade}
+          onFocusCapture={requestFullUpgrade}
+          onKeyDownCapture={requestFullUpgrade}
+          onTouchStartCapture={requestFullUpgrade}
+          onContextMenuCapture={requestFullUpgrade}
+        >
+          <BootThreadList
+            activeThreadId={activeThreadId}
+            onNavigate={onNavigate}
+            onDataReadyForUpgrade={requestFullUpgrade}
+          />
+        </div>
+      )}
+    </SidebarScrollAreaProvider>
+  );
 }
 
 export default definePluginApp((app) => {
