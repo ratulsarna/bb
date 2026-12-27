@@ -1,4 +1,12 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  unlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +16,7 @@ import {
   makeHostResponse,
 } from "@get-bb/plugin-sdk/testing";
 import simpleNotes from "./server";
+import { docsRpcContract } from "./contract.js";
 
 const temporaryDirectories: string[] = [];
 const searchSignal = new AbortController().signal;
@@ -2061,5 +2070,492 @@ describe("Docs proposals", () => {
       version: 2,
     });
     await harness.lifecycle.dispose();
+  });
+});
+
+describe("Docs persistent note metadata cache and remote scanning", () => {
+  const parseListNotes = (value: unknown) =>
+    docsRpcContract.listNotes.output.parse(value);
+
+  it("reuses persisted SQLite metadata on cache hits and across plugin reloads", async () => {
+    const { bb, harness, directory } = await loadNotebook({
+      "alpha.md": "# Alpha\n\nFirst body.",
+      "beta.md": "# Beta\n\nSecond body.",
+    });
+
+    const first = parseListNotes(
+      await harness.callRpc("listNotes", { vaultId: "personal" }),
+    );
+    expect(harness.sdk.callsTo("files.read")).toHaveLength(2);
+    expect(first.notes).toMatchObject([
+      { path: "alpha.md", title: "Alpha", preview: "First body." },
+      { path: "beta.md", title: "Beta", preview: "Second body." },
+    ]);
+
+    harness.sdk.calls.length = 0;
+    const second = parseListNotes(
+      await harness.callRpc("listNotes", { vaultId: "personal" }),
+    );
+    expect(harness.sdk.callsTo("files.read")).toHaveLength(0);
+    expect(second.notes).toEqual(first.notes);
+
+    const cachedCount = Number(
+      bb.storage
+        .database()
+        .prepare("SELECT COUNT(*) FROM note_metadata_cache WHERE vault_id = ?")
+        .pluck()
+        .get("personal"),
+    );
+    expect(cachedCount).toBe(2);
+
+    const reloaded = await harness.lifecycle.reload(simpleNotes);
+    reloaded.bb.storage
+      .database()
+      .prepare("UPDATE vaults SET root_path = ? WHERE id = 'personal'")
+      .run(directory);
+    reloaded.harness.sdk.calls.length = 0;
+    const third = parseListNotes(
+      await reloaded.harness.callRpc("listNotes", {
+        vaultId: "personal",
+      }),
+    );
+    expect(reloaded.harness.sdk.callsTo("files.read")).toHaveLength(0);
+    expect(third.notes).toEqual(first.notes);
+    await reloaded.harness.lifecycle.dispose();
+  });
+
+  it("invalidates only changed files on mtimeMs or size change and evicts deleted files", async () => {
+    const { bb, harness, directory } = await loadNotebook({
+      "alpha.md": "# Alpha\n\nBody A",
+      "beta.md": "# Beta\n\nBody B",
+    });
+    let currentFiles = ["alpha.md", "beta.md"];
+    let truncated = false;
+    harness.sdk.stub("files.listPaths", async () => ({
+      paths: currentFiles.map((name) => ({
+        kind: "file" as const,
+        path: name,
+        name,
+        score: 0,
+        positions: [],
+      })),
+      truncated,
+    }));
+
+    const betaPath = path.join(directory, "beta.md");
+    const fixedTime = new Date(Math.floor(Date.now() / 1000) * 1000 - 10_000);
+    await utimes(betaPath, fixedTime, fixedTime);
+
+    await harness.callRpc("listNotes", { vaultId: "personal" });
+    expect(harness.sdk.callsTo("files.read")).toHaveLength(2);
+
+    const alphaPath = path.join(directory, "alpha.md");
+    const alphaBefore = await stat(alphaPath);
+    await writeFile(alphaPath, "# Alpho\n\nBody A");
+    await utimes(
+      alphaPath,
+      new Date(alphaBefore.atimeMs + 5_000),
+      new Date(alphaBefore.mtimeMs + 5_000),
+    );
+    const alphaAfter = await stat(alphaPath);
+    expect(alphaAfter.size).toBe(alphaBefore.size);
+    expect(alphaAfter.mtimeMs).not.toBe(alphaBefore.mtimeMs);
+
+    harness.sdk.calls.length = 0;
+    const afterMtime = parseListNotes(
+      await harness.callRpc("listNotes", {
+        vaultId: "personal",
+      }),
+    );
+    expect(harness.sdk.callsTo("files.read")).toHaveLength(1);
+    expect(afterMtime.notes).toMatchObject([
+      { path: "alpha.md", title: "Alpho", preview: "Body A" },
+      { path: "beta.md", title: "Beta", preview: "Body B" },
+    ]);
+
+    const betaBefore = await stat(betaPath);
+    await writeFile(betaPath, "# Beta Updated\n\nLonger body content here");
+    await utimes(betaPath, fixedTime, fixedTime);
+    const betaAfter = await stat(betaPath);
+    expect(betaAfter.mtimeMs).toBe(betaBefore.mtimeMs);
+    expect(betaAfter.size).not.toBe(betaBefore.size);
+
+    harness.sdk.calls.length = 0;
+    const afterSize = parseListNotes(
+      await harness.callRpc("listNotes", {
+        vaultId: "personal",
+      }),
+    );
+    expect(harness.sdk.callsTo("files.read")).toHaveLength(1);
+    expect(afterSize.notes).toMatchObject([
+      { path: "alpha.md", title: "Alpho", preview: "Body A" },
+      {
+        path: "beta.md",
+        title: "Beta Updated",
+        preview: "Longer body content here",
+      },
+    ]);
+
+    currentFiles = ["alpha.md"];
+    truncated = true;
+    harness.sdk.calls.length = 0;
+    await harness.callRpc("listNotes", { vaultId: "personal" });
+    expect(harness.sdk.callsTo("files.read")).toHaveLength(0);
+    expect(
+      bb.storage
+        .database()
+        .prepare("SELECT path FROM note_metadata_cache WHERE vault_id = ?")
+        .pluck()
+        .all("personal"),
+    ).toEqual(["alpha.md", "beta.md"]);
+
+    truncated = false;
+    await unlink(betaPath);
+    harness.sdk.calls.length = 0;
+    const afterDelete = parseListNotes(
+      await harness.callRpc("listNotes", {
+        vaultId: "personal",
+      }),
+    );
+    expect(harness.sdk.callsTo("files.read")).toHaveLength(0);
+    expect(afterDelete.notes).toMatchObject([{ path: "alpha.md" }]);
+    expect(
+      bb.storage
+        .database()
+        .prepare("SELECT path FROM note_metadata_cache WHERE vault_id = ?")
+        .pluck()
+        .all("personal"),
+    ).toEqual(["alpha.md"]);
+  });
+
+  it("maintains parity between notebookData and mentionNoteSummaries across cold and warm caches", async () => {
+    const { harness, directory } = await loadNotebook({
+      "frontmatter.md": [
+        "---",
+        "title: Strategy Memo",
+        "---",
+        "# Strategy Memo",
+        "",
+        "Focus on durable advantages.",
+      ].join("\n"),
+      "plain.md": "# Launch Plan\n\nShip the milestone cleanly.",
+    });
+    const mtimeByName: Record<string, number> = {
+      "frontmatter.md": 200,
+      "plain.md": 100,
+    };
+    harness.sdk.stub("files.read", async ({ path: filePath }) => {
+      const content = await readFile(filePath, "utf8");
+      const name = path.basename(filePath);
+      return {
+        path: filePath,
+        content,
+        contentEncoding: "utf8" as const,
+        mimeType: "text/markdown",
+        sizeBytes: Buffer.byteLength(content),
+        modifiedAtMs: mtimeByName[name] ?? 0,
+        sha256: createHash("sha256").update(content).digest("hex"),
+      };
+    });
+
+    const provider = harness.registrations.mentionProviders[0]!;
+    const notebook = parseListNotes(
+      await harness.callRpc("listNotes", {
+        vaultId: "personal",
+      }),
+    );
+    expect(harness.sdk.callsTo("files.read")).toHaveLength(2);
+
+    harness.sdk.calls.length = 0;
+    const mentionItems = await provider.search({
+      trigger: "@",
+      query: "",
+      projectId: null,
+      threadId: null,
+      experimental_signal: searchSignal,
+    });
+    expect(harness.sdk.callsTo("files.read")).toHaveLength(0);
+    expect(mentionItems).toEqual(
+      notebook.notes.map((note) => ({
+        id: `personal:${note.path}`,
+        title: note.title,
+        subtitle: `Personal · ${note.preview || note.path}`,
+        icon: "FileText",
+      })),
+    );
+
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 15_000);
+    try {
+      harness.sdk.calls.length = 0;
+      const refreshedUnchanged = await provider.search({
+        trigger: "@",
+        query: "",
+        projectId: null,
+        threadId: null,
+        experimental_signal: searchSignal,
+      });
+      expect(harness.sdk.callsTo("files.read")).toHaveLength(0);
+      expect(refreshedUnchanged).toEqual(mentionItems);
+
+      const plainPath = path.join(directory, "plain.md");
+      await writeFile(plainPath, "# Launch Plan v2\n\nUpdated timeline.");
+      mtimeByName["plain.md"] = 300;
+      clock.mockReturnValue(now + 30_000);
+      harness.sdk.calls.length = 0;
+      const refreshedEdited = await provider.search({
+        trigger: "@",
+        query: "",
+        projectId: null,
+        threadId: null,
+        experimental_signal: searchSignal,
+      });
+      expect(harness.sdk.callsTo("files.read")).toHaveLength(1);
+      expect(refreshedEdited[0]).toEqual({
+        id: "personal:plain.md",
+        title: "Launch Plan v2",
+        subtitle: "Personal · Updated timeline.",
+        icon: "FileText",
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("avoids full-vault reads in remote scanRemote and detects modified, added, and deleted notes", async () => {
+    vi.useFakeTimers();
+    const remoteFiles = new Map<
+      string,
+      { content: string; modifiedAtMs: number }
+    >([
+      ["a.md", { content: "# Alpha\n\nFirst", modifiedAtMs: 100 }],
+      ["b.md", { content: "# Beta\n\nSecond", modifiedAtMs: 200 }],
+      ["c.md", { content: "# Gamma\n\nThird", modifiedAtMs: 300 }],
+      ["d.md", { content: "# Delta\n\nFourth", modifiedAtMs: 400 }],
+      ["e.md", { content: "# Epsilon\n\nFifth", modifiedAtMs: 500 }],
+    ]);
+    const host = createFakePluginHost({
+      pluginId: "simple-notes-remote",
+      sdk: {
+        files: {
+          listPaths: async () => ({
+            paths: [...remoteFiles.keys()].map((name) => ({
+              kind: "file" as const,
+              path: name,
+              name,
+              score: 0,
+              positions: [],
+            })),
+            truncated: false,
+          }),
+          read: async ({ path: filePath }) => {
+            const name = path.posix.basename(filePath);
+            const item = remoteFiles.get(name);
+            if (!item)
+              throw new Error(`ENOENT: Path does not exist: ${filePath}`);
+            return {
+              path: filePath,
+              content: item.content,
+              contentEncoding: "utf8" as const,
+              mimeType: "text/markdown",
+              sizeBytes: Buffer.byteLength(item.content),
+              modifiedAtMs: item.modifiedAtMs,
+              sha256: createHash("sha256").update(item.content).digest("hex"),
+            };
+          },
+          write: async () => ({
+            outcome: "written" as const,
+            sha256: "written",
+            sizeBytes: 1,
+          }),
+          mkdir: async () => ({ ok: true as const }),
+          move: async () => ({ ok: true as const }),
+          remove: async () => ({ ok: true as const }),
+          createPreview: async () => ({
+            baseUrl: "/api/v1/file-previews/remote",
+            expiresAtMs: Date.now() + 300_000,
+          }),
+        },
+        hosts: { list: async () => [] },
+      },
+    });
+    const watchedReads = new Map<
+      string,
+      Parameters<typeof host.bb.rpc.experimental_whileWatched>[1]
+    >();
+    const origWhileWatched = host.bb.rpc.experimental_whileWatched.bind(
+      host.bb.rpc,
+    );
+    host.bb.rpc.experimental_whileWatched = (method, handler) => {
+      watchedReads.set(method, handler);
+      origWhileWatched(method, handler);
+    };
+    await simpleNotes(host.bb);
+    host.bb.storage
+      .database()
+      .prepare(
+        "INSERT INTO vaults (id, name, host_id, root_path, created_at) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run("remote", "Remote", "host_remote", "/remote/vault", Date.now());
+
+    try {
+      await host.harness.callRpc("listNotes", { vaultId: "remote" });
+      expect(host.harness.sdk.callsTo("files.read")).toHaveLength(5);
+
+      host.harness.sdk.calls.length = 0;
+      const warmList = parseListNotes(
+        await host.harness.callRpc("listNotes", {
+          vaultId: "remote",
+        }),
+      );
+      expect(host.harness.sdk.callsTo("files.read")).toHaveLength(0);
+      expect(warmList.notes).toHaveLength(5);
+
+      host.harness.sdk.calls.length = 0;
+      host.harness.experimental_rpcInvalidations.length = 0;
+      const listWatch = new AbortController();
+      void watchedReads.get("listNotes")!(
+        { input: { vaultId: "remote" } },
+        listWatch.signal,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(host.harness.sdk.callsTo("files.listPaths")).toHaveLength(1);
+      expect(host.harness.sdk.callsTo("files.read")).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(host.harness.sdk.callsTo("files.listPaths")).toHaveLength(2);
+      expect(host.harness.sdk.callsTo("files.read")).toHaveLength(0);
+      expect(host.harness.experimental_rpcInvalidations).toEqual([]);
+
+      host.harness.sdk.calls.length = 0;
+      const docWatch = new AbortController();
+      void watchedReads.get("readDocument")!(
+        { input: { vaultId: "remote", path: "a.md" } },
+        docWatch.signal,
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(host.harness.sdk.callsTo("files.listPaths")).toHaveLength(1);
+      expect(host.harness.sdk.callsTo("files.read")).toEqual([
+        [
+          expect.objectContaining({
+            hostId: "host_remote",
+            path: "/remote/vault/a.md",
+          }),
+        ],
+      ]);
+      expect(host.harness.experimental_rpcInvalidations).toEqual([]);
+
+      host.harness.sdk.calls.length = 0;
+      remoteFiles.set("a.md", {
+        content: "# Alpha Revised\n\nFresh content",
+        modifiedAtMs: 600,
+      });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(host.harness.sdk.callsTo("files.read")).toHaveLength(1);
+      expect(host.harness.experimental_rpcInvalidations).toEqual([
+        ["tree:remote", "doc:remote:a.md", "folder:remote:a.md"],
+      ]);
+
+      host.harness.sdk.calls.length = 0;
+      host.harness.experimental_rpcInvalidations.length = 0;
+      remoteFiles.set("f.md", {
+        content: "# Zeta\n\nBrand new note",
+        modifiedAtMs: 700,
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(host.harness.sdk.callsTo("files.read")).toHaveLength(2);
+      expect(host.harness.experimental_rpcInvalidations).toEqual([
+        ["tree:remote", "doc:remote:f.md", "folder:remote:f.md"],
+      ]);
+
+      host.harness.sdk.calls.length = 0;
+      host.harness.experimental_rpcInvalidations.length = 0;
+      remoteFiles.delete("b.md");
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(host.harness.experimental_rpcInvalidations).toEqual([
+        ["tree:remote", "doc:remote:b.md", "folder:remote:b.md"],
+      ]);
+      const cachedPaths = host.bb.storage
+        .database()
+        .prepare(
+          "SELECT path FROM note_metadata_cache WHERE vault_id = ? ORDER BY path",
+        )
+        .pluck()
+        .all("remote");
+      expect(cachedPaths).toEqual(["a.md", "c.md", "d.md", "e.md", "f.md"]);
+
+      host.harness.sdk.calls.length = 0;
+      const updated = parseListNotes(
+        await host.harness.callRpc("listNotes", {
+          vaultId: "remote",
+        }),
+      );
+      expect(host.harness.sdk.callsTo("files.read")).toHaveLength(0);
+      expect(updated.notes[0]).toMatchObject({
+        path: "f.md",
+        title: "Zeta",
+        preview: "Brand new note",
+      });
+      expect(updated.notes.find((note) => note.path === "a.md")).toMatchObject({
+        title: "Alpha Revised",
+        preview: "Fresh content",
+      });
+
+      docWatch.abort();
+      listWatch.abort();
+      await host.harness.lifecycle.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("polls local vaults via fs.stat without reading bodies when native watch fails", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { harness, directory, watchRead } = await loadNotebook(
+      {
+        "alpha.md": "# Alpha\n\nBody",
+        "beta.md": "# Beta\n\nBody",
+      },
+      () => {
+        throw new Error("ENOSPC");
+      },
+    );
+    try {
+      await harness.callRpc("listNotes", { vaultId: "personal" });
+      harness.sdk.calls.length = 0;
+      harness.experimental_rpcInvalidations.length = 0;
+
+      const watching = watchRead("listNotes", { vaultId: "personal" });
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+      expect(harness.sdk.callsTo("files.listPaths")).toHaveLength(1);
+      expect(harness.sdk.callsTo("files.read")).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+      expect(harness.sdk.callsTo("files.listPaths")).toHaveLength(2);
+      expect(harness.sdk.callsTo("files.read")).toHaveLength(0);
+      expect(harness.experimental_rpcInvalidations).toEqual([]);
+
+      await writeFile(
+        path.join(directory, "alpha.md"),
+        "# Alpha Edited\n\nNew body",
+      );
+      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.waitFor(() =>
+        expect(harness.experimental_rpcInvalidations).toEqual([
+          [
+            "tree:personal",
+            "doc:personal:alpha.md",
+            "folder:personal:alpha.md",
+          ],
+        ]),
+      );
+      expect(harness.sdk.callsTo("files.read")).toHaveLength(1);
+
+      watching.abort();
+      await harness.lifecycle.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
