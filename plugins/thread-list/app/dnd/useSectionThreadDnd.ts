@@ -166,17 +166,26 @@ function shareItemIdsByParentKey(
   return changed ? shared : previous;
 }
 
+function createSharedItemIdsResolver(
+  initial: ReadonlyMap<string, readonly string[]>,
+) {
+  let kept = initial;
+  return (
+    next: ReadonlyMap<string, readonly string[]>,
+    dragging: boolean,
+  ): ReadonlyMap<string, readonly string[]> => {
+    const shared = shareItemIdsByParentKey(kept, next, dragging);
+    kept = shared;
+    return shared;
+  };
+}
+
 function useSharedItemIdsByParentKey(
   next: ReadonlyMap<string, readonly string[]>,
   dragging: boolean,
 ): ReadonlyMap<string, readonly string[]> {
-  const [kept, setKept] = useState(next);
-  const shared = useMemo(
-    () => shareItemIdsByParentKey(kept, next, dragging),
-    [dragging, kept, next],
-  );
-  if (shared !== kept) setKept(shared);
-  return shared;
+  const [resolve] = useState(() => createSharedItemIdsResolver(next));
+  return useMemo(() => resolve(next, dragging), [dragging, next, resolve]);
 }
 
 interface SectionThreadUpdate {

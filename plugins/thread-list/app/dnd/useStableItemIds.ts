@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 export function hasSameItemIds(
   left: readonly string[] | undefined,
@@ -25,14 +25,26 @@ export function canKeepSortableItemIds(
     : hasSameItemIdSet(previous, next);
 }
 
+function createSortableItemIdsResolver<ItemIds extends readonly string[]>(
+  initial: ItemIds,
+) {
+  let kept = initial;
+  return (itemIds: ItemIds, dragging: boolean): ItemIds => {
+    if (kept === itemIds || canKeepSortableItemIds(kept, itemIds, dragging)) {
+      return kept;
+    }
+    kept = itemIds;
+    return itemIds;
+  };
+}
+
 export function useSortableItemIds<ItemIds extends readonly string[]>(
   itemIds: ItemIds,
   dragging: boolean,
 ): ItemIds {
-  const [kept, setKept] = useState(itemIds);
-  if (kept === itemIds || canKeepSortableItemIds(kept, itemIds, dragging)) {
-    return kept;
-  }
-  setKept(itemIds);
-  return itemIds;
+  const [resolve] = useState(() => createSortableItemIdsResolver(itemIds));
+  return useMemo(
+    () => resolve(itemIds, dragging),
+    [dragging, itemIds, resolve],
+  );
 }

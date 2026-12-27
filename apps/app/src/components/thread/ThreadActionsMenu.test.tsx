@@ -11,7 +11,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createStore, Provider } from "jotai";
-import { useSyncExternalStore, type ReactElement } from "react";
+import { useEffect, useSyncExternalStore, type ReactElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -1768,5 +1768,288 @@ describe("thread action rows", () => {
 
     await entries.get("thr_c")?.[0]?.action.run();
     expect(ran).toHaveBeenCalledWith("thr_c", 3);
+  });
+});
+
+describe("lazy thread action collectors", () => {
+  it("defers menu-only and header collectors on boot while keeping inline row quick actions working", async () => {
+    const menuUseDataCalls = vi.fn();
+    const headerUseDataCalls = vi.fn();
+    const menuActionRun = vi.fn();
+    const lazyMenuAction: PluginThreadActionRegistration<string> = {
+      id: "lazy-menu",
+      title: "Lazy menu action",
+      icon: "Notification",
+      group: "5_plugin",
+      useData: () => {
+        menuUseDataCalls();
+        return "ready";
+      },
+      item: ({ data }) => ({
+        label: `Lazy ${data}`,
+        icon: "Notification",
+        run: menuActionRun,
+      }),
+    };
+    const lazyHeaderAction: PluginThreadActionRegistration<string> = {
+      id: "lazy-header",
+      title: "Lazy header action",
+      icon: "GitBranch",
+      group: "0_header",
+      placement: "header",
+      useData: () => {
+        headerUseDataCalls();
+        return "header";
+      },
+      item: ({ data }) => ({
+        label: `Header ${data}`,
+        icon: "GitBranch",
+        run: vi.fn(),
+      }),
+    };
+
+    const queryClient = sidebarQueryClient([baseThread]);
+    const store = createStore();
+    store.set(threadRequestsAtom, threadRequests);
+    setPluginSlotRegistrations(
+      "fixture",
+      makePluginRegistrationSet({
+        threadActions: [lazyMenuAction, lazyHeaderAction],
+      }),
+    );
+
+    let quickEntries: readonly PluginThreadActionEntry[] = [];
+    function Row({ keys }: { keys: readonly string[] }) {
+      quickEntries = useThreadActionEntries(baseThread, { keys });
+      return (
+        <ThreadActionsMenu
+          thread={baseThread}
+          trigger={(props) => (
+            <button {...props} type="button">
+              Thread actions
+            </button>
+          )}
+        />
+      );
+    }
+
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <Provider store={store}>
+          <MemoryRouter>
+            <CompactViewportOverrideProvider isCompactViewport={false}>
+              <ThreadActionCollectors
+                coreRegistrations={CORE_THREAD_ACTIONS}
+                requestRename={defaultRequestRename}
+              />
+              <Row keys={["bb--core/archive"]} />
+            </CompactViewportOverrideProvider>
+          </MemoryRouter>
+        </Provider>
+      </QueryClientProvider>,
+    );
+
+    expect(quickEntries.map((entry) => entry.key)).toEqual([
+      "bb--core/archive",
+    ]);
+    expect(menuUseDataCalls).not.toHaveBeenCalled();
+    expect(headerUseDataCalls).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Thread actions" }),
+      { button: 0 },
+    );
+    const lazyItem = await screen.findByRole("menuitem", {
+      name: "Lazy ready",
+    });
+    expect(menuUseDataCalls).toHaveBeenCalled();
+    expect(headerUseDataCalls).not.toHaveBeenCalled();
+    fireEvent.click(lazyItem);
+    expect(menuActionRun).toHaveBeenCalledOnce();
+
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    const callsBeforeRowCustomize = menuUseDataCalls.mock.calls.length;
+
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <Provider store={store}>
+          <MemoryRouter>
+            <CompactViewportOverrideProvider isCompactViewport={false}>
+              <ThreadActionCollectors
+                coreRegistrations={CORE_THREAD_ACTIONS}
+                requestRename={defaultRequestRename}
+              />
+              <Row keys={["bb--core/archive", "fixture/lazy-menu"]} />
+            </CompactViewportOverrideProvider>
+          </MemoryRouter>
+        </Provider>
+      </QueryClientProvider>,
+    );
+
+    expect(quickEntries.map((entry) => entry.key)).toEqual([
+      "bb--core/archive",
+      "fixture/lazy-menu",
+    ]);
+    expect(menuUseDataCalls.mock.calls.length).toBeGreaterThan(
+      callsBeforeRowCustomize,
+    );
+    expect(headerUseDataCalls).not.toHaveBeenCalled();
+  });
+
+  it("resolves all actions on first open, survives rapid open/close, and drains header effects with empty threadIds before unmount", async () => {
+    let mountedMenuCollectors = 0;
+    let mountedHeaderCollectors = 0;
+    const seenHeaderEffectIds: (readonly string[])[] = [];
+    const dynamicMoveRun = vi.fn();
+    const dynamicMoveAction: PluginThreadActionRegistration<
+      readonly { id: string; label: string }[]
+    > = {
+      id: "move",
+      title: "Move to section",
+      icon: "SectionMove",
+      group: experimental_THREAD_ACTION_GROUPS.organize,
+      order: 50,
+      useData: () => {
+        useEffect(() => {
+          mountedMenuCollectors += 1;
+          return () => {
+            mountedMenuCollectors -= 1;
+          };
+        }, []);
+        return [
+          { id: "sec_planning", label: "Planning" },
+          { id: "sec_building", label: "Building" },
+        ];
+      },
+      item: ({ data }) => ({
+        label: "Move to section",
+        icon: "SectionMove",
+        choices: {
+          items: data.map((choice) => ({
+            id: choice.id,
+            label: choice.label,
+          })),
+        },
+        run: dynamicMoveRun,
+      }),
+    };
+    const drainingHeaderAction: PluginThreadActionRegistration<null> = {
+      id: "commit-drain",
+      title: "Commit",
+      icon: "GitBranch",
+      group: "git",
+      placement: "header",
+      useData: ({ threadIds }) => {
+        useEffect(() => {
+          mountedHeaderCollectors += 1;
+          return () => {
+            mountedHeaderCollectors -= 1;
+          };
+        }, []);
+        useEffect(() => {
+          seenHeaderEffectIds.push(threadIds);
+        }, [threadIds]);
+        return null;
+      },
+      item: () => ({ label: "Commit", icon: "GitBranch", run: vi.fn() }),
+    };
+
+    const queryClient = sidebarQueryClient([baseThread]);
+    const store = createStore();
+    store.set(threadRequestsAtom, threadRequests);
+    setPluginSlotRegistrations(
+      "fixture",
+      makePluginRegistrationSet({
+        threadActions: [
+          dynamicMoveAction,
+          pluginGroupAction,
+          drainingHeaderAction,
+        ],
+      }),
+    );
+
+    function HeaderHost({ showHeader }: { showHeader: boolean }) {
+      return showHeader ? <HeaderConsumer /> : null;
+    }
+
+    function HeaderConsumer() {
+      useThreadHeaderActionEntries(baseThread);
+      return null;
+    }
+
+    function Harness({ showHeader }: { showHeader: boolean }) {
+      return (
+        <QueryClientProvider client={queryClient}>
+          <Provider store={store}>
+            <MemoryRouter>
+              <CompactViewportOverrideProvider isCompactViewport={false}>
+                <ThreadActionCollectors
+                  coreRegistrations={CORE_THREAD_ACTIONS}
+                  requestRename={defaultRequestRename}
+                />
+                <HeaderHost showHeader={showHeader} />
+                <ThreadActionsContextMenu thread={baseThread}>
+                  <div>Target row</div>
+                </ThreadActionsContextMenu>
+                <ThreadActionsMenu
+                  thread={baseThread}
+                  trigger={(props) => (
+                    <button {...props} type="button">
+                      More actions
+                    </button>
+                  )}
+                />
+              </CompactViewportOverrideProvider>
+            </MemoryRouter>
+          </Provider>
+        </QueryClientProvider>
+      );
+    }
+
+    const view = render(<Harness showHeader={false} />);
+    expect(mountedMenuCollectors).toBe(0);
+    expect(mountedHeaderCollectors).toBe(0);
+
+    fireEvent.contextMenu(screen.getByText("Target row"));
+    const firstRows = await menuRows();
+    expect(firstRows).toContain("Open in split");
+    expect(firstRows).toContain("Pin");
+    expect(firstRows).toContain("Move to section");
+    expect(firstRows).toContain("Archive");
+    expect(firstRows).toContain("Notifications");
+    expect(mountedMenuCollectors).toBe(1);
+
+    const contextMenu = await openMenu();
+    fireEvent.keyDown(contextMenu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(mountedMenuCollectors).toBe(0));
+
+    for (let round = 0; round < 3; round += 1) {
+      fireEvent.pointerDown(
+        screen.getByRole("button", { name: "More actions" }),
+        { button: 0 },
+      );
+      const menu = await openMenu();
+      expect(within(menu).getByRole("menuitem", { name: "Pin" })).toBeTruthy();
+      expect(
+        within(menu).getByRole("menuitem", { name: "Move to section" }),
+      ).toBeTruthy();
+      expect(
+        within(menu).getByRole("menuitem", { name: "Archive" }),
+      ).toBeTruthy();
+      fireEvent.keyDown(menu, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    }
+    await waitFor(() => expect(mountedMenuCollectors).toBe(0));
+
+    view.rerender(<Harness showHeader />);
+    await waitFor(() =>
+      expect(seenHeaderEffectIds.at(-1)).toEqual([baseThread.id]),
+    );
+    expect(mountedHeaderCollectors).toBe(1);
+
+    view.rerender(<Harness showHeader={false} />);
+    await waitFor(() => expect(mountedHeaderCollectors).toBe(0));
+    expect(seenHeaderEffectIds.at(-1)).toEqual([]);
   });
 });

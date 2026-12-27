@@ -1,4 +1,10 @@
-import { createContext, useContext, useMemo } from "react";
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
 import { useAtomValue } from "jotai";
 import {
   sidebarThreadLifecyclesAtom,
@@ -202,8 +208,38 @@ export function getSidebarData(state: PluginSidebarThreadsState): SidebarData {
   return data;
 }
 
+let activeSidebarSectionsPublishers = 0;
+let publishedSidebarSections: readonly PluginSidebarSection[] | null = null;
+const sidebarSectionsListeners = new Set<() => void>();
+
+function notifySidebarSectionsListeners(): void {
+  for (const listener of sidebarSectionsListeners) listener();
+}
+
+function subscribePublishedSidebarSections(listener: () => void): () => void {
+  sidebarSectionsListeners.add(listener);
+  return () => {
+    sidebarSectionsListeners.delete(listener);
+  };
+}
+
+function getPublishedSidebarSections(): readonly PluginSidebarSection[] | null {
+  return publishedSidebarSections;
+}
+
+export function usePublishedSidebarSections():
+  | readonly PluginSidebarSection[]
+  | null {
+  return useSyncExternalStore(
+    subscribePublishedSidebarSections,
+    getPublishedSidebarSections,
+  );
+}
+
 export function resetSidebarDataCacheForTest(): void {
   sidebarDataCache = null;
+  activeSidebarSectionsPublishers = 0;
+  publishedSidebarSections = null;
 }
 
 export const SidebarProjectNamesContext = createContext<
@@ -238,6 +274,27 @@ export function useSidebarData() {
     experimental_enabled: preferencesReady,
     experimental_paginateActive: paginate,
   });
+  useLayoutEffect(() => {
+    activeSidebarSectionsPublishers += 1;
+    return () => {
+      activeSidebarSectionsPublishers = Math.max(
+        0,
+        activeSidebarSectionsPublishers - 1,
+      );
+      if (
+        activeSidebarSectionsPublishers === 0 &&
+        publishedSidebarSections !== null
+      ) {
+        publishedSidebarSections = null;
+        notifySidebarSectionsListeners();
+      }
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (publishedSidebarSections === state.sections) return;
+    publishedSidebarSections = state.sections;
+    notifySidebarSectionsListeners();
+  }, [state.sections]);
   return useMemo(
     () => ({
       ...getSidebarData(state),
