@@ -9,6 +9,7 @@ import { CommandDispatchError } from "../command-dispatch-support.js";
 import type { CommandOf } from "../command-dispatch-support.js";
 import { resolveNonSymlinkDirectoryPath } from "./root-path.js";
 import { resolveWriteTarget } from "./file-write.js";
+import { invalidateWorkspacePathCache } from "./file-list.js";
 
 function assertAbsolute(value: string, field: string): void {
   if (!path.isAbsolute(value)) {
@@ -84,6 +85,7 @@ export async function mkdirHostPath(
     );
   }
   await fs.mkdir(target.writePath, { recursive: command.recursive });
+  invalidateWorkspacePathCache(path.dirname(target.writePath));
   return { ok: true };
 }
 
@@ -114,6 +116,8 @@ export async function moveHostPath(
     }
   }
   await fs.rename(source, destination);
+  invalidateWorkspacePathCache(path.dirname(source));
+  invalidateWorkspacePathCache(path.dirname(destination));
   return { ok: true };
 }
 
@@ -139,5 +143,6 @@ export async function removeHostPath(
   } else {
     await fs.rm(target, { recursive: command.recursive, force: false });
   }
+  invalidateWorkspacePathCache(path.dirname(target));
   return { ok: true };
 }

@@ -719,5 +719,29 @@ describe("buildPaletteThreadSearchRows", () => {
       });
       expect(result.rows.map((row) => row.threadId)).toEqual(["a"]);
     });
+
+    it("caps large loaded title matches to top 50 ordered by match score then recency", () => {
+      const recentThreads = Array.from({ length: 150 }, (_, index) =>
+        titled(
+          `thr-${index}`,
+          index % 2 === 0 ? `Timeline ${index}` : `Fix timeline ${index}`,
+          NOW + ((index * 29) % 150),
+        ),
+      );
+      const result = build({
+        query: "timeline",
+        searchResponse: undefined,
+        recentThreads,
+      });
+      expect(result.rows).toHaveLength(50);
+      expect(
+        result.rows.every((row) => row.primaryText.startsWith("Timeline ")),
+      ).toBe(true);
+      for (let i = 1; i < result.rows.length; i += 1) {
+        expect(result.rows[i - 1]!.thread.updatedAt).toBeGreaterThanOrEqual(
+          result.rows[i]!.thread.updatedAt,
+        );
+      }
+    });
   });
 });

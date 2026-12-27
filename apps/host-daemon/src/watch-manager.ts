@@ -20,6 +20,7 @@ import type {
   WorkspaceWatchError,
 } from "@bb/host-watcher";
 import { userExecutableProcessOptions } from "./user-executable-env.js";
+import { invalidateWorkspacePathCache } from "./command-handlers/file-list.js";
 
 type StopWatching = () => void | Promise<void>;
 
@@ -317,6 +318,9 @@ export class WatchManager {
       this.workspaceEntries.get(args.entry.target.environmentId) !== args.entry
     ) {
       return;
+    }
+    if (workspaceWatchKindsIncludeLocalState(args.changeKinds)) {
+      invalidateWorkspacePathCache(args.entry.workspace.path);
     }
     if (args.changeKinds.includes("workspace-content-changed")) {
       this.options.onWorkspaceStatusChanged?.({
