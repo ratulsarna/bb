@@ -1,5 +1,11 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import type { PromptMentionResource } from "@bb/domain";
+import {
+  promptTextMentionSchema,
+  type PromptMentionResource,
+} from "@bb/domain";
+import { uploadedPromptAttachmentSchema } from "@bb/server-contract/prompt-attachments";
+import { z } from "zod";
 import {
   emptyPromptDraftState,
   getProjectStoredPromptAttachmentPaths,
@@ -272,5 +278,264 @@ describe("mergeUnsentPromptDraft", () => {
         current,
       ),
     ).toBe(current);
+  });
+});
+
+describe("parsePromptDraftStorage parity", () => {
+  const draftAttachmentFields = uploadedPromptAttachmentSchema
+    .omit({ sourceProjectId: true })
+    .extend({ sizeBytes: z.number().nonnegative().optional() });
+  const zodAttachmentSchema = z.union([
+    draftAttachmentFields.extend({
+      hostId: z.string().min(1),
+      sourceProjectId: z.undefined().optional(),
+    }),
+    draftAttachmentFields.extend({
+      sourceProjectId: z.string().min(1).optional(),
+      hostId: z.undefined().optional(),
+    }),
+  ]);
+  const zodStorageSchema = z.object({
+    text: z.string().default(""),
+    mentions: z
+      .array(z.unknown())
+      .default([])
+      .transform((items) =>
+        items.flatMap((item) => {
+          const result = promptTextMentionSchema.safeParse(item);
+          return result.success ? [result.data] : [];
+        }),
+      ),
+    attachments: z
+      .array(z.unknown())
+      .default([])
+      .transform((items) =>
+        items.flatMap((item) => {
+          const result = zodAttachmentSchema.safeParse(item);
+          if (!result.success) return [];
+          const { sizeBytes, ...attachment } = result.data;
+          return [
+            sizeBytes === undefined || sizeBytes === 0
+              ? attachment
+              : { ...attachment, sizeBytes },
+          ];
+        }),
+      ),
+  });
+
+  it("matches Zod storage schema across every mention kind, attachment branch, and invalid payload", () => {
+    const cases: unknown[] = [
+      {},
+      { text: "hello" },
+      { text: 123 },
+      { text: "bad mentions", mentions: "nope" },
+      { text: "bad attachments", attachments: {} },
+      [],
+      null,
+      {
+        text: "all mentions",
+        mentions: [
+          {
+            start: 0,
+            end: 4,
+            resource: { kind: "thread", threadId: "thr_1", label: "t1" },
+          },
+          {
+            start: 0,
+            end: 4,
+            resource: {
+              kind: "thread",
+              threadId: "thr_1",
+              projectId: "proj_1",
+              label: "t1",
+              extra: true,
+            },
+          },
+          {
+            start: 1,
+            end: 5,
+            resource: { kind: "project", projectId: "proj_1", label: "p1" },
+          },
+          {
+            start: 1,
+            end: 5,
+            resource: { kind: "section", sectionId: "sec_1", label: "s1" },
+          },
+          {
+            start: 1,
+            end: 5,
+            resource: { kind: "folder", folderId: "sec_legacy", label: "old" },
+          },
+          {
+            start: 1,
+            end: 5,
+            resource: {
+              kind: "path",
+              source: "workspace",
+              entryKind: "file",
+              path: "a.ts",
+              label: "a.ts",
+            },
+          },
+          {
+            start: 1,
+            end: 5,
+            resource: {
+              kind: "path",
+              source: "thread-storage",
+              entryKind: "directory",
+              path: "dir",
+              label: "dir",
+            },
+          },
+          {
+            start: 0,
+            end: 6,
+            resource: {
+              kind: "command",
+              trigger: "/",
+              name: "plan",
+              source: "command",
+              origin: "builtin",
+              label: "/plan",
+              argumentHint: null,
+            },
+          },
+          {
+            start: 0,
+            end: 6,
+            resource: {
+              kind: "command",
+              trigger: "$",
+              name: "skill",
+              source: "skill",
+              origin: "project",
+              label: "$skill",
+              argumentHint: "arg",
+            },
+          },
+          {
+            start: 0,
+            end: 4,
+            resource: {
+              kind: "plugin",
+              pluginId: "plg",
+              itemId: "it",
+              label: "item",
+              icon: null,
+            },
+          },
+          {
+            start: 0,
+            end: 4,
+            resource: {
+              kind: "plugin",
+              pluginId: "plg",
+              itemId: "it",
+              label: "item",
+              icon: "Sparkles",
+            },
+          },
+          {
+            start: 0,
+            end: 4,
+            resource: { kind: "attachment", path: "a.txt", label: "a.txt" },
+          },
+          {
+            start: -1,
+            end: 2,
+            resource: { kind: "attachment", path: "a", label: "a" },
+          },
+          {
+            start: 0,
+            end: 1.5,
+            resource: { kind: "attachment", path: "a", label: "a" },
+          },
+          { start: 0, end: 1, resource: { kind: "unknown", label: "bad" } },
+          {
+            start: 0,
+            end: 1,
+            resource: { kind: "folder", folderId: 5, label: "bad" },
+          },
+          {
+            start: 0,
+            end: 1,
+            resource: {
+              kind: "command",
+              trigger: "!",
+              name: "x",
+              source: "skill",
+              origin: "user",
+              label: "x",
+              argumentHint: null,
+            },
+          },
+          null,
+        ],
+        attachments: [
+          { type: "localFile", path: "a.txt", name: "a.txt" },
+          { type: "localFile", path: "b.txt", name: "b.txt", sizeBytes: 0 },
+          {
+            type: "localImage",
+            path: "c.png",
+            name: "c.png",
+            sizeBytes: 120,
+            mimeType: "image/png",
+            sourceProjectId: "proj_1",
+            extra: "stripped",
+          },
+          {
+            type: "localFile",
+            path: "d.txt",
+            name: "d.txt",
+            hostId: "host_1",
+          },
+          {
+            type: "localFile",
+            path: "both.txt",
+            name: "both.txt",
+            hostId: "host_1",
+            sourceProjectId: "proj_1",
+          },
+          {
+            type: "localFile",
+            path: "empty-host.txt",
+            name: "empty-host.txt",
+            hostId: "",
+          },
+          {
+            type: "localFile",
+            path: "empty-proj.txt",
+            name: "empty-proj.txt",
+            sourceProjectId: "",
+          },
+          {
+            type: "localFile",
+            path: "neg.txt",
+            name: "neg.txt",
+            sizeBytes: -1,
+          },
+          { type: "invalid", path: "x", name: "x" },
+          null,
+        ],
+      },
+    ];
+
+    for (const candidate of cases) {
+      const raw = JSON.stringify(candidate);
+      const zodParsed = zodStorageSchema.safeParse(JSON.parse(raw));
+      const expected = zodParsed.success
+        ? zodParsed.data
+        : emptyPromptDraftState();
+      expect(parsePromptDraftStorage(raw), raw).toEqual(expected);
+    }
+  });
+
+  it("keeps prompt-draft.ts free of runtime imports", () => {
+    const source = readFileSync(
+      new URL("../src/prompt/prompt-draft.ts", import.meta.url),
+      "utf8",
+    );
+    expect([...source.matchAll(/^import\s+(?!type\b)/gm)]).toEqual([]);
   });
 });

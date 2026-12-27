@@ -1,27 +1,26 @@
-import {
-  promptTextMentionSchema,
-  type PromptInput,
-  type PromptTextMention,
+import type {
+  PromptInput,
+  PromptMentionResource,
+  PromptTextMention,
 } from "@bb/domain";
-import { uploadedPromptAttachmentSchema } from "@bb/server-contract/prompt-attachments";
-import { z } from "zod";
 
-const draftAttachmentFields = uploadedPromptAttachmentSchema
-  .omit({ sourceProjectId: true })
-  .extend({ sizeBytes: z.number().nonnegative().optional() });
+type DraftAttachmentBase = {
+  type: "localImage" | "localFile";
+  path: string;
+  name: string;
+  mimeType?: string;
+  sizeBytes?: number;
+};
 
-const promptDraftAttachmentSchema = z.union([
-  draftAttachmentFields.extend({
-    hostId: z.string().min(1),
-    sourceProjectId: z.undefined().optional(),
-  }),
-  draftAttachmentFields.extend({
-    sourceProjectId: z.string().min(1).optional(),
-    hostId: z.undefined().optional(),
-  }),
-]);
-
-export type PromptDraftAttachment = z.infer<typeof promptDraftAttachmentSchema>;
+export type PromptDraftAttachment =
+  | (DraftAttachmentBase & {
+      hostId: string;
+      sourceProjectId?: undefined;
+    })
+  | (DraftAttachmentBase & {
+      sourceProjectId?: string;
+      hostId?: undefined;
+    });
 
 function attachmentOwner(attachment: {
   sourceProjectId?: string;
@@ -39,33 +38,260 @@ export interface PromptDraftState {
   attachments: PromptDraftAttachment[];
 }
 
-const promptDraftStorageSchema = z.object({
-  text: z.string().default(""),
-  mentions: z
-    .array(z.unknown())
-    .default([])
-    .transform((items) =>
-      items.flatMap((item) => {
-        const result = promptTextMentionSchema.safeParse(item);
-        return result.success ? [result.data] : [];
-      }),
-    ),
-  attachments: z
-    .array(z.unknown())
-    .default([])
-    .transform((items) =>
-      items.flatMap((item) => {
-        const result = promptDraftAttachmentSchema.safeParse(item);
-        if (!result.success) return [];
-        const { sizeBytes, ...attachment } = result.data;
-        return [
-          sizeBytes === undefined || sizeBytes === 0
-            ? attachment
-            : { ...attachment, sizeBytes },
-        ];
-      }),
-    ),
-});
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function parsePromptMentionResource(
+  value: unknown,
+): PromptMentionResource | null {
+  if (!isPlainObject(value)) {
+    return null;
+  }
+  const normalized =
+    value.kind === "folder" && typeof value.folderId === "string"
+      ? { ...value, kind: "section", sectionId: value.folderId }
+      : value;
+
+  switch (normalized.kind) {
+    case "thread":
+      if (
+        typeof normalized.threadId !== "string" ||
+        typeof normalized.label !== "string" ||
+        (normalized.projectId !== undefined &&
+          typeof normalized.projectId !== "string")
+      ) {
+        return null;
+      }
+      return {
+        kind: "thread",
+        threadId: normalized.threadId,
+        ...(normalized.projectId !== undefined
+          ? { projectId: normalized.projectId }
+          : {}),
+        label: normalized.label,
+      };
+    case "project":
+      if (
+        typeof normalized.projectId !== "string" ||
+        typeof normalized.label !== "string"
+      ) {
+        return null;
+      }
+      return {
+        kind: "project",
+        projectId: normalized.projectId,
+        label: normalized.label,
+      };
+    case "section":
+      if (
+        typeof normalized.sectionId !== "string" ||
+        typeof normalized.label !== "string"
+      ) {
+        return null;
+      }
+      return {
+        kind: "section",
+        sectionId: normalized.sectionId,
+        label: normalized.label,
+      };
+    case "path":
+      if (
+        (normalized.source !== "workspace" &&
+          normalized.source !== "thread-storage") ||
+        (normalized.entryKind !== "file" &&
+          normalized.entryKind !== "directory") ||
+        typeof normalized.path !== "string" ||
+        typeof normalized.label !== "string"
+      ) {
+        return null;
+      }
+      return {
+        kind: "path",
+        source: normalized.source,
+        entryKind: normalized.entryKind,
+        path: normalized.path,
+        label: normalized.label,
+      };
+    case "command":
+      if (
+        (normalized.trigger !== "/" && normalized.trigger !== "$") ||
+        typeof normalized.name !== "string" ||
+        (normalized.source !== "skill" && normalized.source !== "command") ||
+        (normalized.origin !== "builtin" &&
+          normalized.origin !== "project" &&
+          normalized.origin !== "user") ||
+        typeof normalized.label !== "string" ||
+        (normalized.argumentHint !== null &&
+          typeof normalized.argumentHint !== "string")
+      ) {
+        return null;
+      }
+      return {
+        kind: "command",
+        trigger: normalized.trigger,
+        name: normalized.name,
+        source: normalized.source,
+        origin: normalized.origin,
+        label: normalized.label,
+        argumentHint: normalized.argumentHint,
+      };
+    case "plugin":
+      if (
+        typeof normalized.pluginId !== "string" ||
+        typeof normalized.itemId !== "string" ||
+        typeof normalized.label !== "string" ||
+        (normalized.icon !== undefined &&
+          normalized.icon !== null &&
+          typeof normalized.icon !== "string")
+      ) {
+        return null;
+      }
+      return {
+        kind: "plugin",
+        pluginId: normalized.pluginId,
+        ...(normalized.icon !== undefined ? { icon: normalized.icon } : {}),
+        itemId: normalized.itemId,
+        label: normalized.label,
+      };
+    case "attachment":
+      if (
+        typeof normalized.path !== "string" ||
+        typeof normalized.label !== "string"
+      ) {
+        return null;
+      }
+      return {
+        kind: "attachment",
+        path: normalized.path,
+        label: normalized.label,
+      };
+    default:
+      return null;
+  }
+}
+
+function parsePromptTextMention(value: unknown): PromptTextMention | null {
+  if (
+    !isPlainObject(value) ||
+    !isNonNegativeSafeInteger(value.start) ||
+    !isNonNegativeSafeInteger(value.end)
+  ) {
+    return null;
+  }
+  const resource = parsePromptMentionResource(value.resource);
+  if (resource === null) {
+    return null;
+  }
+  return {
+    start: value.start,
+    end: value.end,
+    resource,
+  };
+}
+
+function parsePromptDraftAttachment(
+  value: unknown,
+): PromptDraftAttachment | null {
+  if (!isPlainObject(value)) {
+    return null;
+  }
+  if (
+    (value.type !== "localImage" && value.type !== "localFile") ||
+    typeof value.path !== "string" ||
+    typeof value.name !== "string" ||
+    (value.mimeType !== undefined && typeof value.mimeType !== "string")
+  ) {
+    return null;
+  }
+  let sizeBytes: number | undefined;
+  if (value.sizeBytes !== undefined) {
+    if (
+      typeof value.sizeBytes !== "number" ||
+      !Number.isFinite(value.sizeBytes) ||
+      value.sizeBytes < 0
+    ) {
+      return null;
+    }
+    if (value.sizeBytes !== 0) {
+      sizeBytes = value.sizeBytes;
+    }
+  }
+
+  const base: DraftAttachmentBase = {
+    type: value.type,
+    path: value.path,
+    name: value.name,
+    ...(value.mimeType !== undefined ? { mimeType: value.mimeType } : {}),
+    ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+  };
+
+  if (
+    typeof value.hostId === "string" &&
+    value.hostId.length > 0 &&
+    value.sourceProjectId === undefined
+  ) {
+    return { ...base, hostId: value.hostId };
+  }
+  if (value.hostId === undefined) {
+    if (value.sourceProjectId === undefined) {
+      return base;
+    }
+    if (
+      typeof value.sourceProjectId === "string" &&
+      value.sourceProjectId.length > 0
+    ) {
+      return { ...base, sourceProjectId: value.sourceProjectId };
+    }
+  }
+  return null;
+}
+
+function parsePromptDraftObject(value: unknown): PromptDraftState | null {
+  if (!isPlainObject(value)) {
+    return null;
+  }
+  let text = "";
+  if (value.text !== undefined) {
+    if (typeof value.text !== "string") {
+      return null;
+    }
+    text = value.text;
+  }
+  const mentions: PromptTextMention[] = [];
+  if (value.mentions !== undefined) {
+    if (!Array.isArray(value.mentions)) {
+      return null;
+    }
+    for (const item of value.mentions) {
+      const parsed = parsePromptTextMention(item);
+      if (parsed !== null) {
+        mentions.push(parsed);
+      }
+    }
+  }
+  const attachments: PromptDraftAttachment[] = [];
+  if (value.attachments !== undefined) {
+    if (!Array.isArray(value.attachments)) {
+      return null;
+    }
+    for (const item of value.attachments) {
+      const parsed = parsePromptDraftAttachment(item);
+      if (parsed !== null) {
+        attachments.push(parsed);
+      }
+    }
+  }
+  return { text, mentions, attachments };
+}
 
 export function emptyPromptDraftState(): PromptDraftState {
   return {
@@ -145,8 +371,7 @@ export function parsePromptDraftStorage(
 
   try {
     const parsed: unknown = JSON.parse(rawValue);
-    const result = promptDraftStorageSchema.safeParse(parsed);
-    return result.success ? result.data : emptyPromptDraftState();
+    return parsePromptDraftObject(parsed) ?? emptyPromptDraftState();
   } catch {
     return emptyPromptDraftState();
   }
