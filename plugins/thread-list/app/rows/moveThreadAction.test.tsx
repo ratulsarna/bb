@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, waitFor } from "@testing-library/react";
+import { act, cleanup, waitFor } from "@testing-library/react";
 import { experimental_makeActionContext } from "@get-bb/plugin-sdk/testing";
 import { createStore, Provider } from "jotai";
 import type { ReactNode } from "react";
@@ -24,6 +24,10 @@ import {
   resetSidebarDataCacheForTest,
   useSidebarData,
 } from "../model/use-sidebar-data.js";
+import {
+  sidebarManualSectionOrderAtom,
+  sidebarOrganizationModeAtom,
+} from "../preferences/atoms.js";
 
 installTestPluginRuntime();
 const { experimental_useAppPanel, useBbNavigate, useSdk } =
@@ -408,5 +412,241 @@ describe("Move to section sidebar subscription", () => {
       experimental_enabled: false,
       experimental_paginateActive: true,
     });
+  });
+
+  it("falls back to a paginated subscription when useSidebarData unmounts", async () => {
+    const spy = vi.spyOn(
+      getRuntime().pluginSdkApp,
+      "experimental_useSidebarThreads",
+    );
+    const store = createStore();
+    const collected: { current: Collected | null } = { current: null };
+
+    function SidebarPublisher() {
+      useSidebarData();
+      return null;
+    }
+
+    function Combined({ mountSidebar }: { mountSidebar: boolean }) {
+      return (
+        <StoreHarness store={store}>
+          {mountSidebar ? <SidebarPublisher /> : null}
+          <Probe collected={collected} />
+        </StoreHarness>
+      );
+    }
+
+    const slot = renderSlot(
+      { component: Combined },
+      { mountSidebar: true },
+      {
+        sidebarThreads: {
+          threads: [],
+          projects: [makePluginProject()],
+          sections: [
+            makeSection("sec_a", "Alpha"),
+            makeSection("sec_b", "Beta"),
+          ],
+        },
+        rpc: {
+          listPreferences: () => ({
+            preferences: {
+              organizationMode: "chronological",
+              manualSectionOrder: [
+                "pinned",
+                "threads",
+                "section:sec_a",
+                "section:sec_b",
+              ],
+            },
+          }),
+        },
+      },
+    );
+
+    await waitFor(() =>
+      expect(collected.current?.item(makeTarget())?.choices?.items).toEqual([
+        { id: "threads", label: "Threads", selected: false, disabled: false },
+        { id: "sec_a", label: "Alpha", selected: true, disabled: true },
+        { id: "sec_b", label: "Beta", selected: false, disabled: false },
+      ]),
+    );
+    spy.mockClear();
+
+    slot.rerender(<Combined mountSidebar={false} />);
+    await waitFor(() =>
+      expect(collected.current?.item(makeTarget())?.choices?.items).toEqual([
+        { id: "threads", label: "Threads", selected: false, disabled: false },
+        { id: "sec_a", label: "Alpha", selected: true, disabled: true },
+        { id: "sec_b", label: "Beta", selected: false, disabled: false },
+      ]),
+    );
+
+    expect(spy.mock.calls.length).toBeGreaterThan(0);
+    for (const [options] of spy.mock.calls) {
+      expect(options?.experimental_paginateActive).toBe(true);
+    }
+    expect(spy.mock.calls.at(-1)?.[0]).toMatchObject({
+      experimental_enabled: true,
+      experimental_paginateActive: true,
+    });
+  });
+
+  it("reflects renamed, added, deleted, and reordered sections immediately while mounted", async () => {
+    const store = createStore();
+    const collected: { current: Collected | null } = { current: null };
+    let currentSections = [
+      makeSection("sec_a", "Alpha"),
+      makeSection("sec_b", "Beta"),
+    ];
+    const baseHook = getRuntime().pluginSdkApp.experimental_useSidebarThreads;
+    vi.spyOn(
+      getRuntime().pluginSdkApp,
+      "experimental_useSidebarThreads",
+    ).mockImplementation((options) => {
+      const state = baseHook(options) as Record<string, unknown>;
+      return { ...state, sections: currentSections };
+    });
+
+    function SidebarPublisher({ version }: { version: number }) {
+      void version;
+      useSidebarData();
+      return null;
+    }
+
+    function Combined({ version }: { version: number }) {
+      return (
+        <StoreHarness store={store}>
+          <SidebarPublisher version={version} />
+          <Probe collected={collected} />
+        </StoreHarness>
+      );
+    }
+
+    const slot = renderSlot(
+      { component: Combined },
+      { version: 1 },
+      {
+        sidebarThreads: {
+          threads: [],
+          projects: [makePluginProject()],
+          sections: currentSections,
+        },
+        rpc: {
+          listPreferences: () => ({
+            preferences: {
+              organizationMode: "chronological",
+              manualSectionOrder: [
+                "pinned",
+                "threads",
+                "section:sec_a",
+                "section:sec_b",
+              ],
+            },
+          }),
+        },
+      },
+    );
+
+    await waitFor(() =>
+      expect(
+        collected.current
+          ?.item(makeTarget())
+          ?.choices?.items.map((choice) => choice.label),
+      ).toEqual(["Threads", "Alpha", "Beta"]),
+    );
+
+    currentSections = [
+      makeSection("sec_a", "Alpha Prime"),
+      makeSection("sec_c", "Gamma"),
+    ];
+    slot.rerender(<Combined version={2} />);
+    await waitFor(() =>
+      expect(
+        collected.current
+          ?.item(makeTarget())
+          ?.choices?.items.map((choice) => choice.label),
+      ).toEqual(["Threads", "Alpha Prime", "Gamma"]),
+    );
+
+    act(() => {
+      store.set(sidebarManualSectionOrderAtom, [
+        "pinned",
+        "section:sec_c",
+        "threads",
+        "section:sec_a",
+      ]);
+    });
+    await waitFor(() =>
+      expect(
+        collected.current
+          ?.item(makeTarget())
+          ?.choices?.items.map((choice) => choice.label),
+      ).toEqual(["Gamma", "Threads", "Alpha Prime"]),
+    );
+  });
+
+  it("toggles destinations cleanly when switching between chronological, project, and machine modes", async () => {
+    const store = createStore();
+    const collected: { current: Collected | null } = { current: null };
+    const spy = vi.spyOn(
+      getRuntime().pluginSdkApp,
+      "experimental_useSidebarThreads",
+    );
+
+    renderSlot(
+      { component: StoreHarness },
+      { children: <Probe collected={collected} />, store },
+      {
+        sidebarThreads: {
+          threads: [],
+          projects: [makePluginProject()],
+          sections: [makeSection("sec_a", "Alpha")],
+        },
+        rpc: {
+          listPreferences: () => ({
+            preferences: {
+              organizationMode: "chronological",
+              manualSectionOrder: ["pinned", "threads", "section:sec_a"],
+            },
+          }),
+        },
+      },
+    );
+
+    await waitFor(() =>
+      expect(collected.current?.item(makeTarget())?.choices?.items).toEqual([
+        { id: "threads", label: "Threads", selected: false, disabled: false },
+        { id: "sec_a", label: "Alpha", selected: true, disabled: true },
+      ]),
+    );
+
+    act(() => {
+      store.set(sidebarOrganizationModeAtom, "project");
+    });
+    await waitFor(() =>
+      expect(collected.current?.item(makeTarget())).toBeNull(),
+    );
+    expect(spy.mock.calls.at(-1)?.[0]).toMatchObject({
+      experimental_enabled: false,
+      experimental_paginateActive: true,
+    });
+
+    act(() => {
+      store.set(sidebarOrganizationModeAtom, "machine");
+    });
+    await waitFor(() =>
+      expect(collected.current?.item(makeTarget())).toBeNull(),
+    );
+
+    act(() => {
+      store.set(sidebarOrganizationModeAtom, "chronological");
+    });
+    await waitFor(() =>
+      expect(collected.current?.item(makeTarget())?.choices?.items).toEqual([
+        { id: "threads", label: "Threads", selected: false, disabled: false },
+        { id: "sec_a", label: "Alpha", selected: true, disabled: true },
+      ]),
+    );
   });
 });

@@ -239,14 +239,20 @@ export function ThreadActionSurfaceVisibility({
 interface ThreadActionDemandSnapshot {
   allMenu: boolean;
   allHeader: boolean;
+  drainingAllMenu: boolean;
+  drainingAllHeader: boolean;
   keys: ReadonlySet<string>;
+  drainingKeys: ReadonlySet<string>;
 }
 
 const NO_DEMAND_KEYS: ReadonlySet<string> = new Set();
 const EMPTY_DEMAND: ThreadActionDemandSnapshot = {
   allMenu: false,
   allHeader: false,
+  drainingAllMenu: false,
+  drainingAllHeader: false,
   keys: NO_DEMAND_KEYS,
+  drainingKeys: NO_DEMAND_KEYS,
 };
 
 const demandedAllCounts: Record<PluginThreadActionPlacement, number> = {
@@ -273,33 +279,79 @@ function isKnownStaticKey(key: string): boolean {
   return record !== undefined && record.registration.useData === undefined;
 }
 
+function sameKeySet(
+  left: ReadonlySet<string>,
+  right: ReadonlySet<string>,
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const key of left) {
+    if (!right.has(key)) return false;
+  }
+  return true;
+}
+
 function updateDemandSnapshot(): void {
   const nextAllMenu = demandedAllCounts.menu > 0;
   const nextAllHeader = demandedAllCounts.header > 0;
+  const nextDrainingAllMenu =
+    !nextAllMenu && (demandSnapshot.allMenu || demandSnapshot.drainingAllMenu);
+  const nextDrainingAllHeader =
+    !nextAllHeader &&
+    (demandSnapshot.allHeader || demandSnapshot.drainingAllHeader);
   const nextKeys = new Set<string>();
   for (const key of demandedKeyCounts.keys()) {
     if (!isKnownStaticKey(key)) nextKeys.add(key);
   }
-  let keysSame = nextKeys.size === demandSnapshot.keys.size;
-  if (keysSame) {
-    for (const key of nextKeys) {
-      if (!demandSnapshot.keys.has(key)) {
-        keysSame = false;
-        break;
-      }
+  const nextDrainingKeys = new Set<string>();
+  if (!nextAllMenu) {
+    for (const key of demandSnapshot.drainingKeys) {
+      if (!nextKeys.has(key)) nextDrainingKeys.add(key);
+    }
+    for (const key of demandSnapshot.keys) {
+      if (!nextKeys.has(key)) nextDrainingKeys.add(key);
     }
   }
+  const keysSame = sameKeySet(nextKeys, demandSnapshot.keys);
+  const drainingKeysSame = sameKeySet(
+    nextDrainingKeys,
+    demandSnapshot.drainingKeys,
+  );
   if (
     nextAllMenu === demandSnapshot.allMenu &&
     nextAllHeader === demandSnapshot.allHeader &&
-    keysSame
+    nextDrainingAllMenu === demandSnapshot.drainingAllMenu &&
+    nextDrainingAllHeader === demandSnapshot.drainingAllHeader &&
+    keysSame &&
+    drainingKeysSame
   ) {
     return;
   }
   demandSnapshot = {
     allMenu: nextAllMenu,
     allHeader: nextAllHeader,
+    drainingAllMenu: nextDrainingAllMenu,
+    drainingAllHeader: nextDrainingAllHeader,
     keys: keysSame ? demandSnapshot.keys : nextKeys,
+    drainingKeys: drainingKeysSame
+      ? demandSnapshot.drainingKeys
+      : nextDrainingKeys,
+  };
+  for (const listener of demandListeners) listener();
+}
+
+function finishDrainingDemand(): void {
+  if (
+    !demandSnapshot.drainingAllMenu &&
+    !demandSnapshot.drainingAllHeader &&
+    demandSnapshot.drainingKeys.size === 0
+  ) {
+    return;
+  }
+  demandSnapshot = {
+    ...demandSnapshot,
+    drainingAllMenu: false,
+    drainingAllHeader: false,
+    drainingKeys: NO_DEMAND_KEYS,
   };
   for (const listener of demandListeners) listener();
 }
@@ -335,7 +387,7 @@ function retainDemand(
   };
 }
 
-function isDataRecordDemanded(
+function isDataRecordActive(
   record: ThreadActionRegistrationRecord,
   demand: ThreadActionDemandSnapshot,
 ): boolean {
@@ -345,6 +397,17 @@ function isDataRecordDemanded(
     : demand.allMenu ||
         demand.keys.has(record.key) ||
         demandedKeyCounts.has(record.key);
+}
+
+function isDataRecordMounted(
+  record: ThreadActionRegistrationRecord,
+  demand: ThreadActionDemandSnapshot,
+): boolean {
+  if (isDataRecordActive(record, demand)) return true;
+  if (record.registration.useData === undefined) return false;
+  return record.placement === "header"
+    ? demand.drainingAllHeader
+    : demand.drainingAllMenu || demand.drainingKeys.has(record.key);
 }
 
 export function resetThreadActionRegistryForTest(): void {
@@ -511,6 +574,7 @@ function useThreadActionRecords(
 }
 
 const EMPTY_THREAD_IDS: readonly string[] = [];
+const EMPTY_THREADS: readonly PluginThreadActionTarget[] = [];
 
 function ThreadActionSubscribedTargetLoaders() {
   const threadIds = useSyncExternalStore(
@@ -526,9 +590,11 @@ function ThreadActionSubscribedTargetLoaders() {
 
 function ThreadActionDataCollectors({
   dataRecords,
+  demand,
   getContextForPlugin,
 }: {
   dataRecords: readonly ThreadActionRegistrationRecord[];
+  demand: ThreadActionDemandSnapshot;
   getContextForPlugin: (pluginId: string) => ExperimentalPluginActionContext;
 }) {
   const threadIds = useSyncExternalStore(
@@ -536,10 +602,12 @@ function ThreadActionDataCollectors({
     getSubscribedThreadIds,
   );
   const hasMenuDataRecord = dataRecords.some(
-    (record) => record.placement === "menu",
+    (record) =>
+      record.placement === "menu" && isDataRecordActive(record, demand),
   );
   const hasHeaderDataRecord = dataRecords.some(
-    (record) => record.placement === "header",
+    (record) =>
+      record.placement === "header" && isDataRecordActive(record, demand),
   );
   const threads = {
     menu: useThreadActionTargets(
@@ -549,18 +617,21 @@ function ThreadActionDataCollectors({
       hasHeaderDataRecord ? threadIds.header : EMPTY_THREAD_IDS,
     ),
   };
-  return dataRecords.map((record) => (
-    <PluginContext.Provider key={record.instanceKey} value={record.pluginId}>
-      <ThreadActionCollectorBoundary registrationKey={record.key}>
-        <ThreadActionCollector
-          record={record}
-          threadIds={threadIds[record.placement]}
-          threads={threads[record.placement]}
-          getContextForPlugin={getContextForPlugin}
-        />
-      </ThreadActionCollectorBoundary>
-    </PluginContext.Provider>
-  ));
+  return dataRecords.map((record) => {
+    const active = isDataRecordActive(record, demand);
+    return (
+      <PluginContext.Provider key={record.instanceKey} value={record.pluginId}>
+        <ThreadActionCollectorBoundary registrationKey={record.key}>
+          <ThreadActionCollector
+            record={record}
+            threadIds={active ? threadIds[record.placement] : EMPTY_THREAD_IDS}
+            threads={active ? threads[record.placement] : EMPTY_THREADS}
+            getContextForPlugin={getContextForPlugin}
+          />
+        </ThreadActionCollectorBoundary>
+      </PluginContext.Provider>
+    );
+  });
 }
 
 function createPluginContextGetter(
@@ -599,15 +670,24 @@ function ThreadActionCollectorHost({
     };
   }, [getContextForPlugin]);
   const dataRecords = useMemo(
-    () => records.filter((record) => isDataRecordDemanded(record, demand)),
+    () => records.filter((record) => isDataRecordMounted(record, demand)),
     [demand, records],
   );
+  const hasDraining =
+    demand.drainingAllMenu ||
+    demand.drainingAllHeader ||
+    demand.drainingKeys.size > 0;
+  useEffect(() => {
+    if (!hasDraining) return;
+    finishDrainingDemand();
+  }, [demand, hasDraining]);
   return (
     <>
       <ThreadActionSubscribedTargetLoaders />
       {dataRecords.length > 0 ? (
         <ThreadActionDataCollectors
           dataRecords={dataRecords}
+          demand={demand}
           getContextForPlugin={getContextForPlugin}
         />
       ) : null}

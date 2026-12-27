@@ -249,6 +249,86 @@ describe("useSectionThreadDnd item order", () => {
       firstSectionAIds,
     );
   });
+
+  it("tracks active drag targets accurately across rapid pointer moves, section drops, Escape cancel, and outside drops", async () => {
+    const sectionAParentKey =
+      LOOKUP.sectionParentKeyBySectionId.get("section:a")!;
+    const { result, inspection, rerender } = renderSectionThreadDnd();
+    const props = () => result.current!.dndContextProps;
+
+    act(() => props().onDragStart?.(dragStart("dragged")));
+    expect(result.current?.isDragging).toBe(true);
+    expect(result.current?.activeItemId).toBe("dragged");
+    expect(result.current?.activeThread?.id).toBe("dragged");
+
+    act(() => props().onDragOver?.(dragOver("dragged", "section:b")));
+    expect(result.current?.dragOverParentKey).toBe(SECTION_B_PARENT_KEY);
+    expect(result.current?.unchangedParentKey).toBeNull();
+
+    act(() => props().onDragOver?.(dragOver("dragged", "loose")));
+    expect(result.current?.dragOverParentKey).toBe(CHRONOLOGICAL_CONTAINER_ID);
+
+    act(() => props().onDragOver?.(dragOver("dragged", "peer-a")));
+    expect(result.current?.dragOverParentKey).toBeNull();
+    expect(result.current?.unchangedParentKey).toBe(sectionAParentKey);
+
+    act(() => props().onDragOver?.(dragOver("dragged", "section:b")));
+    expect(result.current?.dragOverParentKey).toBe(SECTION_B_PARENT_KEY);
+    expect(result.current?.unchangedParentKey).toBeNull();
+
+    updateThreadFake.mockResolvedValueOnce(undefined as never);
+    act(() => props().onDragEnd?.(dragEnd("dragged", "section:b")));
+    await flushTasks();
+    expect(inspection.sdkCalls).toContainEqual({
+      method: "threads.update",
+      args: [{ threadId: "dragged", sectionId: "b" }],
+    });
+    rerender({ rootItems: ROOT_ITEMS });
+    expect(result.current?.isDragging).toBe(false);
+    expect(result.current?.activeItemId).toBeNull();
+    expect(result.current?.dragOverParentKey).toBeNull();
+
+    const callsAfterDrop = inspection.sdkCalls.length;
+    act(() => props().onDragStart?.(dragStart("dragged")));
+    act(() =>
+      props().onDragOver?.(
+        dragOver("dragged", getSidebarThreadRowDroppableId("in-b")),
+      ),
+    );
+    expect(result.current?.nestTarget).toEqual({
+      threadId: "in-b",
+      state: "valid",
+    });
+    act(() =>
+      props().onDragCancel?.({
+        active: { id: "dragged" },
+      } as DragCancelEvent),
+    );
+    expect(result.current?.isDragging).toBe(false);
+    expect(result.current?.activeItemId).toBeNull();
+    expect(result.current?.activeThread).toBeNull();
+    expect(result.current?.dragOverParentKey).toBeNull();
+    expect(result.current?.unchangedParentKey).toBeNull();
+    expect(result.current?.nestTarget).toBeNull();
+    expect(inspection.sdkCalls).toHaveLength(callsAfterDrop);
+
+    act(() => props().onDragStart?.(dragStart("dragged")));
+    act(() => props().onDragOver?.(dragOver("dragged", "section:b")));
+    expect(result.current?.dragOverParentKey).toBe(SECTION_B_PARENT_KEY);
+    act(() =>
+      props().onDragEnd?.({
+        active: { id: "dragged" },
+        over: null,
+      } as DragEndEvent),
+    );
+    await flushTasks();
+    expect(result.current?.isDragging).toBe(false);
+    expect(result.current?.activeItemId).toBeNull();
+    expect(result.current?.activeThread).toBeNull();
+    expect(result.current?.dragOverParentKey).toBeNull();
+    expect(result.current?.unchangedParentKey).toBeNull();
+    expect(inspection.sdkCalls).toHaveLength(callsAfterDrop);
+  });
 });
 
 describe("useSectionThreadDnd pin mutations", () => {
