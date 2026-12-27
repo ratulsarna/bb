@@ -1,3 +1,4 @@
+import { createBrowserBbSdkAreas } from "./browser-areas.js";
 import {
   createBbSdk,
   createBuiltinPlanCommandTextInput,
@@ -39,7 +40,7 @@ export function createBrowserTransport(
 export function createBrowserBbSdk(
   args: CreateBrowserBbSdkArgs = {},
 ): BrowserBbSdk {
-  return createBbSdk({
+  return createBrowserBbSdkAreas({
     context: args.context,
     transport: createBrowserTransport(args),
   });
