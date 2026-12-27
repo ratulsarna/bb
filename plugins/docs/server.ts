@@ -43,10 +43,20 @@ import {
   type Vault,
 } from "./contract.js";
 import {
+  PRESENCE_SIGNATURE,
   createVaultWatches,
   watchNativeVault,
+  type RemoteEntrySignature,
   type WatchVault,
 } from "./vault-watches.js";
+import {
+  NOTE_METADATA_CACHE_MIGRATION,
+  cachedEntrySignature,
+  createNoteMetadataCache,
+  localStatSignature,
+  statLocalFile,
+  type CachedNoteMetadata,
+} from "./note-metadata-cache.js";
 
 const DEFAULT_DIR = "~/Notes";
 const PREVIEW_LENGTH = 100;
@@ -56,6 +66,7 @@ const SYNC_STATE_VERSION = 1;
 const MENTION_SUMMARY_TTL_MS = 10_000;
 const PREVIEW_RENEW_BEFORE_MS = 2 * 60_000;
 const SUMMARY_READ_CONCURRENCY = 8;
+const LOCAL_STAT_CONCURRENCY = 32;
 
 class CliUsageError extends PluginCliError {
   constructor(message: string) {
@@ -258,6 +269,14 @@ function markdownHeadingLevel(line: string): number | null {
   return match ? match[1]!.length : null;
 }
 
+function fileSignature(file: {
+  modifiedAtMs?: number;
+  sizeBytes: number;
+  sha256: string;
+}): string {
+  return `sig:${file.modifiedAtMs ?? 0}:${file.sizeBytes}:${file.sha256}`;
+}
+
 function summarizeMarkdown(
   content: string,
   fallback: string,
@@ -379,7 +398,9 @@ export default async function plugin(
       data TEXT NOT NULL,
       PRIMARY KEY (vault_id, path)
     )`,
+    NOTE_METADATA_CACHE_MIGRATION,
   ]);
+  const noteMetadataCache = createNoteMetadataCache(db);
 
   let seededDefaultVault = false;
   if (
@@ -467,44 +488,149 @@ export default async function plugin(
     vault: Vault,
     knownEntries?: VaultEntry[],
     signal?: AbortSignal,
+    options?: { truncated?: boolean },
   ): Promise<NoteSummary[]> {
-    const entries = knownEntries ?? (await listEntries(vault, signal)).entries;
+    let entries: VaultEntry[];
+    let truncated: boolean;
+    if (knownEntries) {
+      entries = knownEntries;
+      truncated = options?.truncated ?? false;
+    } else {
+      const listed = await listEntries(vault, signal);
+      entries = listed.entries;
+      truncated = listed.truncated;
+    }
     const markdownPaths = entries
       .filter((entry) => entry.kind === "file" && /\.md$/i.test(entry.path))
       .map((entry) => entry.path);
+    const cachedByPath = noteMetadataCache.loadVault(vault.id);
+    const isRemote = vault.hostId !== null;
+    const upserts: CachedNoteMetadata[] = [];
     const notes: Array<NoteSummary | null> = markdownPaths.map(() => null);
+    const toRead: Array<{
+      index: number;
+      notePath: string;
+      fullPath: string;
+      localStats: { mtimeMs: number; size: number } | null;
+    }> = [];
+    if (isRemote) {
+      for (let index = 0; index < markdownPaths.length; index += 1) {
+        const notePath = markdownPaths[index]!;
+        const cached = cachedByPath.get(notePath);
+        if (cached) {
+          notes[index] = {
+            path: notePath,
+            title: cached.title,
+            preview: cached.preview,
+            modifiedAtMs: cached.modifiedAtMs,
+          };
+        } else {
+          toRead.push({
+            index,
+            notePath,
+            fullPath: localFilePath(vault.rootPath, notePath),
+            localStats: null,
+          });
+        }
+      }
+    } else {
+      const localStatsByIndex: Array<{ mtimeMs: number; size: number } | null> =
+        markdownPaths.map(() => null);
+      let statIndex = 0;
+      await Promise.all(
+        Array.from(
+          { length: Math.min(LOCAL_STAT_CONCURRENCY, markdownPaths.length) },
+          async () => {
+            while (statIndex < markdownPaths.length) {
+              signal?.throwIfAborted();
+              const index = statIndex++;
+              const notePath = markdownPaths[index]!;
+              localStatsByIndex[index] = await statLocalFile(
+                localFilePath(vault.rootPath, notePath),
+              );
+            }
+          },
+        ),
+      );
+      signal?.throwIfAborted();
+      for (let index = 0; index < markdownPaths.length; index += 1) {
+        const notePath = markdownPaths[index]!;
+        const localStats = localStatsByIndex[index] ?? null;
+        const cached = cachedByPath.get(notePath);
+        if (
+          localStats !== null &&
+          cached &&
+          cached.mtimeMs === localStats.mtimeMs &&
+          cached.sizeBytes === localStats.size
+        ) {
+          notes[index] = {
+            path: notePath,
+            title: cached.title,
+            preview: cached.preview,
+            modifiedAtMs: cached.modifiedAtMs,
+          };
+        } else {
+          toRead.push({
+            index,
+            notePath,
+            fullPath: localFilePath(vault.rootPath, notePath),
+            localStats,
+          });
+        }
+      }
+    }
     let nextIndex = 0;
     await Promise.all(
       Array.from(
-        { length: Math.min(SUMMARY_READ_CONCURRENCY, markdownPaths.length) },
+        { length: Math.min(SUMMARY_READ_CONCURRENCY, toRead.length) },
         async () => {
-          while (nextIndex < markdownPaths.length) {
+          while (nextIndex < toRead.length) {
             signal?.throwIfAborted();
-            const index = nextIndex++;
-            const notePath = markdownPaths[index]!;
+            const item = toRead[nextIndex++]!;
             try {
               const file = await bb.sdk.files.read({
                 ...hostArgs(vault),
-                path: localFilePath(vault.rootPath, notePath),
+                path: item.fullPath,
                 rootPath: vault.rootPath,
                 ...(signal ? { signal } : {}),
               });
               const fallback = path.posix
-                .basename(notePath)
+                .basename(item.notePath)
                 .replace(/\.md$/i, "");
               const summary = summarizeMarkdown(file.content, fallback);
-              notes[index] = {
-                path: notePath,
+              const modifiedAtMs =
+                file.modifiedAtMs ?? item.localStats?.mtimeMs ?? 0;
+              notes[item.index] = {
+                path: item.notePath,
                 title: summary.title,
                 preview: summary.preview,
-                modifiedAtMs: file.modifiedAtMs ?? 0,
+                modifiedAtMs,
               };
+              if (isRemote || item.localStats !== null) {
+                upserts.push({
+                  path: item.notePath,
+                  mtimeMs: item.localStats?.mtimeMs ?? modifiedAtMs,
+                  sizeBytes: item.localStats?.size ?? file.sizeBytes,
+                  title: summary.title,
+                  preview: summary.preview,
+                  modifiedAtMs,
+                  sha256: file.sha256,
+                });
+              }
             } catch {}
           }
         },
       ),
     );
     signal?.throwIfAborted();
+    const removals: string[] = [];
+    if (!truncated && cachedByPath.size > 0) {
+      const present = new Set(markdownPaths);
+      for (const cachedPath of cachedByPath.keys()) {
+        if (!present.has(cachedPath)) removals.push(cachedPath);
+      }
+    }
+    noteMetadataCache.syncBatch(vault.id, upserts, removals);
     return notes
       .filter((note): note is NoteSummary => note !== null)
       .sort((a, b) => b.modifiedAtMs - a.modifiedAtMs);
@@ -521,46 +647,182 @@ export default async function plugin(
   >();
   const mentionLifetime = new AbortController();
   const treeSummaries = new Map<string, Map<string, string>>();
+  const recentRemoteTitles = new Map<string, Map<string, string>>();
   const watches = createVaultWatches({
     getVault,
     watchVault,
     invalidate: (tags) => invalidate(tags),
-    scanRemote: async (vault, signal) => {
-      const { entries } = await listEntries(vault, signal);
-      const notes = await listNoteSummaries(vault, entries, signal);
-      const modified = new Map<string, number>(
-        entries.map((entry) => [entry.path, 0]),
+    scanRemote: async (vault, signal, watchedPaths) => {
+      const { entries, truncated } = await listEntries(vault, signal);
+      const signatures = new Map<string, RemoteEntrySignature>();
+      if (vault.hostId === null) {
+        const fileEntries: VaultEntry[] = [];
+        for (const entry of entries) {
+          signatures.set(entry.path, PRESENCE_SIGNATURE);
+          if (entry.kind === "file") fileEntries.push(entry);
+        }
+        let nextIndex = 0;
+        await Promise.all(
+          Array.from(
+            { length: Math.min(LOCAL_STAT_CONCURRENCY, fileEntries.length) },
+            async () => {
+              while (nextIndex < fileEntries.length) {
+                signal.throwIfAborted();
+                const entry = fileEntries[nextIndex++]!;
+                const stats = await statLocalFile(
+                  localFilePath(vault.rootPath, entry.path),
+                );
+                if (stats !== null) {
+                  signatures.set(entry.path, localStatSignature(stats));
+                }
+              }
+            },
+          ),
+        );
+        signal.throwIfAborted();
+        return signatures;
+      }
+      const cachedByPath = noteMetadataCache.loadVault(vault.id);
+      const presentFiles = new Set<string>();
+      for (const entry of entries) {
+        if (entry.kind === "file") presentFiles.add(entry.path);
+        const cached = cachedByPath.get(entry.path);
+        signatures.set(
+          entry.path,
+          cached ? cachedEntrySignature(cached) : PRESENCE_SIGNATURE,
+        );
+      }
+      const pathsToProbe = [...watchedPaths].filter((candidate) =>
+        presentFiles.has(candidate),
       );
-      for (const note of notes) modified.set(note.path, note.modifiedAtMs);
-      return modified;
+      const upserts: CachedNoteMetadata[] = [];
+      const scannedTitles = new Map<string, string>();
+      let nextIndex = 0;
+      await Promise.all(
+        Array.from(
+          { length: Math.min(SUMMARY_READ_CONCURRENCY, pathsToProbe.length) },
+          async () => {
+            while (nextIndex < pathsToProbe.length) {
+              signal.throwIfAborted();
+              const watchedPath = pathsToProbe[nextIndex++]!;
+              const file = await readExistingFile(vault, watchedPath, signal);
+              if (file === null) {
+                signatures.delete(watchedPath);
+                continue;
+              }
+              signatures.set(watchedPath, fileSignature(file));
+              if (
+                /\.md$/i.test(watchedPath) &&
+                file.contentEncoding === "utf8"
+              ) {
+                const fallback = path.posix
+                  .basename(watchedPath)
+                  .replace(/\.md$/i, "");
+                const summary = summarizeMarkdown(file.content, fallback);
+                const modifiedAtMs = file.modifiedAtMs ?? 0;
+                upserts.push({
+                  path: watchedPath,
+                  mtimeMs: modifiedAtMs,
+                  sizeBytes: file.sizeBytes,
+                  title: summary.title,
+                  preview: summary.preview,
+                  modifiedAtMs,
+                  sha256: file.sha256,
+                });
+                scannedTitles.set(watchedPath, summary.title);
+              }
+            }
+          },
+        ),
+      );
+      signal.throwIfAborted();
+      const removals: string[] = [];
+      if (!truncated && cachedByPath.size > 0) {
+        for (const cachedPath of cachedByPath.keys()) {
+          if (!presentFiles.has(cachedPath)) removals.push(cachedPath);
+        }
+      }
+      noteMetadataCache.syncBatch(vault.id, upserts, removals);
+      if (scannedTitles.size > 0) {
+        recentRemoteTitles.set(vault.id, scannedTitles);
+      } else {
+        recentRemoteTitles.delete(vault.id);
+      }
+      return signatures;
     },
     onExternalChange: async (vaultId, paths) => {
       mentionSummaries.delete(vaultId);
+      const prefetchedTitles = recentRemoteTitles.get(vaultId);
+      recentRemoteTitles.delete(vaultId);
       const summaries = treeSummaries.get(vaultId);
-      if (paths === null || !summaries) {
+      if (paths === null) {
         treeSummaries.delete(vaultId);
+        noteMetadataCache.clearVault(vaultId);
         return true;
       }
       const vault = getVault(vaultId);
       let changed = false;
       for (const relativePath of paths) {
         if (!/\.md$/i.test(relativePath)) {
+          noteMetadataCache.deleteSubtree(vaultId, relativePath);
           changed = true;
+          continue;
+        }
+        const prefetchedTitle = prefetchedTitles?.get(relativePath);
+        if (prefetchedTitle !== undefined) {
+          if (!summaries || summaries.get(relativePath) !== prefetchedTitle) {
+            summaries?.set(relativePath, prefetchedTitle);
+            changed = true;
+          }
           continue;
         }
         const file = await readExistingFile(vault, relativePath);
         if (file === null) {
-          if (summaries.delete(relativePath)) changed = true;
+          noteMetadataCache.deletePath(vaultId, relativePath);
+          if (!summaries || summaries.delete(relativePath)) changed = true;
           continue;
         }
-        const title = deriveTitle(
+        const summary = summarizeMarkdown(
           file.content,
           path.posix.basename(relativePath).replace(/\.md$/i, ""),
         );
-        if (summaries.get(relativePath) !== title) {
-          summaries.set(relativePath, title);
+        if (vault.hostId !== null) {
+          const modifiedAtMs = file.modifiedAtMs ?? 0;
+          noteMetadataCache.upsert(vaultId, {
+            path: relativePath,
+            mtimeMs: modifiedAtMs,
+            sizeBytes: file.sizeBytes,
+            title: summary.title,
+            preview: summary.preview,
+            modifiedAtMs,
+            sha256: file.sha256,
+          });
+        } else {
+          const localStats = await statLocalFile(
+            localFilePath(vault.rootPath, relativePath),
+          );
+          if (localStats !== null) {
+            noteMetadataCache.upsert(vaultId, {
+              path: relativePath,
+              mtimeMs: localStats.mtimeMs,
+              sizeBytes: localStats.size,
+              title: summary.title,
+              preview: summary.preview,
+              modifiedAtMs: file.modifiedAtMs ?? localStats.mtimeMs,
+              sha256: file.sha256,
+            });
+          } else {
+            noteMetadataCache.deletePath(vaultId, relativePath);
+          }
+        }
+        if (!summaries || summaries.get(relativePath) !== summary.title) {
+          summaries?.set(relativePath, summary.title);
           changed = true;
         }
+      }
+      if (!summaries) {
+        treeSummaries.delete(vaultId);
+        return true;
       }
       return changed;
     },
@@ -569,6 +831,7 @@ export default async function plugin(
   bb.onDispose(() => {
     mentionLifetime.abort();
     mentionSummaries.clear();
+    recentRemoteTitles.clear();
     watches.stopAll();
   });
 
@@ -618,7 +881,9 @@ export default async function plugin(
         listEntries(vault),
         bb.sdk.hosts.list(),
       ]);
-      const notes = await listNoteSummaries(vault, entries);
+      const notes = await listNoteSummaries(vault, entries, undefined, {
+        truncated,
+      });
       treeSummaries.set(
         vault.id,
         new Map(notes.map((note) => [note.path, note.title])),
@@ -655,6 +920,32 @@ export default async function plugin(
       path: localFilePath(vault.rootPath, relativePath),
       rootPath: vault.rootPath,
     });
+    if (
+      vault.hostId !== null &&
+      /\.md$/i.test(relativePath) &&
+      file.contentEncoding === "utf8"
+    ) {
+      const summary = summarizeMarkdown(
+        file.content,
+        path.posix.basename(relativePath).replace(/\.md$/i, ""),
+      );
+      const modifiedAtMs = file.modifiedAtMs ?? 0;
+      noteMetadataCache.upsert(vault.id, {
+        path: relativePath,
+        mtimeMs: modifiedAtMs,
+        sizeBytes: file.sizeBytes,
+        title: summary.title,
+        preview: summary.preview,
+        modifiedAtMs,
+        sha256: file.sha256,
+      });
+      const summaries = treeSummaries.get(vault.id);
+      if (summaries && summaries.get(relativePath) !== summary.title) {
+        summaries.set(relativePath, summary.title);
+        mentionSummaries.delete(vault.id);
+        invalidate([treeTag(vault.id)]);
+      }
+    }
     return { ...file, path: relativePath };
   }
 
@@ -685,6 +976,28 @@ export default async function plugin(
           : {}),
     });
     if (result.outcome === "written") {
+      if (
+        vault.hostId !== null &&
+        /\.md$/i.test(relativePath) &&
+        args.contentEncoding !== "base64"
+      ) {
+        const summary = summarizeMarkdown(
+          args.content,
+          path.posix.basename(relativePath).replace(/\.md$/i, ""),
+        );
+        const now = Date.now();
+        noteMetadataCache.upsert(vault.id, {
+          path: relativePath,
+          mtimeMs: now,
+          sizeBytes: result.sizeBytes,
+          title: summary.title,
+          preview: summary.preview,
+          modifiedAtMs: now,
+          sha256: result.sha256,
+        });
+      } else {
+        noteMetadataCache.deletePath(vault.id, relativePath);
+      }
       mentionSummaries.delete(vault.id);
       watches.recordOwnChange(vault, [relativePath]);
       invalidate([
@@ -937,6 +1250,8 @@ export default async function plugin(
         proposal.path = to + proposal.path.slice(from.length);
         insert.run(vault.id, proposal.path, JSON.stringify(proposal));
       }
+      noteMetadataCache.deleteSubtree(vault.id, from);
+      noteMetadataCache.deleteSubtree(vault.id, to);
     })();
     mentionSummaries.delete(vault.id);
     treeSummaries.delete(vault.id);
@@ -970,6 +1285,7 @@ export default async function plugin(
         recursive,
       });
       deleteProposals(vault.id, relativePath);
+      noteMetadataCache.deleteSubtree(vault.id, relativePath);
       mentionSummaries.delete(vault.id);
       treeSummaries.get(vault.id)?.delete(relativePath);
       watches.recordOwnChange(vault, [relativePath]);
@@ -994,12 +1310,14 @@ export default async function plugin(
   async function readExistingFile(
     vault: Vault,
     relativePath: string,
+    signal?: AbortSignal,
   ): Promise<Awaited<ReturnType<typeof bb.sdk.files.read>> | null> {
     try {
       return await bb.sdk.files.read({
         ...hostArgs(vault),
         path: localFilePath(vault.rootPath, relativePath),
         rootPath: vault.rootPath,
+        ...(signal ? { signal } : {}),
       });
     } catch (error) {
       if (isMissingFileError(error)) return null;
@@ -1688,6 +2006,7 @@ export default async function plugin(
         db.transaction(() => {
           db.prepare("DELETE FROM proposals WHERE vault_id = ?").run(id);
           db.prepare("DELETE FROM entry_order WHERE vault_id = ?").run(id);
+          noteMetadataCache.clearVault(id);
           db.prepare("DELETE FROM vaults WHERE id = ?").run(id);
         })();
         mentionSummaries.delete(id);
@@ -1782,6 +2101,19 @@ export default async function plugin(
           : {}),
       });
       if (result.outcome === "written") {
+        for (const vault of listVaults()) {
+          if (vault.hostId !== target.hostId) continue;
+          const relativePath = getRelativeHostPath({
+            rootPath: vault.rootPath,
+            candidatePath: target.path,
+          });
+          if (relativePath !== null) {
+            noteMetadataCache.deletePath(
+              vault.id,
+              relativePath.replace(/\\/g, "/"),
+            );
+          }
+        }
         mentionSummaries.clear();
         invalidate([openedFileTag(input.source, input.path)]);
       }
@@ -3260,7 +3592,7 @@ export default async function plugin(
       (candidate) => candidate.id === input.data.vaultId,
     );
     if (!vault) return;
-    watches.retain(vault.id, signal);
+    watches.retain(vault.id, signal, input.data.path);
     void renewPreviewWhileWatched(vault, input.data.path, signal);
   });
 

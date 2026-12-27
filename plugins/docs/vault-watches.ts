@@ -31,18 +31,29 @@ export const watchNativeVault: WatchVault = (rootPath, onChange) => {
   };
 };
 
+export const PRESENCE_SIGNATURE = "present";
+
+export type RemoteEntrySignature = string | number;
+
 type Fingerprint = { size: number; mtimeMs: number } | null;
 
 const OWN_CHANGE_TTL_MS = 5_000;
+const DEFAULT_POLL_MS = 10_000;
+const DEFAULT_MAX_POLL_MS = 60_000;
 
 export interface VaultWatchesOptions {
   getVault(vaultId: string): Vault;
   watchVault: WatchVault;
   invalidate(tags: string[]): void;
-  scanRemote(vault: Vault, signal: AbortSignal): Promise<Map<string, number>>;
+  scanRemote(
+    vault: Vault,
+    signal: AbortSignal,
+    watchedPaths: ReadonlySet<string>,
+  ): Promise<Map<string, RemoteEntrySignature>>;
   onExternalChange(vaultId: string, paths: string[] | null): Promise<boolean>;
   warn(message: string): void;
   pollMs?: number;
+  maxPollMs?: number;
   debounceMs?: number;
 }
 
@@ -50,6 +61,8 @@ interface ActiveVault {
   vault: Vault;
   clients: number;
   stop(): void;
+  resetBackoff(): void;
+  watchedPaths: Map<string, number>;
   ownChanges: Map<string, { fingerprint: Fingerprint; expiresAt: number }>;
   ownSincePoll: Set<string>;
   recording: Promise<unknown>[];
@@ -74,21 +87,54 @@ function sameFingerprint(left: Fingerprint, right: Fingerprint): boolean {
   return left.size === right.size && left.mtimeMs === right.mtimeMs;
 }
 
-function waitFor(ms: number, signal: AbortSignal): Promise<void> {
+function signaturesDiffer(
+  previous: RemoteEntrySignature | undefined,
+  next: RemoteEntrySignature,
+): boolean {
+  if (previous === undefined) return true;
+  if (previous === PRESENCE_SIGNATURE || next === PRESENCE_SIGNATURE) {
+    return false;
+  }
+  return previous !== next;
+}
+
+function waitForPoll(
+  getTargetMs: () => number,
+  signal: AbortSignal,
+  registerNudge: (nudge: () => void) => void,
+): Promise<void> {
   return new Promise((resolve) => {
-    if (signal.aborted) return resolve();
-    const timer = setTimeout(finish, ms);
-    function finish() {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", finish);
+    if (signal.aborted) {
       resolve();
+      return;
     }
+    const startedAt = Date.now();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const finish = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      signal.removeEventListener("abort", finish);
+      registerNudge(() => {});
+      resolve();
+    };
+    const schedule = () => {
+      if (signal.aborted) {
+        finish();
+        return;
+      }
+      if (timer !== null) clearTimeout(timer);
+      const remaining = Math.max(0, getTargetMs() - (Date.now() - startedAt));
+      timer = setTimeout(finish, remaining);
+    };
     signal.addEventListener("abort", finish, { once: true });
+    registerNudge(schedule);
+    schedule();
   });
 }
 
 export function createVaultWatches(options: VaultWatchesOptions) {
-  const pollMs = options.pollMs ?? 10_000;
+  const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
+  const maxPollMs = Math.max(pollMs, options.maxPollMs ?? DEFAULT_MAX_POLL_MS);
   const debounceMs = options.debounceMs ?? 50;
   const active = new Map<string, ActiveVault>();
 
@@ -172,64 +218,107 @@ export function createVaultWatches(options: VaultWatchesOptions) {
   function poll(entry: ActiveVault): () => void {
     const controller = new AbortController();
     const { signal } = controller;
+    let currentPollMs = pollMs;
+    let nudgeWait = () => {};
+    entry.resetBackoff = () => {
+      currentPollMs = pollMs;
+      nudgeWait();
+    };
     void (async () => {
-      let previous: Map<string, number> | "offline" | null = null;
+      let previous: Map<string, RemoteEntrySignature> | "offline" | null = null;
       while (!signal.aborted) {
-        let next: Map<string, number> | "offline";
+        let next: Map<string, RemoteEntrySignature> | "offline";
         try {
-          next = await options.scanRemote(entry.vault, signal);
+          next = await options.scanRemote(
+            entry.vault,
+            signal,
+            new Set(entry.watchedPaths.keys()),
+          );
         } catch {
           next = "offline";
         }
         if (signal.aborted) return;
         const own = new Set(entry.ownSincePoll);
         entry.ownSincePoll.clear();
+        let activityDetected = false;
         if (previous !== null) {
           if (previous === "offline" || next === "offline") {
-            if (previous !== next) await publish(entry.vault.id, null);
+            if (previous !== next) {
+              await publish(entry.vault.id, null);
+              if (next !== "offline") activityDetected = true;
+            }
           } else {
             const changed: string[] = [];
-            for (const [relativePath, modified] of next)
-              if (previous.get(relativePath) !== modified)
+            for (const [relativePath, signature] of next)
+              if (signaturesDiffer(previous.get(relativePath), signature))
                 changed.push(relativePath);
             for (const relativePath of previous.keys())
               if (!next.has(relativePath)) changed.push(relativePath);
+            if (changed.length > 0) activityDetected = true;
             await publish(
               entry.vault.id,
               changed.filter((relativePath) => !own.has(relativePath)),
             );
           }
+          currentPollMs = activityDetected
+            ? pollMs
+            : Math.min(maxPollMs, currentPollMs * 2);
         }
         previous = next;
-        await waitFor(pollMs, signal);
+        await waitForPoll(
+          () => currentPollMs,
+          signal,
+          (nudge) => {
+            nudgeWait = nudge;
+          },
+        );
       }
     })();
-    return () => controller.abort();
+    return () => {
+      entry.resetBackoff = () => {};
+      controller.abort();
+    };
   }
 
   return {
-    retain(vaultId: string, signal: AbortSignal): void {
+    retain(vaultId: string, signal: AbortSignal, watchedPath?: string): void {
       if (signal.aborted) return;
       let entry = active.get(vaultId);
+      let newlyAddedPath = false;
       if (!entry) {
         const vault = options.getVault(vaultId);
         const created: ActiveVault = {
           vault,
           clients: 0,
           stop: () => {},
+          resetBackoff: () => {},
+          watchedPaths: new Map(),
           ownChanges: new Map(),
           ownSincePoll: new Set(),
           recording: [],
         };
+        if (watchedPath !== undefined) {
+          created.watchedPaths.set(watchedPath, 1);
+        }
         created.stop = vault.hostId ? poll(created) : watchLocal(created);
         active.set(vaultId, created);
         entry = created;
+      } else if (watchedPath !== undefined) {
+        const prevCount = entry.watchedPaths.get(watchedPath) ?? 0;
+        entry.watchedPaths.set(watchedPath, prevCount + 1);
+        newlyAddedPath = prevCount === 0;
       }
       const retained = entry;
       retained.clients += 1;
+      if (newlyAddedPath) retained.resetBackoff();
       signal.addEventListener(
         "abort",
         () => {
+          if (watchedPath !== undefined) {
+            const remaining = (retained.watchedPaths.get(watchedPath) ?? 1) - 1;
+            if (remaining <= 0) retained.watchedPaths.delete(watchedPath);
+            else retained.watchedPaths.set(watchedPath, remaining);
+          }
           retained.clients -= 1;
           if (retained.clients > 0 || active.get(vaultId) !== retained) return;
           active.delete(vaultId);
@@ -247,6 +336,7 @@ export function createVaultWatches(options: VaultWatchesOptions) {
       if (vault.hostId) {
         for (const relativePath of relativePaths)
           entry.ownSincePoll.add(relativePath);
+        entry.resetBackoff();
         return;
       }
       entry.recording.push(
