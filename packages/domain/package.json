@@ -184,6 +184,11 @@
       "types": "./src/environment.ts",
       "default": "./src/environment.ts"
     },
+    "./environment-status": {
+      "source": "./src/environment-status.ts",
+      "types": "./src/environment-status.ts",
+      "default": "./src/environment-status.ts"
+    },
     "./execution-options": {
       "source": "./src/execution-options.ts",
       "types": "./src/execution-options.ts",
@@ -213,6 +218,11 @@
       "source": "./src/host-path.ts",
       "types": "./src/host-path.ts",
       "default": "./src/host-path.ts"
+    },
+    "./host-status": {
+      "source": "./src/host-status.ts",
+      "types": "./src/host-status.ts",
+      "default": "./src/host-status.ts"
     },
     "./item-presentation-helpers": {
       "source": "./src/item-presentation-helpers.ts",

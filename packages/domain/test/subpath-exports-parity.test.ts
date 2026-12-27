@@ -12,11 +12,13 @@ import * as appThemeDefaults from "../src/app-theme-defaults.js";
 import * as backgroundTaskHelpers from "../src/background-task-helpers.js";
 import * as codeThemeDefaults from "../src/code-theme-defaults.js";
 import * as debouncedCallbackScheduler from "../src/debounced-callback-scheduler.js";
+import * as environmentStatus from "../src/environment-status.js";
 import * as executionOptions from "../src/execution-options.js";
 import * as experimentsDefaults from "../src/experiments-defaults.js";
 import * as featureFlagsDefaults from "../src/feature-flags-defaults.js";
 import * as hostListLimits from "../src/host-list-limits.js";
 import * as hostPath from "../src/host-path.js";
+import * as hostStatus from "../src/host-status.js";
 import * as itemPresentationHelpers from "../src/item-presentation-helpers.js";
 import * as jsonValueGuard from "../src/json-value-guard.js";
 import * as machineKindHelpers from "../src/machine-kind-helpers.js";
@@ -142,11 +144,13 @@ describe("@bb/domain subpath exports parity", () => {
       ["background-task-helpers", backgroundTaskHelpers],
       ["code-theme-defaults", codeThemeDefaults],
       ["debounced-callback-scheduler", debouncedCallbackScheduler],
+      ["environment-status", environmentStatus],
       ["execution-options", executionOptions],
       ["experiments-defaults", experimentsDefaults],
       ["feature-flags-defaults", featureFlagsDefaults],
       ["host-list-limits", hostListLimits],
       ["host-path", hostPath],
+      ["host-status", hostStatus],
       ["item-presentation-helpers", itemPresentationHelpers],
       ["machine-kind-helpers", machineKindHelpers],
       ["mobile-app", mobileApp],

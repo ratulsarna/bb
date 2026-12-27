@@ -1,9 +1,8 @@
 import { z } from "zod";
+import { hostStatusSchema } from "./host-status.js";
 import { hostOsSchema, machineKindSchema } from "./machine-kind.js";
 import { permissionModeSchema } from "./shared-types.js";
-
-const hostStatusValues = ["connected", "disconnected"] as const;
-export const hostStatusSchema = z.enum(hostStatusValues);
+export { hostStatusSchema };
 
 export const machineLifecycleSchema = z.object({
   phase: z.enum([

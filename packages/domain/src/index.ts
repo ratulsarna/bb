@@ -210,6 +210,13 @@ export {
   getUiPreferenceDefault,
   isUiPreferenceKey,
 } from "./ui-preferences-defaults.js";
+export {
+  environmentStatusSchema,
+  environmentStatusValues,
+} from "./environment-status.js";
+export { hostStatusSchema } from "./host-status.js";
+export { pluginIdSchema } from "./plugin-id.js";
+export { threadStatusSchema } from "./thread-status.js";
 export * from "./context-snapshot.js";
 export * from "./active-thinking.js";
 export * from "./acp-cli.js";
