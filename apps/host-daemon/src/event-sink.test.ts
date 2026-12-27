@@ -2,12 +2,15 @@ import { threadScope, turnScope } from "@bb/domain";
 import { createDeferredPromise } from "@bb/test-helpers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  COALESCE_FLUSH_BATCH_SIZE,
   createEventSink,
   type CreateEventSinkOptions,
   type EventPostResult,
   type EventSink,
   type EventSinkInput,
+  MAX_COALESCED_DELTA_CHARS,
   MAX_EVENTS_PER_POST,
+  STREAM_TICK_MS,
 } from "./event-sink.js";
 import { ServerResponseError } from "./server-client.js";
 
@@ -614,18 +617,476 @@ describe("event sink stream tick", () => {
     await vi.advanceTimersByTimeAsync(0);
     sink.emit({ threadId: "thr_1", event: textDelta("thr_1", "b") });
     sink.emit({ threadId: "thr_2", event: textDelta("thr_2", "x") });
-    await vi.advanceTimersByTimeAsync(50);
+    await vi.advanceTimersByTimeAsync(STREAM_TICK_MS);
     expect(postedDeltas(postEvents)).toEqual([["thr_1:a"], ["thr_2:x"]]);
     expect(sink.listUndeliveredThreadIds()).toEqual(["thr_1"]);
 
     slow.resolve({ acceptedEvents: [], rejectedEvents: [] });
-    await vi.advanceTimersByTimeAsync(50);
+    await vi.advanceTimersByTimeAsync(STREAM_TICK_MS);
     expect(postedDeltas(postEvents)).toEqual([
       ["thr_1:a"],
       ["thr_2:x"],
       ["thr_1:b"],
     ]);
     expect(sink.listUndeliveredThreadIds()).toEqual([]);
+    await sink.dispose();
+  });
+
+  it("flushes the first visible delta after idle and sparse deltas immediately at 0ms", async () => {
+    vi.useFakeTimers();
+    const postEvents = acceptingPostEvents();
+    const sink = createEventSink({
+      isSessionOpen: () => true,
+      logger: createLogger(),
+      postEvents,
+    });
+
+    sink.emit({ threadId: "thr_1", event: textDelta("thr_1", "first") });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(postedDeltas(postEvents)).toEqual([["thr_1:first"]]);
+
+    await vi.advanceTimersByTimeAsync(80);
+    sink.emit({ threadId: "thr_1", event: textDelta("thr_1", "sparse-80") });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(postedDeltas(postEvents)).toEqual([
+      ["thr_1:first"],
+      ["thr_1:sparse-80"],
+    ]);
+
+    await vi.advanceTimersByTimeAsync(150);
+    sink.emit({ threadId: "thr_1", event: textDelta("thr_1", "sparse-150") });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(postedDeltas(postEvents)).toEqual([
+      ["thr_1:first"],
+      ["thr_1:sparse-80"],
+      ["thr_1:sparse-150"],
+    ]);
+    await sink.dispose();
+  });
+
+  it("coalesces intermediate item lifecycle, delta, and context usage bursts within STREAM_TICK_MS", async () => {
+    vi.useFakeTimers();
+    const postEvents = acceptingPostEvents();
+    const sink = createEventSink({
+      isSessionOpen: () => true,
+      logger: createLogger(),
+      postEvents,
+    });
+
+    const turnStarted = {
+      type: "turn/started",
+      threadId: "thr_1",
+      providerThreadId: "provider-1",
+      scope: turnScope("turn-1"),
+    } as const;
+    const toolStarted = {
+      type: "item/started",
+      threadId: "thr_1",
+      providerThreadId: "provider-1",
+      scope: turnScope("turn-1"),
+      item: {
+        type: "toolCall",
+        id: "tool-1",
+        tool: "read_file",
+        status: "pending",
+      },
+    } as const;
+    const toolCompleted = {
+      type: "item/completed",
+      threadId: "thr_1",
+      providerThreadId: "provider-1",
+      scope: turnScope("turn-1"),
+      item: {
+        type: "toolCall",
+        id: "tool-1",
+        tool: "read_file",
+        status: "completed",
+      },
+    } as const;
+    const usageUpdated = {
+      type: "thread/contextWindowUsage/updated",
+      threadId: "thr_1",
+      providerThreadId: "provider-1",
+      scope: turnScope("turn-1"),
+      contextWindowUsage: {
+        usedTokens: 1200,
+        modelContextWindow: 128000,
+        estimated: false,
+      },
+    } as const;
+
+    sink.emit({ threadId: "thr_1", event: turnStarted });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(postEvents).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(10);
+    sink.emit({ threadId: "thr_1", event: toolStarted });
+    await vi.advanceTimersByTimeAsync(10);
+    sink.emit({ threadId: "thr_1", event: toolCompleted });
+    await vi.advanceTimersByTimeAsync(10);
+    sink.emit({ threadId: "thr_1", event: textDelta("thr_1", "Hello, ") });
+    await vi.advanceTimersByTimeAsync(10);
+    sink.emit({ threadId: "thr_1", event: textDelta("thr_1", "world!") });
+    sink.emit({ threadId: "thr_1", event: usageUpdated });
+
+    await vi.advanceTimersByTimeAsync(STREAM_TICK_MS - 41);
+    expect(postEvents).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(postEvents).toHaveBeenCalledTimes(2);
+    expect(postEvents).toHaveBeenLastCalledWith([
+      { threadId: "thr_1", event: toolStarted },
+      { threadId: "thr_1", event: toolCompleted },
+      { threadId: "thr_1", event: textDelta("thr_1", "Hello, world!") },
+      { threadId: "thr_1", event: usageUpdated },
+    ]);
+    await sink.dispose();
+  });
+
+  it("flushes immediately when eligible queued events reach COALESCE_FLUSH_BATCH_SIZE", async () => {
+    vi.useFakeTimers();
+    const postEvents = acceptingPostEvents();
+    const sink = createEventSink({
+      isSessionOpen: () => true,
+      logger: createLogger(),
+      postEvents,
+    });
+
+    sink.emit({ threadId: "thr_1", event: textDelta("thr_1", "lead") });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(postEvents).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(5);
+    for (let index = 0; index < COALESCE_FLUSH_BATCH_SIZE - 1; index += 1) {
+      sink.emit({
+        threadId: "thr_1",
+        event: {
+          type: "item/completed",
+          threadId: "thr_1",
+          providerThreadId: "provider-1",
+          scope: turnScope("turn-1"),
+          item: {
+            type: "toolCall",
+            id: `tool-${index}`,
+            tool: "read_file",
+            status: "completed",
+          },
+        },
+      });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(postEvents).toHaveBeenCalledTimes(1);
+
+    sink.emit({
+      threadId: "thr_1",
+      event: {
+        type: "item/completed",
+        threadId: "thr_1",
+        providerThreadId: "provider-1",
+        scope: turnScope("turn-1"),
+        item: {
+          type: "toolCall",
+          id: `tool-${COALESCE_FLUSH_BATCH_SIZE - 1}`,
+          tool: "read_file",
+          status: "completed",
+        },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(postEvents).toHaveBeenCalledTimes(2);
+    expect(postEvents.mock.calls[1]?.[0]).toHaveLength(
+      COALESCE_FLUSH_BATCH_SIZE,
+    );
+    await sink.dispose();
+  });
+
+  it("flushes terminal turn, approval, and error events immediately alongside buffered events", async () => {
+    vi.useFakeTimers();
+    const postEvents = acceptingPostEvents();
+    const sink = createEventSink({
+      isSessionOpen: () => true,
+      logger: createLogger(),
+      postEvents,
+    });
+
+    const immediateEvents: EventSinkInput["event"][] = [
+      {
+        type: "turn/started",
+        threadId: "thr_1",
+        providerThreadId: "provider-1",
+        scope: turnScope("turn-1"),
+      },
+      {
+        type: "turn/completed",
+        threadId: "thr_1",
+        providerThreadId: "provider-1",
+        scope: turnScope("turn-1"),
+        status: "completed",
+      },
+      {
+        type: "turn/completed",
+        threadId: "thr_1",
+        providerThreadId: "provider-1",
+        scope: turnScope("turn-2"),
+        status: "failed",
+      },
+      {
+        type: "turn/completed",
+        threadId: "thr_1",
+        providerThreadId: "provider-1",
+        scope: turnScope("turn-3"),
+        status: "interrupted",
+      },
+      {
+        type: "item/started",
+        threadId: "thr_1",
+        providerThreadId: "provider-1",
+        scope: turnScope("turn-1"),
+        item: {
+          type: "commandExecution",
+          id: "cmd-1",
+          command: "rm -rf /tmp/demo",
+          cwd: "/tmp",
+          status: "pending",
+          approvalStatus: "waiting_for_approval",
+        },
+      },
+      {
+        type: "item/completed",
+        threadId: "thr_1",
+        providerThreadId: "provider-1",
+        scope: turnScope("turn-1"),
+        item: {
+          type: "fileChange",
+          id: "fc-1",
+          changes: [],
+          status: "pending",
+          approvalStatus: "waiting_for_approval",
+        },
+      },
+      {
+        type: "provider/error",
+        threadId: "thr_1",
+        providerThreadId: "provider-1",
+        scope: turnScope("turn-1"),
+        message: "fatal provider error",
+        willRetry: false,
+      },
+      {
+        type: "system/thread/interrupted",
+        threadId: "thr_1",
+        scope: threadScope(),
+        reason: "manual-stop",
+      },
+      systemErrorEvent("thr_1"),
+    ];
+
+    sink.emit({ threadId: "thr_1", event: textDelta("thr_1", "warmup") });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(postEvents).toHaveBeenCalledTimes(1);
+
+    for (const [index, urgentEvent] of immediateEvents.entries()) {
+      const priorDelta = textDelta("thr_1", `chunk-${index}`);
+      await vi.advanceTimersByTimeAsync(5);
+      sink.emit({ threadId: "thr_1", event: priorDelta });
+      await vi.advanceTimersByTimeAsync(5);
+      expect(postEvents).toHaveBeenCalledTimes(index + 1);
+
+      sink.emit({ threadId: "thr_1", event: urgentEvent });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(postEvents).toHaveBeenCalledTimes(index + 2);
+      expect(postEvents).toHaveBeenLastCalledWith([
+        { threadId: "thr_1", event: priorDelta },
+        { threadId: "thr_1", event: urgentEvent },
+      ]);
+    }
+
+    const retryingProviderError = {
+      type: "provider/error",
+      threadId: "thr_1",
+      providerThreadId: "provider-1",
+      scope: turnScope("turn-1"),
+      message: "rate limited, retrying",
+      willRetry: true,
+    } as const;
+    await vi.advanceTimersByTimeAsync(5);
+    sink.emit({ threadId: "thr_1", event: retryingProviderError });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(postEvents).toHaveBeenCalledTimes(immediateEvents.length + 1);
+    await vi.advanceTimersByTimeAsync(STREAM_TICK_MS);
+    expect(postEvents).toHaveBeenCalledTimes(immediateEvents.length + 2);
+    await sink.dispose();
+  });
+
+  it("bounds the un-flushed window before an unexpected dispose to at most STREAM_TICK_MS", async () => {
+    vi.useFakeTimers();
+    const postEvents = acceptingPostEvents();
+    const sink = createEventSink({
+      isSessionOpen: () => true,
+      logger: createLogger(),
+      postEvents,
+    });
+
+    sink.emit({ threadId: "thr_1", event: textDelta("thr_1", "leading") });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sink.listUndeliveredThreadIds()).toEqual([]);
+
+    sink.emit({ threadId: "thr_1", event: textDelta("thr_1", "in-window") });
+    await vi.advanceTimersByTimeAsync(STREAM_TICK_MS - 1);
+    expect(sink.listUndeliveredThreadIds()).toEqual(["thr_1"]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sink.listUndeliveredThreadIds()).toEqual([]);
+    expect(postedDeltas(postEvents)).toEqual([
+      ["thr_1:leading"],
+      ["thr_1:in-window"],
+    ]);
+    await sink.dispose();
+  });
+
+  it("coalesces matching deltas safely while respecting resets, boundaries, and size caps", async () => {
+    vi.useFakeTimers();
+    const postEvents = acceptingPostEvents();
+    const sink = createEventSink({
+      isSessionOpen: () => true,
+      logger: createLogger(),
+      postEvents,
+    });
+
+    sink.emit({ threadId: "thr_1", event: textDelta("thr_1", "lead") });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(postEvents).toHaveBeenCalledTimes(1);
+
+    const firstDelta = {
+      type: "item/commandExecution/outputDelta",
+      threadId: "thr_1",
+      providerThreadId: "provider-1",
+      scope: turnScope("turn-1"),
+      itemId: "cmd-1",
+      delta: "line1\n",
+    } as const;
+    const secondDelta = {
+      type: "item/commandExecution/outputDelta",
+      threadId: "thr_1",
+      providerThreadId: "provider-1",
+      scope: turnScope("turn-1"),
+      itemId: "cmd-1",
+      delta: "line2\n",
+    } as const;
+    const resetDelta = {
+      type: "item/commandExecution/outputDelta",
+      threadId: "thr_1",
+      providerThreadId: "provider-1",
+      scope: turnScope("turn-1"),
+      itemId: "cmd-1",
+      delta: "fresh\n",
+      reset: true,
+    } as const;
+    const afterResetDelta = {
+      type: "item/commandExecution/outputDelta",
+      threadId: "thr_1",
+      providerThreadId: "provider-1",
+      scope: turnScope("turn-1"),
+      itemId: "cmd-1",
+      delta: "more\n",
+    } as const;
+    const otherItemDelta = {
+      type: "item/commandExecution/outputDelta",
+      threadId: "thr_1",
+      providerThreadId: "provider-1",
+      scope: turnScope("turn-1"),
+      itemId: "cmd-2",
+      delta: "other\n",
+    } as const;
+
+    await vi.advanceTimersByTimeAsync(5);
+    sink.emit({ threadId: "thr_1", event: firstDelta });
+    sink.emit({ threadId: "thr_1", event: secondDelta });
+    sink.emit({ threadId: "thr_1", event: resetDelta });
+    sink.emit({ threadId: "thr_1", event: afterResetDelta });
+    sink.emit({ threadId: "thr_1", event: otherItemDelta });
+
+    await vi.advanceTimersByTimeAsync(STREAM_TICK_MS);
+    expect(postEvents).toHaveBeenCalledTimes(2);
+    expect(postEvents).toHaveBeenLastCalledWith([
+      {
+        threadId: "thr_1",
+        event: { ...firstDelta, delta: "line1\nline2\n" },
+      },
+      {
+        threadId: "thr_1",
+        event: { ...resetDelta, delta: "fresh\nmore\n" },
+      },
+      {
+        threadId: "thr_1",
+        event: otherItemDelta,
+      },
+    ]);
+    expect(firstDelta.delta).toBe("line1\n");
+
+    const halfCap = "x".repeat(Math.floor(MAX_COALESCED_DELTA_CHARS * 0.75));
+    await vi.advanceTimersByTimeAsync(5);
+    sink.emit({ threadId: "thr_1", event: textDelta("thr_1", halfCap) });
+    sink.emit({ threadId: "thr_1", event: textDelta("thr_1", halfCap) });
+    await sink.flush();
+
+    expect(postEvents).toHaveBeenCalledTimes(3);
+    expect(postEvents).toHaveBeenLastCalledWith([
+      { threadId: "thr_1", event: textDelta("thr_1", halfCap) },
+      { threadId: "thr_1", event: textDelta("thr_1", halfCap) },
+    ]);
+    await sink.dispose();
+  });
+
+  it("does not let an in-flight thread's queued backlog force an immediate flush for another thread", async () => {
+    vi.useFakeTimers();
+    const slow = createDeferredPromise<EventPostResult>();
+    const postEvents = acceptingPostEvents();
+    postEvents.mockImplementationOnce(() => slow.promise);
+    const sink = createEventSink({
+      isSessionOpen: () => true,
+      logger: createLogger(),
+      postEvents,
+    });
+
+    sink.emit({ threadId: "thr_1", event: systemErrorEvent("thr_1") });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(postEvents).toHaveBeenCalledTimes(1);
+
+    for (let index = 0; index < COALESCE_FLUSH_BATCH_SIZE + 5; index += 1) {
+      sink.emit({
+        threadId: "thr_1",
+        event: {
+          type: "item/completed",
+          threadId: "thr_1",
+          providerThreadId: "provider-1",
+          scope: turnScope("turn-1"),
+          item: {
+            type: "toolCall",
+            id: `tool-${index}`,
+            tool: "read_file",
+            status: "completed",
+          },
+        },
+      });
+    }
+    sink.emit({ threadId: "thr_2", event: textDelta("thr_2", "hello") });
+
+    await vi.advanceTimersByTimeAsync(STREAM_TICK_MS - 1);
+    expect(postEvents).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(postEvents).toHaveBeenCalledTimes(2);
+    expect(postEvents).toHaveBeenLastCalledWith([
+      { threadId: "thr_2", event: textDelta("thr_2", "hello") },
+    ]);
+
+    slow.resolve({ acceptedEvents: [], rejectedEvents: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(postEvents).toHaveBeenCalledTimes(3);
+    expect(postEvents.mock.calls[2]?.[0]).toHaveLength(
+      COALESCE_FLUSH_BATCH_SIZE + 5,
+    );
     await sink.dispose();
   });
 });

@@ -1,5 +1,4 @@
 import type { ThreadEvent } from "@bb/domain";
-import { TEXT_DELTA_FLUSH_MS } from "@bb/provider-bridge-protocol/assembler";
 import type {
   HostDaemonEventBatchResponse,
   HostDaemonEventEnvelope,
@@ -9,7 +8,9 @@ import { normalizeCaughtError, runtimeErrorLogFields } from "./error-utils.js";
 import type { HostDaemonLogger } from "./logger.js";
 import { ServerResponseError } from "./server-client.js";
 
-const STREAM_TICK_MS = TEXT_DELTA_FLUSH_MS;
+export const STREAM_TICK_MS = 75;
+export const COALESCE_FLUSH_BATCH_SIZE = 32;
+export const MAX_COALESCED_DELTA_CHARS = 32_768;
 const INITIAL_RETRY_DELAY_MS = 1_000;
 const MAX_RETRY_DELAY_MS = 30_000;
 export const MAX_EVENTS_PER_POST = 500;
@@ -76,15 +77,103 @@ function isWaitingForApprovalItemEvent(event: ThreadEvent): boolean {
   return event.item.approvalStatus === "waiting_for_approval";
 }
 
-function shouldFlushThreadEventImmediately(event: ThreadEvent): boolean {
-  if (event.type === "turn/started" || event.type === "item/completed") {
-    return true;
+type CoalesceableDeltaEvent = Extract<
+  ThreadEvent,
+  {
+    type:
+      | "item/agentMessage/delta"
+      | "item/commandExecution/outputDelta"
+      | "item/fileChange/outputDelta"
+      | "item/reasoning/summaryTextDelta"
+      | "item/reasoning/textDelta"
+      | "item/plan/delta";
   }
+>;
 
+function asCoalesceableDeltaEvent(
+  event: ThreadEvent,
+): CoalesceableDeltaEvent | null {
+  switch (event.type) {
+    case "item/agentMessage/delta":
+    case "item/commandExecution/outputDelta":
+    case "item/fileChange/outputDelta":
+    case "item/reasoning/summaryTextDelta":
+    case "item/reasoning/textDelta":
+    case "item/plan/delta":
+      return event;
+    default:
+      return null;
+  }
+}
+
+function sameEventScope(
+  left: ThreadEvent["scope"],
+  right: ThreadEvent["scope"],
+): boolean {
+  if (left.kind !== right.kind) {
+    return false;
+  }
+  return (
+    left.kind === "thread" ||
+    (right.kind === "turn" && left.turnId === right.turnId)
+  );
+}
+
+function tryCoalesceDeltaEnvelope(
+  previous: HostDaemonEventEnvelope,
+  next: HostDaemonEventEnvelope,
+): HostDaemonEventEnvelope | null {
+  if (previous.threadId !== next.threadId) {
+    return null;
+  }
+  const prevEvent = asCoalesceableDeltaEvent(previous.event);
+  const nextEvent = asCoalesceableDeltaEvent(next.event);
   if (
+    prevEvent === null ||
+    nextEvent === null ||
+    prevEvent.type !== nextEvent.type
+  ) {
+    return null;
+  }
+  if (
+    prevEvent.threadId !== nextEvent.threadId ||
+    prevEvent.providerThreadId !== nextEvent.providerThreadId ||
+    prevEvent.itemId !== nextEvent.itemId ||
+    prevEvent.parentToolCallId !== nextEvent.parentToolCallId ||
+    !sameEventScope(prevEvent.scope, nextEvent.scope)
+  ) {
+    return null;
+  }
+  if (
+    nextEvent.type === "item/commandExecution/outputDelta" &&
+    nextEvent.reset === true
+  ) {
+    return null;
+  }
+  if (
+    prevEvent.delta.length + nextEvent.delta.length >
+    MAX_COALESCED_DELTA_CHARS
+  ) {
+    return null;
+  }
+  return {
+    threadId: previous.threadId,
+    event: {
+      ...prevEvent,
+      delta: prevEvent.delta + nextEvent.delta,
+    },
+  };
+}
+
+function shouldFlushThreadEventImmediately(event: ThreadEvent): boolean {
+  if (
+    event.type === "turn/started" ||
     event.type === "turn/completed" ||
     event.type === "system/error" ||
-    event.type === "system/thread/interrupted"
+    event.type === "system/thread/interrupted" ||
+    event.type === "system/interaction/lifecycle" ||
+    event.type === "system/permissionGrant/lifecycle" ||
+    event.type === "system/userQuestion/lifecycle"
   ) {
     return true;
   }
@@ -172,14 +261,44 @@ export function createEventSink(options: CreateEventSinkOptions): EventSink {
     );
   }
 
-  function scheduleTick(immediate: boolean): void {
+  function inspectEligibleQueue(): {
+    hasEligible: boolean;
+    immediate: boolean;
+  } {
+    let eligibleCount = 0;
+    let immediate = false;
+    for (const queued of queue) {
+      if (inFlightByThreadId.has(queued.envelope.threadId)) {
+        continue;
+      }
+      eligibleCount += 1;
+      if (queued.immediate || eligibleCount >= COALESCE_FLUSH_BATCH_SIZE) {
+        immediate = true;
+        break;
+      }
+    }
+    return {
+      hasEligible: eligibleCount > 0,
+      immediate,
+    };
+  }
+
+  function scheduleTick(): void {
     if (disposed || retryTimer !== null || queue.length === 0) {
       return;
     }
-    const delayMs = immediate
+    const currentNow = now();
+    if (tickTimer !== null && tickDueAt <= currentNow) {
+      return;
+    }
+    const eligible = inspectEligibleQueue();
+    if (!eligible.hasEligible) {
+      return;
+    }
+    const delayMs = eligible.immediate
       ? 0
-      : Math.max(0, lastBatchStartedAt + STREAM_TICK_MS - now());
-    const dueAt = now() + delayMs;
+      : Math.max(0, lastBatchStartedAt + STREAM_TICK_MS - currentNow);
+    const dueAt = currentNow + delayMs;
     if (tickTimer !== null) {
       if (tickDueAt <= dueAt) {
         return;
@@ -364,13 +483,7 @@ export function createEventSink(options: CreateEventSinkOptions): EventSink {
         if (failedPosts !== failuresBefore) {
           scheduleRetry();
         } else {
-          scheduleTick(
-            queue.some(
-              (queued) =>
-                queued.immediate &&
-                !inFlightByThreadId.has(queued.envelope.threadId),
-            ),
-          );
+          scheduleTick();
         }
       });
     inFlightPosts.add(post);
@@ -397,17 +510,31 @@ export function createEventSink(options: CreateEventSinkOptions): EventSink {
       if (disposed) {
         throw new EventSinkDisposedError();
       }
+      const emittedAt = now();
       if (backedUpSinceMs === null) {
-        backedUpSinceMs = now();
+        backedUpSinceMs = emittedAt;
       }
+      const envelope: HostDaemonEventEnvelope = {
+        threadId: input.threadId,
+        event: input.event,
+      };
       const immediate = shouldFlushThreadEventImmediately(input.event);
-      queue.push({
-        envelope: { threadId: input.threadId, event: input.event },
-        immediate,
-        queuedAt: now(),
-      });
+      const lastQueued = queue[queue.length - 1];
+      const coalesced =
+        !immediate && lastQueued !== undefined && !lastQueued.immediate
+          ? tryCoalesceDeltaEnvelope(lastQueued.envelope, envelope)
+          : null;
+      if (coalesced !== null && lastQueued !== undefined) {
+        lastQueued.envelope = coalesced;
+      } else {
+        queue.push({
+          envelope,
+          immediate,
+          queuedAt: emittedAt,
+        });
+      }
       maybeLogQueuePressure();
-      scheduleTick(immediate);
+      scheduleTick();
     },
     flush,
     listUndeliveredThreadIds(): string[] {
