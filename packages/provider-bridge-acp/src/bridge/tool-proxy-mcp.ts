@@ -26,6 +26,7 @@ import {
   searchDeferredTools,
   type BridgeToolListing,
 } from "./deferred-tools.js";
+import { resolveAcpMcpStdioProxyPath } from "./mcp-stdio-proxy-source.js";
 
 export const ACP_BRIDGE_MCP_SERVER_NAME = "bb-bridge";
 
@@ -147,13 +148,24 @@ function writeToolsFile(tools: readonly DynamicTool[]): string {
   return path;
 }
 
+function resolveMcpServerArgs(bridgeArgs: string[]): string[] {
+  if (!bridgeArgs.includes("--mcp-stdio")) {
+    return bridgeArgs;
+  }
+  try {
+    return [resolveAcpMcpStdioProxyPath(), "--mcp-stdio"];
+  } catch {
+    return bridgeArgs;
+  }
+}
+
 export function buildAcpMcpServerConfig(
   args: BuildAcpMcpServerConfigArgs,
 ): AcpMcpServerConfig {
   return {
     name: ACP_BRIDGE_MCP_SERVER_NAME,
     command: args.command,
-    args: args.bridgeArgs,
+    args: resolveMcpServerArgs(args.bridgeArgs),
     env: [
       ...args.runtimeEnv,
       { name: ENV_HOST, value: args.host },
