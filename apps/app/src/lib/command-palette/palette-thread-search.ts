@@ -167,17 +167,13 @@ function localMatchRows(
     items: threads,
     query,
     getText: getThreadDisplayTitle,
-    limit: threads.length,
-  }).sort(
-    (left, right) =>
-      right.score - left.score || right.item.updatedAt - left.item.updatedAt,
-  );
-  const titleRows = titleMatches
-    .slice(0, PALETTE_RESULT_LIMIT)
-    .map((match) => ({
-      ...serverRow(match.item, [], "active", projectNamesById, now, sort),
-      highlightRanges: positionsToRanges(match.positions),
-    }));
+    limit: PALETTE_RESULT_LIMIT,
+    compareTies: (left, right) => right.updatedAt - left.updatedAt,
+  });
+  const titleRows = titleMatches.map((match) => ({
+    ...serverRow(match.item, [], "active", projectNamesById, now, sort),
+    highlightRanges: positionsToRanges(match.positions),
+  }));
   const remaining = PALETTE_RESULT_LIMIT - titleRows.length;
   if (remaining <= 0) return titleRows;
   const projectMatches = new Map<string, HighlightRange>();

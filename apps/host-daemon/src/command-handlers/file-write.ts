@@ -13,6 +13,7 @@ import {
 } from "./file-read.js";
 import { resolveNonSymlinkDirectoryPath } from "./root-path.js";
 import { runInSerialLane } from "../serial-lane.js";
+import { invalidateWorkspacePathCache } from "./file-list.js";
 
 const guardedWriteTails = new Map<string, Promise<void>>();
 
@@ -115,7 +116,7 @@ async function writeResolvedHostFile(
     if (command.createParents) {
       await fs.mkdir(path.dirname(target.writePath), { recursive: true });
     }
-    return await replaceFile({
+    const result = await replaceFile({
       contents,
       ...(command.expectedSha256 !== undefined
         ? { expectedSha256: command.expectedSha256 }
@@ -123,6 +124,8 @@ async function writeResolvedHostFile(
       ...(command.mode !== undefined ? { mode: command.mode } : {}),
       path: target.writePath,
     });
+    invalidateWorkspacePathCache(path.dirname(target.writePath));
+    return result;
   } catch (error) {
     if (isFsErrorWithCode(error, "ENOENT")) {
       throw createMissingTargetError(path.dirname(command.path));

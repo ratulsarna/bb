@@ -1,3 +1,4 @@
+import { Fzf, type FzfResultItem } from "fzf";
 import { describe, expect, it } from "vitest";
 import {
   FUZZY_MATCH_QUERY_MAX_LENGTH,
@@ -549,5 +550,193 @@ describe("fuzzyMatchText", () => {
         limit: 3,
       }),
     ).toEqual([]);
+  });
+
+  it("matches reference fzf scores and highlight positions for ASCII, Latin, and Unicode text", () => {
+    const items = [
+      "Timeline head state projection caching",
+      "Fix timeline scroll position jump",
+      "Time tracking export for weekly review",
+      "Investigate thread list virtualization",
+      "Café menu markdown preview encoding",
+      "CAFÉ special notes",
+      "docs/заметка timeline",
+      "docs/σημείωση timeline",
+      "PromptBox2026Handler",
+      "a-b_c.d/e",
+      "ti",
+      "t",
+    ];
+    const queries = [
+      "t",
+      "ti",
+      "time",
+      "timeline",
+      "cafe",
+      "pbh",
+      "заметка",
+      "σημείωση",
+    ];
+
+    for (const query of queries) {
+      const fzf = new Fzf<readonly string[]>(items, {
+        casing: "case-insensitive",
+        forward: true,
+      });
+      const referenceByItem = new Map<
+        string,
+        { score: number; positions: number[] }
+      >(
+        fzf.find(query).map((entry: FzfResultItem<string>) => [
+          entry.item,
+          {
+            score: entry.score,
+            positions: [...entry.positions].sort((a, b) => a - b),
+          },
+        ]),
+      );
+
+      const unlimited = fuzzyMatchText({
+        items,
+        query,
+        getText: (item) => item,
+        limit: items.length,
+      });
+
+      expect(unlimited.map((match) => match.item).sort()).toEqual(
+        [...referenceByItem.keys()].sort(),
+      );
+
+      for (const match of unlimited) {
+        const ref = referenceByItem.get(match.item)!;
+        expect(match.positions, `${query} :: ${match.item}`).toEqual(
+          ref.positions,
+        );
+        const lowerValue = match.item.toLowerCase();
+        const lowerQuery = query.toLowerCase();
+        const bonus =
+          lowerValue === lowerQuery
+            ? 20_000
+            : lowerValue.startsWith(lowerQuery)
+              ? 15_000
+              : lowerValue.includes(lowerQuery)
+                ? 10_000
+                : 5_000;
+        const expectedScore =
+          ref.score +
+          (lowerValue === lowerQuery ||
+          lowerValue.startsWith(lowerQuery) ||
+          lowerValue.includes(lowerQuery)
+            ? bonus
+            : 0) +
+          1_000_000;
+        if (
+          lowerValue === lowerQuery ||
+          lowerValue.startsWith(lowerQuery) ||
+          lowerValue.includes(lowerQuery)
+        ) {
+          expect(match.score, `${query} :: ${match.item}`).toBe(expectedScore);
+        }
+      }
+
+      for (const limit of [1, 3, 5]) {
+        expect(
+          fuzzyMatchText({
+            items,
+            query,
+            getText: (item) => item,
+            limit,
+          }),
+        ).toEqual(unlimited.slice(0, limit));
+      }
+    }
+  });
+
+  it("supports custom tiebreakers identically under bounded and unbounded limits", () => {
+    const items = Array.from({ length: 120 }, (_, index) => ({
+      id: `thr_${index}`,
+      title:
+        index % 3 === 0
+          ? `Timeline entry ${index}`
+          : index % 3 === 1
+            ? `Fix timeline bug ${index}`
+            : `Thread item ${index}`,
+      updatedAt: (index * 37) % 120,
+    }));
+    const compareTies = (
+      left: (typeof items)[number],
+      right: (typeof items)[number],
+    ) => right.updatedAt - left.updatedAt;
+
+    for (const query of ["t", "ti", "time", "timeline"]) {
+      const unlimited = fuzzyMatchText({
+        items,
+        query,
+        getText: (item) => item.title,
+        limit: items.length,
+        compareTies,
+      });
+      const referenceSorted = fuzzyMatchText({
+        items,
+        query,
+        getText: (item) => item.title,
+        limit: items.length,
+      }).sort(
+        (left, right) =>
+          right.score - left.score || compareTies(left.item, right.item),
+      );
+      expect(unlimited).toEqual(referenceSorted);
+      for (const limit of [1, 10, 20, 50]) {
+        expect(
+          fuzzyMatchText({
+            items,
+            query,
+            getText: (item) => item.title,
+            limit,
+            compareTies,
+          }),
+        ).toEqual(unlimited.slice(0, limit));
+      }
+    }
+  });
+
+  it("preserves slash-path highlight indices and smart-case segment ranking", () => {
+    const paths = [
+      "apps/app/src/components/Timeline.tsx",
+      "apps/server/src/services/threads/timeline.ts",
+      "apps/host-daemon/src/command-handlers/file-list.ts",
+      "packages/fuzzy-match/src/index.ts",
+      "apps/app/src/lib/command-palette/palette-thread-search.ts",
+      "apps/s/t.ts",
+    ];
+
+    const ast = fuzzyMatchPaths({
+      items: paths,
+      query: "a/s/t",
+      getPath: (p) => p,
+      limit: 10,
+    });
+    expect(ast[0]?.item).toBe("apps/s/t.ts");
+    expect(ast[0]?.positions).toEqual([0, 5, 7]);
+    for (const match of ast) {
+      for (let i = 1; i < match.positions.length; i += 1) {
+        expect(match.positions[i]!).toBeGreaterThan(match.positions[i - 1]!);
+      }
+      for (const pos of match.positions) {
+        expect(pos).toBeGreaterThanOrEqual(0);
+        expect(pos).toBeLessThan(match.item.length);
+      }
+    }
+
+    const exact = fuzzyMatchPaths({
+      items: paths,
+      query: "apps/s",
+      getPath: (p) => p,
+      limit: 10,
+    });
+    expect(exact[0]?.item).toBe("apps/server/src/services/threads/timeline.ts");
+    expect(exact[0]?.positions).toEqual([0, 1, 2, 3, 4, 5]);
+    const shortExact = exact.find((match) => match.item === "apps/s/t.ts");
+    expect(shortExact?.positions).toEqual([0, 1, 2, 3, 4, 5]);
   });
 });

@@ -3,8 +3,18 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { initRepo } from "@bb/test-helpers";
-import { listWorkspacePaths } from "./file-list.js";
+import {
+  invalidateWorkspacePathCache,
+  listWorkspacePathCandidates,
+  listWorkspacePaths,
+} from "./file-list.js";
 import { listHostPaths } from "./host-files.js";
+import { writeHostFile } from "./file-write.js";
+import {
+  mkdirHostPath,
+  moveHostPath,
+  removeHostPath,
+} from "./path-mutations.js";
 import { runGit } from "bb-environment-provider-host/workspace-git";
 
 const roots: string[] = [];
@@ -154,7 +164,7 @@ describe("workspace path discovery", () => {
     ).toEqual(["src", "src/worktrees", "src/worktrees/index.ts"]);
   });
 
-  it("shares pending discovery but refreshes completed results and ignore rules", async () => {
+  it("shares pending discovery, caches fast listings, and refreshes after invalidation", async () => {
     const root = await createRoot();
     await initRepo(root, { commit: false });
     await write(root, "first.txt");
@@ -163,8 +173,12 @@ describe("workspace path discovery", () => {
     const second = listWorkspacePaths({ ...args, excludeNames: [] });
     expect(second).toBe(first);
     await first;
+
     await write(root, "second.txt");
     await write(root, ".gitignore", "first.txt\n");
+    expect(await paths(root)).toEqual(["first.txt"]);
+
+    invalidateWorkspacePathCache(root);
     expect(await paths(root)).toEqual([".gitignore", "second.txt"]);
 
     const hidden = listWorkspacePaths(args);
@@ -175,14 +189,12 @@ describe("workspace path discovery", () => {
     );
   });
 
-  it("reuses a slow listing and refreshes it in the background", async () => {
+  it("reuses a cached listing and refreshes it in the background", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       const root = await createRoot();
       await write(root, "first.txt");
-      const slowListing = paths(root);
-      vi.setSystemTime(Date.now() + 1_000);
-      expect(await slowListing).toEqual(["first.txt"]);
+      expect(await paths(root)).toEqual(["first.txt"]);
 
       await write(root, "second.txt");
       expect(await paths(root)).toEqual(["first.txt"]);
@@ -197,14 +209,12 @@ describe("workspace path discovery", () => {
     }
   });
 
-  it("walks again once a cached slow listing expires", async () => {
+  it("walks again once a cached listing expires", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       const root = await createRoot();
       await write(root, "first.txt");
-      const slowListing = paths(root);
-      vi.setSystemTime(Date.now() + 1_000);
-      expect(await slowListing).toEqual(["first.txt"]);
+      expect(await paths(root)).toEqual(["first.txt"]);
 
       await write(root, "second.txt");
       vi.setSystemTime(Date.now() + 30_000);
@@ -212,6 +222,142 @@ describe("workspace path discovery", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("reuses cached listings on empty-query candidates for both git and non-git roots", async () => {
+    const gitRoot = await createRoot();
+    await initRepo(gitRoot, { commit: false });
+    await write(gitRoot, "alpha.ts");
+    await write(gitRoot, "beta.ts");
+    await write(gitRoot, "gamma.ts");
+    const gitBase = { ...listingArgs(gitRoot), limit: 2 };
+
+    const gitInitial = await listWorkspacePathCandidates(gitBase);
+    expect(gitInitial).toHaveLength(3);
+
+    await write(gitRoot, "delta.ts");
+    const gitWarmEmpty = await listWorkspacePathCandidates(gitBase);
+    expect(gitWarmEmpty.map((entry) => entry.path)).toEqual(
+      gitInitial.map((entry) => entry.path),
+    );
+    const gitWarmQueried = await listWorkspacePathCandidates({
+      ...gitBase,
+      query: "alpha",
+    });
+    expect(gitWarmQueried.map((entry) => entry.path)).not.toContain("delta.ts");
+
+    const fsRoot = await createRoot();
+    await write(fsRoot, "alpha.ts");
+    await write(fsRoot, "beta.ts");
+    await write(fsRoot, "gamma.ts");
+    const fsFull = await listWorkspacePaths(listingArgs(fsRoot));
+
+    await write(fsRoot, "delta.ts");
+    const readdir = vi.spyOn(fs, "readdir");
+    try {
+      const fsWarmEmpty = await listWorkspacePathCandidates({
+        ...listingArgs(fsRoot),
+        limit: 2,
+      });
+      expect(fsWarmEmpty.map((entry) => entry.path)).toEqual(
+        fsFull.slice(0, 3).map((entry) => entry.path),
+      );
+      expect(readdir).not.toHaveBeenCalled();
+    } finally {
+      readdir.mockRestore();
+    }
+  });
+
+  it("matches git and non-git listings for tracked, untracked, empty dirs, symlinks, deleted files, and nested repos", async () => {
+    const root = await createRoot();
+    await initRepo(root, { commit: false });
+    await write(root, "src/tracked.ts");
+    await write(root, "src/deleted.ts");
+    await write(root, "src/only-deleted/gone.ts");
+    await fs.symlink("tracked.ts", path.join(root, "src/tracked-link.ts"));
+    await runGit(["add", "."], { cwd: root });
+    await fs.unlink(path.join(root, "src/deleted.ts"));
+    await fs.unlink(path.join(root, "src/only-deleted/gone.ts"));
+    await write(root, "untracked/nested/file.ts");
+    await write(root, "untracked/nested/.gitignore", "*.log\n");
+    await write(root, "untracked/nested/skip.log");
+    await fs.mkdir(path.join(root, "empty-root/empty-child"), {
+      recursive: true,
+    });
+    await fs.symlink("src/tracked.ts", path.join(root, "untracked-link.ts"));
+    const nestedRepo = path.join(root, "vendor/subrepo");
+    await fs.mkdir(nestedRepo, { recursive: true });
+    await initRepo(nestedRepo, { commit: false });
+    await write(nestedRepo, "inside.ts");
+
+    const gitPaths = await paths(root);
+    const fsPaths = (
+      await listWorkspacePaths({
+        ...listingArgs(root),
+        respectGitIgnore: false,
+      })
+    )
+      .map((entry) => entry.path)
+      .filter((entry) => entry !== "untracked/nested/skip.log")
+      .sort();
+
+    expect(gitPaths).toEqual(fsPaths);
+    expect(gitPaths).not.toContain("src/deleted.ts");
+    expect(gitPaths).not.toContain("src/only-deleted/gone.ts");
+    expect(gitPaths).not.toContain("src/tracked-link.ts");
+    expect(gitPaths).not.toContain("untracked-link.ts");
+    expect(gitPaths).not.toContain("untracked/nested/skip.log");
+    expect(gitPaths).toContain("src/only-deleted");
+    expect(gitPaths).toContain("empty-root");
+    expect(gitPaths).toContain("empty-root/empty-child");
+    expect(gitPaths).toContain("vendor/subrepo/inside.ts");
+  });
+
+  it("invalidates overlapping workspace caches on host file mutations without clearing siblings", async () => {
+    const parent = await createRoot();
+    const repoA = path.join(parent, "repo");
+    const repoB = path.join(parent, "repo-sibling");
+    await write(repoA, "seed.txt");
+    await write(repoB, "seed.txt");
+
+    expect(await paths(repoA)).toEqual(["seed.txt"]);
+    expect(await paths(repoB)).toEqual(["seed.txt"]);
+
+    await write(repoB, "external.txt");
+    await writeHostFile({
+      type: "host.write_file",
+      path: path.join(repoA, "created.txt"),
+      rootPath: repoA,
+      content: "hello",
+      contentEncoding: "utf8",
+      createParents: false,
+    });
+    expect(await paths(repoA)).toEqual(["created.txt", "seed.txt"]);
+    expect(await paths(repoB)).toEqual(["seed.txt"]);
+
+    await mkdirHostPath({
+      type: "host.mkdir",
+      path: path.join(repoA, "folder"),
+      rootPath: repoA,
+      recursive: false,
+    });
+    expect(await paths(repoA)).toContain("folder");
+
+    await moveHostPath({
+      type: "host.move_path",
+      sourcePath: path.join(repoA, "created.txt"),
+      destinationPath: path.join(repoA, "renamed.txt"),
+      rootPath: repoA,
+    });
+    expect(await paths(repoA)).toEqual(["folder", "renamed.txt", "seed.txt"]);
+
+    await removeHostPath({
+      type: "host.remove_path",
+      path: path.join(repoA, "renamed.txt"),
+      rootPath: repoA,
+      recursive: false,
+    });
+    expect(await paths(repoA)).toEqual(["folder", "seed.txt"]);
   });
 
   it("does not retain failed discovery", async () => {
