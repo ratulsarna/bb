@@ -8,6 +8,10 @@ import { createDeferredPromise, initRepo, makeTempDir } from "@bb/test-helpers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { watchWorkspaceStatus } from "../src/watch-status.js";
 import type { WorkspaceStatusChangeEvent } from "../src/watch-status-types.js";
+import {
+  resolveWorkspaceRootIgnores,
+  WORKSPACE_ROOT_FALLBACK_IGNORED_DIRECTORY_NAMES,
+} from "../src/workspace-root-ignores.js";
 
 const execFileAsync = promisify(execFile);
 const realParcelSubscribe = parcelWatcher.subscribe.bind(parcelWatcher);
@@ -268,4 +272,235 @@ describe("workspace root watch events inside nested heavy directories (#1779)", 
     },
     TEST_TIMEOUT_MS,
   );
+});
+
+describe("workspace root ignore fallback when Git discovery fails", () => {
+  it("does not ignore untracked ancestor directories that only contain ignored children", async () => {
+    const root = await fs.realpath(
+      await makeTempDir("bb-ignore-ancestor-pruning-"),
+    );
+    await initRepo(root);
+    await fs.writeFile(
+      path.join(root, ".gitignore"),
+      "/apps/web/out/\n*.log\n",
+      "utf8",
+    );
+    await git(root, "add", ".gitignore");
+    await git(root, "commit", "-q", "-m", "add gitignore");
+    await fs.mkdir(path.join(root, "apps", "web", "out", "chunks"), {
+      recursive: true,
+    });
+    await fs.mkdir(path.join(root, "logs-only"), { recursive: true });
+    await fs.writeFile(path.join(root, "logs-only", "debug.log"), "log\n");
+
+    const result = await resolveWorkspaceRootIgnores({
+      cwd: root,
+      gitRoot: true,
+      rootPath: root,
+    });
+
+    expect(result.failures).toEqual([]);
+    expect(result.ignore).toContain("apps/web/out");
+    expect(result.ignore).not.toContain("apps");
+    expect(result.ignore).not.toContain("apps/web");
+    expect(result.ignore).not.toContain("logs-only");
+  });
+
+  it("applies static fallback ignores and parses .gitignore directories without shelling out", async () => {
+    const root = await fs.realpath(
+      await makeTempDir("bb-ignore-fallback-parse-"),
+    );
+    await fs.writeFile(path.join(root, ".git"), "gitdir: /missing\n", "utf8");
+    await fs.writeFile(
+      path.join(root, ".gitignore"),
+      [
+        "# build outputs",
+        "custom-gen/",
+        "/apps/web/generated/",
+        "packages/*/artifacts/",
+        "*.log",
+        "output.txt",
+        "!vendor",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const result = await resolveWorkspaceRootIgnores({
+      cwd: root,
+      gitRoot: true,
+      rootPath: root,
+    });
+
+    expect(result.failures).toHaveLength(1);
+    expect(result.ignore).toContain(".git");
+    expect(result.ignore).toContain("*/**/.git/**");
+    expect(result.ignore).toContain("**/node_modules/**");
+    const braceGlob = result.ignore.find((entry) => entry.startsWith("**/{"));
+    expect(braceGlob).toBeDefined();
+    for (const dirName of WORKSPACE_ROOT_FALLBACK_IGNORED_DIRECTORY_NAMES) {
+      if (dirName === "vendor") {
+        expect(braceGlob).not.toContain(",vendor");
+        expect(braceGlob).not.toContain("{vendor,");
+      } else {
+        expect(braceGlob).toContain(dirName);
+      }
+    }
+    expect(braceGlob).toContain("custom-gen");
+    expect(result.ignore).toContain("apps/web/generated");
+    expect(result.ignore).toContain("**/packages/*/artifacts/**");
+    expect(result.ignore).not.toContain("**/*.log/**");
+    expect(result.ignore).not.toContain("**/output.txt/**");
+
+    const filtered = await result.ignoredPathFilter.dropIgnoredPaths([
+      path.join(root, "dist", "bundle.js"),
+      path.join(root, "custom-gen", "schema.ts"),
+      path.join(root, "apps", "web", "generated", "routes.ts"),
+      path.join(root, "src", "index.ts"),
+    ]);
+    expect(filtered).toEqual([path.join(root, "src", "index.ts")]);
+  });
+
+  it.skipIf(process.platform !== "linux")(
+    "prevents inotify watch explosion when Git discovery fails on a large repo",
+    async () => {
+      const root = await fs.realpath(
+        await makeTempDir("bb-ignore-fallback-watches-"),
+      );
+      await fs.writeFile(path.join(root, ".git"), "gitdir: /missing\n", "utf8");
+      await fs.writeFile(
+        path.join(root, ".gitignore"),
+        "custom-cache/\n/apps/web/out/\n",
+        "utf8",
+      );
+      for (const heavyDir of [
+        "dist",
+        "build",
+        ".turbo",
+        ".next",
+        "target",
+        ".venv",
+        "custom-cache",
+        path.join("apps", "web", "out"),
+      ]) {
+        await Promise.all(
+          Array.from({ length: 40 }, (_unused, index) =>
+            fs.mkdir(path.join(root, heavyDir, `sub-${index}`), {
+              recursive: true,
+            }),
+          ),
+        );
+      }
+
+      const { ignore, watches } = await measureWorkspaceRootWatch(root);
+      const braceGlob = ignore?.find(
+        (entry): entry is string =>
+          typeof entry === "string" && entry.startsWith("**/{"),
+      );
+      expect(braceGlob).toContain("dist");
+      expect(braceGlob).toContain("custom-cache");
+      expect(ignore).toContain("apps/web/out");
+      expect(watches).toBeLessThan(MAX_EXPECTED_WATCHES);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it("respects !dist/ and !build negations during fallback and restores full watching on the next successful refresh", async () => {
+    const root = await fs.realpath(
+      await makeTempDir("bb-ignore-fallback-recovery-"),
+    );
+    await initRepo(root);
+    await fs.writeFile(
+      path.join(root, ".gitignore"),
+      "!dist/\n!build\n.turbo/\n",
+      "utf8",
+    );
+    await fs.mkdir(path.join(root, "dist"), { recursive: true });
+    await fs.writeFile(
+      path.join(root, "dist", "tracked.js"),
+      "export const v = 1;\n",
+      "utf8",
+    );
+    await fs.mkdir(path.join(root, ".turbo"), { recursive: true });
+    await fs.writeFile(path.join(root, ".turbo", "cache.bin"), "cached\n");
+    await git(root, "add", ".gitignore", "dist/tracked.js");
+    await git(root, "commit", "-q", "-m", "track dist");
+
+    const realDotGit = path.join(root, ".git");
+    const backupDotGit = path.join(root, ".git-backup");
+    await fs.rename(realDotGit, backupDotGit);
+    await fs.writeFile(realDotGit, "gitdir: /missing\n", "utf8");
+
+    const failedResult = await resolveWorkspaceRootIgnores({
+      cwd: root,
+      gitRoot: true,
+      rootPath: root,
+    });
+    expect(failedResult.failures).toHaveLength(1);
+    const failedBraceGlob = failedResult.ignore.find((entry) =>
+      entry.startsWith("**/{"),
+    );
+    expect(failedBraceGlob).toBeDefined();
+    expect(failedBraceGlob).not.toContain("{dist,");
+    expect(failedBraceGlob).not.toContain(",dist,");
+    expect(failedBraceGlob).not.toContain(",dist}");
+    expect(failedBraceGlob).not.toContain("{build,");
+    expect(failedBraceGlob).not.toContain(",build,");
+    expect(failedBraceGlob).not.toContain(",build}");
+    expect(failedBraceGlob).toContain(".turbo");
+
+    const fallbackFiltered =
+      await failedResult.ignoredPathFilter.dropIgnoredPaths([
+        path.join(root, "dist", "tracked.js"),
+        path.join(root, ".turbo", "cache.bin"),
+      ]);
+    expect(fallbackFiltered).toEqual([path.join(root, "dist", "tracked.js")]);
+
+    await fs.rm(realDotGit, { force: true });
+    await fs.rename(backupDotGit, realDotGit);
+    await fs.writeFile(path.join(root, ".gitignore"), ".turbo/\n", "utf8");
+    await git(root, "add", ".gitignore");
+    await git(root, "commit", "-q", "-m", "remove explicit negations");
+
+    const recoveredResult = await resolveWorkspaceRootIgnores({
+      cwd: root,
+      gitRoot: true,
+      rootPath: root,
+    });
+    expect(recoveredResult.failures).toEqual([]);
+    expect(recoveredResult.ignore).toContain(".turbo");
+    expect(recoveredResult.ignore).not.toContain("dist");
+    expect(recoveredResult.ignore.some((entry) => entry.includes("dist"))).toBe(
+      false,
+    );
+
+    const events: WorkspaceStatusChangeEvent[] = [];
+    const ready = createDeferredPromise<void>();
+    const failed = createDeferredPromise<never>();
+    const trackedDistFile = path.join(root, "dist", "tracked.js");
+    const stop = watchWorkspaceStatus(root, {
+      onChange: (event) => {
+        events.push(event);
+      },
+      onReady: () => ready.resolve(),
+      onWatchError: (error) => failed.reject(error),
+    });
+    try {
+      await Promise.race([ready.promise, failed.promise]);
+      await fs.writeFile(trackedDistFile, "export const v = 2;\n", "utf8");
+      await Promise.race([
+        vi.waitFor(
+          () => {
+            expect(events.flatMap((event) => event.changedPaths)).toContain(
+              trackedDistFile,
+            );
+          },
+          { timeout: 10_000, interval: 100 },
+        ),
+        failed.promise,
+      ]);
+    } finally {
+      await stop();
+    }
+  });
 });

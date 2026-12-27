@@ -806,6 +806,9 @@ function nestDelegatedTurnMessages(
   messages: EventProjectionMessage[],
   parentToolCallIdsByTurnId: ReadonlyMap<string, string>,
 ): EventProjectionMessage[] {
+  if (parentToolCallIdsByTurnId.size === 0) {
+    return messages;
+  }
   return messages.map((message) => {
     if (message.parentToolCallId || message.scope.kind !== "turn") {
       return message;
@@ -1007,6 +1010,42 @@ export function resumeEventProjectionFold(
   return true;
 }
 
+function shouldCloneMessageForFinish(
+  message: EventProjectionMessage,
+  willFinalize: boolean,
+): boolean {
+  switch (message.kind) {
+    case "workflow":
+    case "permission-grant-lifecycle":
+    case "user-question-lifecycle":
+    case "plugin-form-lifecycle":
+      return true;
+    case "operation":
+      return (
+        message.provisioning !== undefined ||
+        message.threadOperation !== undefined ||
+        message.status === "pending"
+      );
+    case "user":
+    case "assistant-text":
+    case "error":
+      return false;
+    case "command":
+    case "tool-call":
+    case "delegation":
+    case "web-search":
+    case "web-fetch":
+    case "image-generation":
+    case "image-view":
+    case "file-read":
+    case "search":
+    case "plan-steps":
+    case "extension":
+    case "file-edit":
+      return willFinalize && message.status === "pending";
+  }
+}
+
 function copyProjectionStateForFinish(
   state: ProjectionState,
   options: BuildEventProjectionOptions,
@@ -1015,20 +1054,31 @@ function copyProjectionStateForFinish(
     state.items,
     shouldSettleStreamingText(options),
   );
-  const { items, ...rest } = state;
-  if (
+  const willFinalize =
     !shouldPreservePendingMessages(options.threadStatus) ||
-    interruptedTurnFinalizationChangesState(state, itemMessages)
-  ) {
-    const copy: ProjectionState = { ...structuredClone(rest), items };
-    copy.messages.push(...itemMessages.map((message) => ({ ...message })));
-    return copy;
+    interruptedTurnFinalizationChangesState(state, itemMessages);
+  const stateMessages = state.messages;
+  const messages = new Array<EventProjectionMessage>(
+    stateMessages.length + itemMessages.length,
+  );
+  let writeIndex = 0;
+  for (let index = 0; index < stateMessages.length; index += 1) {
+    const message = stateMessages[index]!;
+    messages[writeIndex] = shouldCloneMessageForFinish(message, willFinalize)
+      ? { ...message }
+      : message;
+    writeIndex += 1;
+  }
+  for (let index = 0; index < itemMessages.length; index += 1) {
+    const message = itemMessages[index]!;
+    messages[writeIndex] = shouldCloneMessageForFinish(message, willFinalize)
+      ? { ...message }
+      : message;
+    writeIndex += 1;
   }
   return {
     ...state,
-    messages: [...state.messages, ...itemMessages].map((message) =>
-      message.kind === "workflow" ? { ...message } : message,
-    ),
+    messages,
   };
 }
 

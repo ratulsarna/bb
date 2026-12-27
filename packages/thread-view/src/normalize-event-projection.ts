@@ -48,18 +48,32 @@ type SemanticMessageContext = StandaloneMessageContext | TurnMessageContext;
 export function sortEventProjectionMessagesBySource(
   messages: EventProjectionMessage[],
 ): EventProjectionMessage[] {
-  return messages
-    .map((message, index) => ({ index, message }))
-    .sort((left, right) => {
-      if (left.message.sourceSeqStart !== right.message.sourceSeqStart) {
-        return left.message.sourceSeqStart - right.message.sourceSeqStart;
-      }
-      if (left.message.createdAt !== right.message.createdAt) {
-        return left.message.createdAt - right.message.createdAt;
-      }
-      return left.index - right.index;
-    })
-    .map((entry) => entry.message);
+  let alreadySorted = true;
+  for (let index = 1; index < messages.length; index += 1) {
+    const previous = messages[index - 1]!;
+    const current = messages[index]!;
+    if (
+      previous.sourceSeqStart > current.sourceSeqStart ||
+      (previous.sourceSeqStart === current.sourceSeqStart &&
+        previous.createdAt > current.createdAt)
+    ) {
+      alreadySorted = false;
+      break;
+    }
+  }
+  const copy = messages.slice();
+  if (alreadySorted) {
+    return copy;
+  }
+  return copy.sort((left, right) => {
+    if (left.sourceSeqStart !== right.sourceSeqStart) {
+      return left.sourceSeqStart - right.sourceSeqStart;
+    }
+    if (left.createdAt !== right.createdAt) {
+      return left.createdAt - right.createdAt;
+    }
+    return 0;
+  });
 }
 
 function isDelegationSourceMessage(

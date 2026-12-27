@@ -13,6 +13,27 @@ const WORKSPACE_ROOT_ALWAYS_IGNORED_GLOBS = [
   "**/.cache/**",
   "**/__pycache__/**",
 ];
+export const WORKSPACE_ROOT_FALLBACK_IGNORED_DIRECTORY_NAMES = [
+  "dist",
+  "build",
+  ".next",
+  ".turbo",
+  "target",
+  ".venv",
+  "venv",
+  "vendor",
+  "coverage",
+  "out",
+  ".nuxt",
+  ".svelte-kit",
+  ".parcel-cache",
+  ".gradle",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+  ".tox",
+] as const;
+const GLOB_META_PATTERN = /[*?[\]{}]/u;
 const NESTED_REPOSITORY_SEARCH_SKIPPED_NAMES = new Set([
   ".git",
   "node_modules",
@@ -80,19 +101,49 @@ function runGit(args: {
   );
 }
 
-function runGitIgnoredMatchingStatus(cwd: string): Promise<string> {
+function runGitLsFilesIgnored(cwd: string): Promise<string> {
   return runGit({
     cwd,
     gitArgs: [
       "--no-optional-locks",
-      "status",
-      "--porcelain=v1",
+      "ls-files",
+      "--others",
+      "--ignored",
+      "--exclude-standard",
+      "--directory",
       "-z",
-      "--ignored=matching",
-      "--untracked-files=normal",
     ],
     priority: "background",
   });
+}
+
+function runGitLsFilesUntracked(cwd: string): Promise<string> {
+  return runGit({
+    cwd,
+    gitArgs: [
+      "--no-optional-locks",
+      "ls-files",
+      "--others",
+      "--exclude-standard",
+      "--directory",
+      "--no-empty-directory",
+      "-z",
+    ],
+    priority: "background",
+  });
+}
+
+async function discoverRepositoryStatusDirectories(
+  cwd: string,
+): Promise<RepositoryStatusDirectories> {
+  const [ignoredOutput, untrackedOutput] = await Promise.all([
+    runGitLsFilesIgnored(cwd),
+    runGitLsFilesUntracked(cwd),
+  ]);
+  return {
+    ignored: collectLsFilesLeafDirectories(ignoredOutput),
+    untracked: collectLsFilesDirectories(untrackedOutput),
+  };
 }
 
 async function runGitCheckIgnore(
@@ -125,25 +176,260 @@ function isExecExitCode(error: unknown, code: number): boolean {
   );
 }
 
-function collectStatusDirectories(
-  statusOutput: string,
-): RepositoryStatusDirectories {
-  const ignored = new Set<string>();
-  const untracked = new Set<string>();
-  for (const record of statusOutput.split("\0")) {
+function collectLsFilesDirectories(output: string): string[] {
+  const directories = new Set<string>();
+  for (const record of output.split("\0")) {
     if (!record.endsWith("/")) {
       continue;
     }
-    const directory = record.slice(3).replace(/\/+$/u, "");
-    if (record.startsWith("!! ")) {
-      ignored.add(directory);
-    } else if (record.startsWith("?? ")) {
-      untracked.add(directory);
+    const directory = record.replace(/\/+$/u, "");
+    if (directory.length > 0) {
+      directories.add(directory);
     }
   }
+  return Array.from(directories).sort();
+}
+
+function collectLsFilesLeafDirectories(output: string): string[] {
+  const uniqueRecords = Array.from(
+    new Set(output.split("\0").filter((record) => record.length > 0)),
+  ).sort();
+  const directories: string[] = [];
+  for (let index = 0; index < uniqueRecords.length; index += 1) {
+    const record = uniqueRecords[index]!;
+    if (!record.endsWith("/")) {
+      continue;
+    }
+    const next = uniqueRecords[index + 1];
+    if (next !== undefined && next.startsWith(record)) {
+      continue;
+    }
+    const directory = record.replace(/\/+$/u, "");
+    if (directory.length > 0) {
+      directories.push(directory);
+    }
+  }
+  return directories;
+}
+
+function hasGlobMeta(pattern: string): boolean {
+  return GLOB_META_PATTERN.test(pattern);
+}
+
+function createScopedDirectoryGlob(repository: string, name: string): string {
+  if (repository.length === 0) {
+    return `**/${name}/**`;
+  }
+  if (hasGlobMeta(repository)) {
+    return `${repository}/${name}`;
+  }
+  return `**/${repository}/**/${name}/**`;
+}
+
+function trimGitignoreLine(rawLine: string): string {
+  const withoutCr = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+  let end = withoutCr.length;
+  while (end > 0 && withoutCr[end - 1] === " ") {
+    if (end >= 2 && withoutCr[end - 2] === "\\") {
+      break;
+    }
+    end -= 1;
+  }
+  return withoutCr.slice(0, end).trimStart();
+}
+
+function normalizeGitignoreEntry(entry: string): string {
+  let normalized = entry.replace(/^\/+/u, "").replace(/\/+$/u, "");
+  while (normalized.startsWith("./")) {
+    normalized = normalized.slice(2);
+  }
+  return normalized;
+}
+
+function createScopedDirectoryBraceGlob(
+  repository: string,
+  names: readonly string[],
+): string {
+  const segment = names.length === 1 ? names[0]! : `{${names.join(",")}}`;
+  return createScopedDirectoryGlob(repository, segment);
+}
+
+function containsParentTraversal(normalized: string): boolean {
+  return normalized
+    .split("/")
+    .some((segment) => segment === "." || segment === "..");
+}
+
+interface FallbackRepositoryIgnores {
+  ignorePatterns: string[];
+  ignoredDirectoryNames: Set<string>;
+  ignoredRelativePaths: Set<string>;
+}
+
+async function readOptionalUtf8(filePath: string): Promise<string | null> {
+  try {
+    return await fs.readFile(filePath, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+function parseGitignoreDirectoryPatterns(
+  contents: readonly string[],
+  repository: string,
+): {
+  ignorePatterns: string[];
+  ignoredDirectoryNames: Set<string>;
+  ignoredRelativePaths: Set<string>;
+  negatedBasenames: Set<string>;
+} {
+  const lines: string[] = [];
+  for (const content of contents) {
+    for (const rawLine of content.split("\n")) {
+      const trimmed = trimGitignoreLine(rawLine);
+      if (
+        trimmed.length === 0 ||
+        trimmed.startsWith("#") ||
+        trimmed.includes("\0")
+      ) {
+        continue;
+      }
+      lines.push(trimmed);
+    }
+  }
+
+  const negatedPatterns = new Set<string>();
+  const negatedBasenames = new Set<string>();
+  for (const line of lines) {
+    if (!line.startsWith("!")) {
+      continue;
+    }
+    const normalized = normalizeGitignoreEntry(line.slice(1));
+    if (normalized.length === 0) {
+      continue;
+    }
+    negatedPatterns.add(normalized);
+    for (const segment of normalized.split("/")) {
+      if (segment.length > 0 && !hasGlobMeta(segment)) {
+        negatedBasenames.add(segment);
+      }
+    }
+  }
+
+  const ignorePatterns: string[] = [];
+  const ignoredDirectoryNames = new Set<string>();
+  const ignoredRelativePaths = new Set<string>();
+
+  for (const line of lines) {
+    if (line.startsWith("!")) {
+      continue;
+    }
+    const explicitDirectory = line.endsWith("/");
+    const withoutTrailingSlash = explicitDirectory ? line.slice(0, -1) : line;
+    const anchored = line.startsWith("/") || withoutTrailingSlash.includes("/");
+    const normalized = normalizeGitignoreEntry(line);
+    if (normalized.length === 0 || containsParentTraversal(normalized)) {
+      continue;
+    }
+    if (negatedPatterns.has(normalized)) {
+      continue;
+    }
+
+    if (!hasGlobMeta(normalized)) {
+      const baseName = path.posix.basename(normalized);
+      if (!explicitDirectory && path.posix.extname(baseName).length > 0) {
+        continue;
+      }
+      if (anchored) {
+        const relativePath = joinRelativePath(repository, normalized);
+        ignorePatterns.push(relativePath);
+        ignoredRelativePaths.add(relativePath);
+      } else if (!negatedBasenames.has(normalized)) {
+        ignoredDirectoryNames.add(normalized);
+      }
+      continue;
+    }
+
+    const baseName = path.posix.basename(normalized);
+    if (
+      !explicitDirectory &&
+      (!normalized.includes("/") || path.posix.extname(baseName).length > 0)
+    ) {
+      continue;
+    }
+    const segments = normalized.split("/");
+    if (segments.some((segment) => negatedBasenames.has(segment))) {
+      continue;
+    }
+    const stripped = normalized
+      .replace(/^(?:\*\*\/)+/u, "")
+      .replace(/(?:\/\*\*)+$/u, "");
+    if (stripped.length === 0) {
+      continue;
+    }
+    if (repository.length === 0) {
+      ignorePatterns.push(`**/${stripped}/**`);
+    } else if (!hasGlobMeta(repository)) {
+      const prefix = normalized.startsWith("**/")
+        ? `**/${repository}/**`
+        : `**/${repository}`;
+      ignorePatterns.push(`${prefix}/${stripped}/**`);
+    }
+  }
+
   return {
-    ignored: Array.from(ignored).sort(),
-    untracked: Array.from(untracked).sort(),
+    ignorePatterns,
+    ignoredDirectoryNames,
+    ignoredRelativePaths,
+    negatedBasenames,
+  };
+}
+
+async function collectFallbackRepositoryIgnores(
+  repoPath: string,
+  repository: string,
+): Promise<FallbackRepositoryIgnores> {
+  const [gitignoreContent, excludeContent] = await Promise.all([
+    readOptionalUtf8(path.join(repoPath, ".gitignore")),
+    readOptionalUtf8(path.join(repoPath, ".git", "info", "exclude")),
+  ]);
+  const contents = [gitignoreContent, excludeContent].filter(
+    (content): content is string => content !== null,
+  );
+  const parsed = parseGitignoreDirectoryPatterns(contents, repository);
+  const ignorePatterns = new Set<string>();
+  const ignoredDirectoryNames = new Set<string>(parsed.ignoredDirectoryNames);
+  const ignoredRelativePaths = new Set<string>(parsed.ignoredRelativePaths);
+
+  if (repository.length > 0) {
+    const nestedGit = joinRelativePath(repository, ".git");
+    ignorePatterns.add(nestedGit);
+    ignoredRelativePaths.add(nestedGit);
+  }
+  for (const directoryName of WORKSPACE_ROOT_FALLBACK_IGNORED_DIRECTORY_NAMES) {
+    if (parsed.negatedBasenames.has(directoryName)) {
+      continue;
+    }
+    ignoredDirectoryNames.add(directoryName);
+  }
+  const braceNames: string[] = [];
+  for (const directoryName of ignoredDirectoryNames) {
+    if (directoryName.includes(",")) {
+      ignorePatterns.add(createScopedDirectoryGlob(repository, directoryName));
+    } else {
+      braceNames.push(directoryName);
+    }
+  }
+  if (braceNames.length > 0) {
+    ignorePatterns.add(createScopedDirectoryBraceGlob(repository, braceNames));
+  }
+  for (const pattern of parsed.ignorePatterns) {
+    ignorePatterns.add(pattern);
+  }
+  return {
+    ignorePatterns: Array.from(ignorePatterns),
+    ignoredDirectoryNames,
+    ignoredRelativePaths,
   };
 }
 
@@ -237,18 +523,39 @@ function listAncestorDirectories(relativePath: string): string[] {
 
 function createIgnoredPathFilter(args: {
   cwd: string;
+  fallbackIgnoredDirectoryNamesByRepository: ReadonlyMap<
+    string,
+    ReadonlySet<string>
+  >;
   repositories: readonly string[];
   rootPath: string;
   startIgnoredDirectories: ReadonlySet<string>;
 }): IgnoredPathFilter {
   const classifications = new Map<string, Promise<void>>();
   const lateIgnoredDirectories = new Set<string>();
+  const fallbackRepositories = Array.from(
+    args.fallbackIgnoredDirectoryNamesByRepository.keys(),
+  );
   let generation = 0;
+
+  function isFallbackIgnoredDirectory(directory: string): boolean {
+    if (fallbackRepositories.length === 0) {
+      return false;
+    }
+    const repository = findDeepestRepository(fallbackRepositories, directory);
+    if (repository === undefined) {
+      return false;
+    }
+    const names =
+      args.fallbackIgnoredDirectoryNamesByRepository.get(repository);
+    return names?.has(path.posix.basename(directory)) === true;
+  }
 
   function isIgnoredDirectory(directory: string): boolean {
     return (
       args.startIgnoredDirectories.has(directory) ||
-      lateIgnoredDirectories.has(directory)
+      lateIgnoredDirectories.has(directory) ||
+      isFallbackIgnoredDirectory(directory)
     );
   }
 
@@ -354,6 +661,10 @@ export async function resolveWorkspaceRootIgnores(args: {
 }): Promise<WorkspaceRootIgnores> {
   const ignore = new Set(createWorkspaceRootBaseIgnores(args.gitRoot));
   const startIgnoredDirectories = new Set<string>();
+  const fallbackIgnoredDirectoryNamesByRepository = new Map<
+    string,
+    Set<string>
+  >();
   const statusRepositories: string[] = [];
   const failures: string[] = [];
   const budget: DirectorySearchBudget = {
@@ -371,16 +682,29 @@ export async function resolveWorkspaceRootIgnores(args: {
       repositories,
       REPOSITORY_STATUS_CONCURRENCY,
       async (repository) => {
+        const repoPath = path.join(args.cwd, repository);
         let directories: RepositoryStatusDirectories;
         try {
-          directories = collectStatusDirectories(
-            await runGitIgnoredMatchingStatus(path.join(args.cwd, repository)),
-          );
+          directories = await discoverRepositoryStatusDirectories(repoPath);
         } catch (error) {
           failures.push(
             repository.length === 0
               ? toWatchErrorMessage(error)
               : `${repository}: ${toWatchErrorMessage(error)}`,
+          );
+          const fallback = await collectFallbackRepositoryIgnores(
+            repoPath,
+            repository,
+          );
+          for (const pattern of fallback.ignorePatterns) {
+            ignore.add(pattern);
+          }
+          for (const relativeDirectory of fallback.ignoredRelativePaths) {
+            startIgnoredDirectories.add(relativeDirectory);
+          }
+          fallbackIgnoredDirectoryNamesByRepository.set(
+            repository,
+            fallback.ignoredDirectoryNames,
           );
           return [];
         }
@@ -409,6 +733,7 @@ export async function resolveWorkspaceRootIgnores(args: {
     ignore: Array.from(ignore),
     ignoredPathFilter: createIgnoredPathFilter({
       cwd: args.cwd,
+      fallbackIgnoredDirectoryNamesByRepository,
       repositories: statusRepositories,
       rootPath: args.rootPath,
       startIgnoredDirectories,
