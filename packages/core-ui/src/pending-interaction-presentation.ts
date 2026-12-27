@@ -5,7 +5,7 @@ import type {
 import {
   isApprovalPendingInteractionPayload,
   isUserQuestionPendingInteractionPayload,
-} from "@bb/domain";
+} from "@bb/domain/pending-interaction-guards";
 import { assertNever } from "./assert-never.js";
 import { describePendingInteractionToolUse } from "./pending-interaction-tool-use.js";
 

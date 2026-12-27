@@ -1,6 +1,9 @@
 import { z } from "zod";
-
-export const PERSONAL_PROJECT_ID = "proj_personal";
+export {
+  PERSONAL_PROJECT_ID,
+  findLocalPathProjectSourceForHost,
+  isLocalPathProjectSource,
+} from "./project-constants.js";
 
 const projectKindValues = ["standard", "personal"] as const;
 const projectKindSchema = z.enum(projectKindValues);
@@ -47,19 +50,3 @@ export const projectSourceFolderSchema = z.object({
   createdAt: z.number(),
 });
 export type ProjectSourceFolder = z.infer<typeof projectSourceFolderSchema>;
-
-export function isLocalPathProjectSource(
-  source: ProjectSource,
-): source is LocalPathProjectSource {
-  return source.type === "local_path";
-}
-
-export function findLocalPathProjectSourceForHost(
-  sources: readonly ProjectSource[],
-  hostId: string,
-): LocalPathProjectSource | undefined {
-  return sources.find(
-    (source): source is LocalPathProjectSource =>
-      source.type === "local_path" && source.hostId === hostId,
-  );
-}

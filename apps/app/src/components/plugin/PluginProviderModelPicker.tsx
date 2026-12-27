@@ -1,7 +1,5 @@
-import {
-  reconcileServiceTier,
-  type ProviderOptionDescriptor,
-} from "@bb/domain";
+import { reconcileServiceTier } from "@bb/domain/service-tier";
+import type { ProviderOptionDescriptor } from "@bb/domain";
 import { useCallback, useEffect, useMemo } from "react";
 import type {
   ExperimentalProviderModelPickerProps,

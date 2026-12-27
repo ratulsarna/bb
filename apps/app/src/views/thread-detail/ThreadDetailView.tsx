@@ -33,7 +33,7 @@ import {
   type ThreadTimelineLocalFileLink,
 } from "@/components/thread/timeline";
 import { ThreadProviderContext } from "@/components/thread/thread-provider-context";
-import { isAbsoluteHostPath } from "@bb/domain";
+import { isAbsoluteHostPath } from "@bb/domain/host-path";
 import type {
   TerminalCreateTarget,
   TerminalSession,

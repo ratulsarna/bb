@@ -3,7 +3,7 @@ import {
   isAbsoluteHostPath,
   joinHostPath,
   normalizeHostPath,
-} from "@bb/domain";
+} from "@bb/domain/host-path";
 import type { ExperimentalFileOpenOptions } from "@get-bb/plugin-sdk";
 import { isTerminalLinkActivation } from "./terminal-links";
 

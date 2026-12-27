@@ -1,4 +1,4 @@
-import { isActiveTerminalSessionStatus } from "@bb/domain";
+import { isActiveTerminalSessionStatus } from "@bb/domain/terminal-helpers";
 import type { TerminalSession } from "@bb/server-contract";
 
 export function isVisibleTerminalSession(session: TerminalSession): boolean {

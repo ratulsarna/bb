@@ -1,12 +1,12 @@
 import { cancelOptimisticQueries } from "./optimistic-query-cancellation";
 import { setQueryDataOverInFlightFetch } from "./cache-effect-utils";
 import type { QueryClient } from "@tanstack/react-query";
-import {
-  applyAppKeybindingOverrides,
-  type AppKeybindingOverrides,
-  type AppSettings,
-  type ExperimentUpdates,
-  type Experiments,
+import { applyAppKeybindingOverrides } from "@bb/domain/app-keybindings-helpers";
+import type {
+  AppKeybindingOverrides,
+  AppSettings,
+  ExperimentUpdates,
+  Experiments,
 } from "@bb/domain";
 import type {
   SystemAiServicesResponse,

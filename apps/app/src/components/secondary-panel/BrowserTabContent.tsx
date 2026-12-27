@@ -23,7 +23,7 @@ import type {
 import {
   BB_DESKTOP_BROWSER_MAX_FIND_TEXT_LENGTH,
   clampBbDesktopBrowserViewBounds,
-} from "@bb/desktop-contract";
+} from "@bb/desktop-contract/constants";
 import {
   COARSE_POINTER_COMPACT_ICON_SIZE_SHRINK_CLASS,
   COARSE_POINTER_TEXT_SM_CLASS,
@@ -61,7 +61,7 @@ import {
   useAppCommandHandler,
   useAppCommandShortcut,
 } from "@/components/commands/AppCommandProvider";
-import { isMacKeyboardPlatform } from "@bb/domain";
+import { isMacKeyboardPlatform } from "@bb/domain/app-keybindings-helpers";
 import {
   browserPlatform,
   type AppShortcutPresentation,

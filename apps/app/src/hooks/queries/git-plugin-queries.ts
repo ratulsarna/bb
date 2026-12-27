@@ -1,4 +1,4 @@
-import { GIT_PLUGIN_ID } from "@bb/domain";
+import { GIT_PLUGIN_ID } from "@bb/domain/plugin-ids";
 import {
   formatWorkspaceCheckoutDisplay,
   type WorkspaceCheckoutDisplay,

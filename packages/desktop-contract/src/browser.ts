@@ -1,4 +1,4 @@
-import { jsonValueSchema } from "@bb/domain";
+import { jsonValueSchema } from "@bb/domain/json-value";
 import { z } from "zod";
 import {
   desktopBrowserImportSelectionSchema,
@@ -6,8 +6,20 @@ import {
   type DesktopBrowserImportSource,
 } from "@bb/host-daemon-contract";
 
-export const BB_DESKTOP_BROWSER_MAX_URL_LENGTH = 4096;
-export const BB_DESKTOP_BROWSER_MAX_TITLE_LENGTH = 1024;
+import {
+  BB_DESKTOP_BROWSER_MAX_FIND_TEXT_LENGTH,
+  BB_DESKTOP_BROWSER_MAX_TITLE_LENGTH,
+  BB_DESKTOP_BROWSER_MAX_URL_LENGTH,
+  clampBbDesktopBrowserViewBounds,
+  type BbDesktopBrowserViewportBounds,
+} from "./constants.js";
+export {
+  BB_DESKTOP_BROWSER_MAX_FIND_TEXT_LENGTH,
+  BB_DESKTOP_BROWSER_MAX_TITLE_LENGTH,
+  BB_DESKTOP_BROWSER_MAX_URL_LENGTH,
+  clampBbDesktopBrowserViewBounds,
+  type BbDesktopBrowserViewportBounds,
+};
 
 export const bbDesktopBrowserTargetSchema = z
   .object({
@@ -62,60 +74,6 @@ const bbDesktopBrowserViewBoundsSchema = z
 export type BbDesktopBrowserViewBounds = z.infer<
   typeof bbDesktopBrowserViewBoundsSchema
 >;
-
-export interface BbDesktopBrowserViewportBounds {
-  width: number;
-  height: number;
-}
-
-interface ClampIntegerToRangeArgs {
-  max: number;
-  min: number;
-  value: number;
-}
-
-interface ClampBbDesktopBrowserViewBoundsArgs {
-  bounds: BbDesktopBrowserViewBounds;
-  viewport: BbDesktopBrowserViewportBounds;
-}
-
-function clampIntegerToRange(args: ClampIntegerToRangeArgs): number {
-  return Math.min(Math.max(args.value, args.min), args.max);
-}
-
-export function clampBbDesktopBrowserViewBounds(
-  args: ClampBbDesktopBrowserViewBoundsArgs,
-): BbDesktopBrowserViewBounds {
-  const viewportRight = Math.max(0, Math.round(args.viewport.width));
-  const viewportBottom = Math.max(0, Math.round(args.viewport.height));
-  const x = clampIntegerToRange({
-    value: args.bounds.x,
-    min: 0,
-    max: viewportRight,
-  });
-  const y = clampIntegerToRange({
-    value: args.bounds.y,
-    min: 0,
-    max: viewportBottom,
-  });
-  const right = clampIntegerToRange({
-    value: args.bounds.x + args.bounds.width,
-    min: x,
-    max: viewportRight,
-  });
-  const bottom = clampIntegerToRange({
-    value: args.bounds.y + args.bounds.height,
-    min: y,
-    max: viewportBottom,
-  });
-
-  return {
-    x,
-    y,
-    width: right - x,
-    height: bottom - y,
-  };
-}
 
 export const bbDesktopBrowserAttachRequestSchema = z
   .object({
@@ -235,8 +193,6 @@ export const bbDesktopBrowserSnapshotSchema = z
 export type BbDesktopBrowserSnapshot = z.infer<
   typeof bbDesktopBrowserSnapshotSchema
 >;
-
-export const BB_DESKTOP_BROWSER_MAX_FIND_TEXT_LENGTH = 1024;
 
 export const bbDesktopBrowserFindInPageRequestSchema = z
   .object({

@@ -1,9 +1,9 @@
-import {
-  isStandardReasoningLevel,
-  type ModelReasoningEffort,
-  type ProviderInfo,
-  type ReasoningLevel,
-  type StandardReasoningLevel,
+import { isStandardReasoningLevel } from "@bb/domain/execution-options";
+import type {
+  ModelReasoningEffort,
+  ProviderInfo,
+  ReasoningLevel,
+  StandardReasoningLevel,
 } from "@bb/domain";
 
 const STANDARD_REASONING_LABELS: Record<StandardReasoningLevel, string> = {

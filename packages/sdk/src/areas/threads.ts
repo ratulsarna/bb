@@ -1,17 +1,17 @@
 import type { OperationResponse } from "@bb/server-contract";
-import {
-  type PromptInput,
-  type PendingInteraction,
-  type PendingInteractionResolution,
-  type JsonValue,
-  type JsonObject,
-  type ResolvedThreadExecutionOptions,
-  type ThreadEventRow,
-  type ThreadEventType,
-  type QueuedMessageWaitHolder,
-  type ThreadQueuedMessage,
-  type ThreadStatus,
-  validatePluginMetadata,
+import { validatePluginMetadata } from "@bb/domain/plugin-metadata";
+import type {
+  PromptInput,
+  PendingInteraction,
+  PendingInteractionResolution,
+  JsonValue,
+  JsonObject,
+  ResolvedThreadExecutionOptions,
+  ThreadEventRow,
+  ThreadEventType,
+  QueuedMessageWaitHolder,
+  ThreadQueuedMessage,
+  ThreadStatus,
 } from "@bb/domain";
 import {
   DEFAULT_TURN_RETRY_REASON,

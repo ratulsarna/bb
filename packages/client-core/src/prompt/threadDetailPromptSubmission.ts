@@ -1,11 +1,13 @@
 import {
   isStandaloneBuiltinClearCommand,
   isStandaloneBuiltinCompactCommand,
-  type PermissionMode,
-  type PromptInput,
-  type ReasoningLevel,
-  type ServiceTier,
-  type ThreadRuntimeDisplayStatus,
+} from "@bb/domain/prompt-helpers";
+import type {
+  PermissionMode,
+  PromptInput,
+  ReasoningLevel,
+  ServiceTier,
+  ThreadRuntimeDisplayStatus,
 } from "@bb/domain";
 import type {
   ExistingThreadExecutionInputSources,

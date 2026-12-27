@@ -123,6 +123,271 @@
       "source": "./src/application-link-approvals.ts",
       "types": "./src/application-link-approvals.ts",
       "default": "./src/application-link-approvals.ts"
+    },
+    "./application-link-approvals-store": {
+      "source": "./src/application-link-approvals-store.ts",
+      "types": "./src/application-link-approvals-store.ts",
+      "default": "./src/application-link-approvals-store.ts"
+    },
+    "./active-turn-display-defaults": {
+      "source": "./src/active-turn-display-defaults.ts",
+      "types": "./src/active-turn-display-defaults.ts",
+      "default": "./src/active-turn-display-defaults.ts"
+    },
+    "./app-keybindings": {
+      "source": "./src/app-keybindings.ts",
+      "types": "./src/app-keybindings.ts",
+      "default": "./src/app-keybindings.ts"
+    },
+    "./app-keybindings-helpers": {
+      "source": "./src/app-keybindings-helpers.ts",
+      "types": "./src/app-keybindings-helpers.ts",
+      "default": "./src/app-keybindings-helpers.ts"
+    },
+    "./app-settings": {
+      "source": "./src/app-settings.ts",
+      "types": "./src/app-settings.ts",
+      "default": "./src/app-settings.ts"
+    },
+    "./app-settings-defaults": {
+      "source": "./src/app-settings-defaults.ts",
+      "types": "./src/app-settings-defaults.ts",
+      "default": "./src/app-settings-defaults.ts"
+    },
+    "./app-theme": {
+      "source": "./src/app-theme.ts",
+      "types": "./src/app-theme.ts",
+      "default": "./src/app-theme.ts"
+    },
+    "./app-theme-defaults": {
+      "source": "./src/app-theme-defaults.ts",
+      "types": "./src/app-theme-defaults.ts",
+      "default": "./src/app-theme-defaults.ts"
+    },
+    "./background-task-helpers": {
+      "source": "./src/background-task-helpers.ts",
+      "types": "./src/background-task-helpers.ts",
+      "default": "./src/background-task-helpers.ts"
+    },
+    "./code-theme-defaults": {
+      "source": "./src/code-theme-defaults.ts",
+      "types": "./src/code-theme-defaults.ts",
+      "default": "./src/code-theme-defaults.ts"
+    },
+    "./debounced-callback-scheduler": {
+      "source": "./src/debounced-callback-scheduler.ts",
+      "types": "./src/debounced-callback-scheduler.ts",
+      "default": "./src/debounced-callback-scheduler.ts"
+    },
+    "./environment": {
+      "source": "./src/environment.ts",
+      "types": "./src/environment.ts",
+      "default": "./src/environment.ts"
+    },
+    "./environment-status": {
+      "source": "./src/environment-status.ts",
+      "types": "./src/environment-status.ts",
+      "default": "./src/environment-status.ts"
+    },
+    "./execution-options": {
+      "source": "./src/execution-options.ts",
+      "types": "./src/execution-options.ts",
+      "default": "./src/execution-options.ts"
+    },
+    "./experiments": {
+      "source": "./src/experiments.ts",
+      "types": "./src/experiments.ts",
+      "default": "./src/experiments.ts"
+    },
+    "./experiments-defaults": {
+      "source": "./src/experiments-defaults.ts",
+      "types": "./src/experiments-defaults.ts",
+      "default": "./src/experiments-defaults.ts"
+    },
+    "./feature-flags-defaults": {
+      "source": "./src/feature-flags-defaults.ts",
+      "types": "./src/feature-flags-defaults.ts",
+      "default": "./src/feature-flags-defaults.ts"
+    },
+    "./host-list-limits": {
+      "source": "./src/host-list-limits.ts",
+      "types": "./src/host-list-limits.ts",
+      "default": "./src/host-list-limits.ts"
+    },
+    "./host-path": {
+      "source": "./src/host-path.ts",
+      "types": "./src/host-path.ts",
+      "default": "./src/host-path.ts"
+    },
+    "./host-status": {
+      "source": "./src/host-status.ts",
+      "types": "./src/host-status.ts",
+      "default": "./src/host-status.ts"
+    },
+    "./item-presentation-helpers": {
+      "source": "./src/item-presentation-helpers.ts",
+      "types": "./src/item-presentation-helpers.ts",
+      "default": "./src/item-presentation-helpers.ts"
+    },
+    "./json-value": {
+      "source": "./src/json-value.ts",
+      "types": "./src/json-value.ts",
+      "default": "./src/json-value.ts"
+    },
+    "./json-value-guard": {
+      "source": "./src/json-value-guard.ts",
+      "types": "./src/json-value-guard.ts",
+      "default": "./src/json-value-guard.ts"
+    },
+    "./machine-kind-helpers": {
+      "source": "./src/machine-kind-helpers.ts",
+      "types": "./src/machine-kind-helpers.ts",
+      "default": "./src/machine-kind-helpers.ts"
+    },
+    "./pending-interaction-guards": {
+      "source": "./src/pending-interaction-guards.ts",
+      "types": "./src/pending-interaction-guards.ts",
+      "default": "./src/pending-interaction-guards.ts"
+    },
+    "./plugin-catalog-categories": {
+      "source": "./src/plugin-catalog-categories.ts",
+      "types": "./src/plugin-catalog-categories.ts",
+      "default": "./src/plugin-catalog-categories.ts"
+    },
+    "./plugin-id": {
+      "source": "./src/plugin-id.ts",
+      "types": "./src/plugin-id.ts",
+      "default": "./src/plugin-id.ts"
+    },
+    "./plugin-ids": {
+      "source": "./src/plugin-ids.ts",
+      "types": "./src/plugin-ids.ts",
+      "default": "./src/plugin-ids.ts"
+    },
+    "./plugin-metadata": {
+      "source": "./src/plugin-metadata.ts",
+      "types": "./src/plugin-metadata.ts",
+      "default": "./src/plugin-metadata.ts"
+    },
+    "./project-constants": {
+      "source": "./src/project-constants.ts",
+      "types": "./src/project-constants.ts",
+      "default": "./src/project-constants.ts"
+    },
+    "./project-path": {
+      "source": "./src/project-path.ts",
+      "types": "./src/project-path.ts",
+      "default": "./src/project-path.ts"
+    },
+    "./prompt-helpers": {
+      "source": "./src/prompt-helpers.ts",
+      "types": "./src/prompt-helpers.ts",
+      "default": "./src/prompt-helpers.ts"
+    },
+    "./prompt-history-helpers": {
+      "source": "./src/prompt-history-helpers.ts",
+      "types": "./src/prompt-history-helpers.ts",
+      "default": "./src/prompt-history-helpers.ts"
+    },
+    "./provider-extension-kind-helpers": {
+      "source": "./src/provider-extension-kind-helpers.ts",
+      "types": "./src/provider-extension-kind-helpers.ts",
+      "default": "./src/provider-extension-kind-helpers.ts"
+    },
+    "./provider-model-catalog": {
+      "source": "./src/provider-model-catalog.ts",
+      "types": "./src/provider-model-catalog.ts",
+      "default": "./src/provider-model-catalog.ts"
+    },
+    "./provider-types": {
+      "source": "./src/provider-types.ts",
+      "types": "./src/provider-types.ts",
+      "default": "./src/provider-types.ts"
+    },
+    "./queued-message-constants": {
+      "source": "./src/queued-message-constants.ts",
+      "types": "./src/queued-message-constants.ts",
+      "default": "./src/queued-message-constants.ts"
+    },
+    "./realtime-target-key": {
+      "source": "./src/realtime-target-key.ts",
+      "types": "./src/realtime-target-key.ts",
+      "default": "./src/realtime-target-key.ts"
+    },
+    "./realtime-targets": {
+      "source": "./src/realtime-targets.ts",
+      "types": "./src/realtime-targets.ts",
+      "default": "./src/realtime-targets.ts"
+    },
+    "./reasoning-level": {
+      "source": "./src/reasoning-level.ts",
+      "types": "./src/reasoning-level.ts",
+      "default": "./src/reasoning-level.ts"
+    },
+    "./server-move-helpers": {
+      "source": "./src/server-move-helpers.ts",
+      "types": "./src/server-move-helpers.ts",
+      "default": "./src/server-move-helpers.ts"
+    },
+    "./service-tier": {
+      "source": "./src/service-tier.ts",
+      "types": "./src/service-tier.ts",
+      "default": "./src/service-tier.ts"
+    },
+    "./shared-types": {
+      "source": "./src/shared-types.ts",
+      "types": "./src/shared-types.ts",
+      "default": "./src/shared-types.ts"
+    },
+    "./stored-thread-event": {
+      "source": "./src/stored-thread-event.ts",
+      "types": "./src/stored-thread-event.ts",
+      "default": "./src/stored-thread-event.ts"
+    },
+    "./terminal-helpers": {
+      "source": "./src/terminal-helpers.ts",
+      "types": "./src/terminal-helpers.ts",
+      "default": "./src/terminal-helpers.ts"
+    },
+    "./thread": {
+      "source": "./src/thread.ts",
+      "types": "./src/thread.ts",
+      "default": "./src/thread.ts"
+    },
+    "./thread-fields": {
+      "source": "./src/thread-fields.ts",
+      "types": "./src/thread-fields.ts",
+      "default": "./src/thread-fields.ts"
+    },
+    "./thread-git-diff": {
+      "source": "./src/thread-git-diff.ts",
+      "types": "./src/thread-git-diff.ts",
+      "default": "./src/thread-git-diff.ts"
+    },
+    "./thread-ids": {
+      "source": "./src/thread-ids.ts",
+      "types": "./src/thread-ids.ts",
+      "default": "./src/thread-ids.ts"
+    },
+    "./thread-runtime-constants": {
+      "source": "./src/thread-runtime-constants.ts",
+      "types": "./src/thread-runtime-constants.ts",
+      "default": "./src/thread-runtime-constants.ts"
+    },
+    "./thread-session-options-helpers": {
+      "source": "./src/thread-session-options-helpers.ts",
+      "types": "./src/thread-session-options-helpers.ts",
+      "default": "./src/thread-session-options-helpers.ts"
+    },
+    "./ui-preferences": {
+      "source": "./src/ui-preferences.ts",
+      "types": "./src/ui-preferences.ts",
+      "default": "./src/ui-preferences.ts"
+    },
+    "./ui-preferences-defaults": {
+      "source": "./src/ui-preferences-defaults.ts",
+      "types": "./src/ui-preferences-defaults.ts",
+      "default": "./src/ui-preferences-defaults.ts"
     }
   },
   "types": "./src/index.ts",

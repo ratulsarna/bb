@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { isPresentationTintColor } from "@bb/domain";
+import { isPresentationTintColor } from "@bb/domain/item-presentation-helpers";
 import type { TimelineRowPresentation } from "@bb/server-contract";
 import { type IconName } from "@bb/shared-ui/icon";
 

@@ -10,8 +10,8 @@ import {
   deriveProjectNameFromPath,
   getProjectPathValidationMessage,
   normalizeProjectPathInput,
-  type Host,
-} from "@bb/domain";
+} from "@bb/domain/project-path";
+import type { Host } from "@bb/domain";
 import type { HostPlatform } from "@bb/host-daemon-contract";
 import { Button } from "@bb/shared-ui/button";
 import {
@@ -259,9 +259,7 @@ export function ProjectPathDialogContent({
 
     if (!selectedPath) {
       setValidationMessage(
-        isFolderTarget
-          ? "Choose a folder."
-          : "Choose a project folder.",
+        isFolderTarget ? "Choose a folder." : "Choose a project folder.",
       );
       return;
     }

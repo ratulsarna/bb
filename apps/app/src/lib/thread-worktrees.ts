@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { useQueries } from "@tanstack/react-query";
 import type { Environment } from "@bb/domain";
-import { getRelativeHostPath } from "@bb/domain";
+import { getRelativeHostPath } from "@bb/domain/host-path";
 import { normalizeAbsoluteFilePath } from "@bb/shared-ui/lib/absolute-file-path";
 import type { ThreadTimelineLocalFileLink } from "@/components/thread/timeline";
 import { environmentQueryOptions } from "@/hooks/queries/environment-queries";

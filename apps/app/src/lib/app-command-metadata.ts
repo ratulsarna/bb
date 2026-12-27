@@ -2,8 +2,8 @@ import {
   QUESTION_SELECT_APP_COMMAND_IDS,
   PANE_FOCUS_APP_COMMAND_IDS,
   THREAD_JUMP_APP_COMMAND_IDS,
-  type AppCommandId,
-} from "@bb/domain";
+} from "@bb/domain/app-keybindings-helpers";
+import type { AppCommandId } from "@bb/domain";
 
 interface AppCommandMetadata {
   command: AppCommandId;

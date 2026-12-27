@@ -1,9 +1,6 @@
 import type { MachineIconInput } from "@bb/domain/machine-icon";
-import {
-  findLocalPathProjectSourceForHost,
-  type ProjectSource,
-  type ThreadListEntry,
-} from "@bb/domain";
+import { findLocalPathProjectSourceForHost } from "@bb/domain/project-constants";
+import type { ProjectSource, ThreadListEntry } from "@bb/domain";
 import type { SystemEnvironmentProvider } from "@bb/server-contract";
 import {
   PERSONAL_WORKSPACE_ENVIRONMENT_PROVIDER_ID,

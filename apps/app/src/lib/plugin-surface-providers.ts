@@ -1,5 +1,4 @@
 import { useEffect } from "react";
-import { z } from "zod";
 import { createLastKnownCache } from "@/lib/last-known-cache";
 import { usePluginFrontendBootComplete } from "@/lib/plugin-frontend-boot-state";
 import { getRouteOwnerPluginId } from "@/lib/route-paths";
@@ -20,10 +19,30 @@ const DEFAULT_SURFACE_PROVIDERS: Record<PluginSurface, string | null> = {
   "thread-panel-tab": null,
 };
 
-const surfaceProviderCache = createLastKnownCache({
+interface SurfaceProviderEntry {
+  pluginId: string | null;
+}
+
+const surfaceProviderSchema = {
+  safeParse(input: unknown) {
+    if (typeof input !== "object" || input === null || Array.isArray(input)) {
+      return { success: false as const };
+    }
+    const pluginId = (input as Record<string, unknown>).pluginId;
+    if (
+      pluginId !== null &&
+      (typeof pluginId !== "string" || pluginId.length < 1)
+    ) {
+      return { success: false as const };
+    }
+    return { success: true as const, data: { pluginId } };
+  },
+} as Parameters<typeof createLastKnownCache<SurfaceProviderEntry>>[0]["schema"];
+
+const surfaceProviderCache = createLastKnownCache<SurfaceProviderEntry>({
   prefix: "bb.plugin-surface-provider",
   version: "2",
-  schema: z.object({ pluginId: z.string().min(1).nullable() }),
+  schema: surfaceProviderSchema,
 });
 
 export function expectedSurfaceProviderIds(): string[] {

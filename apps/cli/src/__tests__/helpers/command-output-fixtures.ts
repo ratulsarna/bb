@@ -3,11 +3,13 @@ import {
   isApprovalPendingInteractionResolution,
   isPluginExtensionInteractionResolution,
   isUserQuestionPendingInteractionResolution,
-  type Environment,
-  type PendingInteractionApprovalDecision,
-  type ProviderPendingInteraction,
-  type ResolvedThreadExecutionOptions,
-  type Thread,
+} from "@bb/domain/pending-interaction-guards";
+import type {
+  Environment,
+  PendingInteractionApprovalDecision,
+  ProviderPendingInteraction,
+  ResolvedThreadExecutionOptions,
+  Thread,
 } from "@bb/domain";
 import type {
   ThreadHeadStateResponse,

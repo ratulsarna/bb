@@ -11,9 +11,11 @@ import {
   TITLE_BAR_TRAILING_CONTROL_CENTER_INSET_PX,
   WINDOW_CARD_RADIUS_PX,
   WINDOW_FRAME_LIP_PX,
-  type BbDesktopApi,
-  type BbDesktopBrowserApi,
-  type BbDesktopWindowState,
+} from "@bb/desktop-contract/geometry";
+import type {
+  BbDesktopApi,
+  BbDesktopBrowserApi,
+  BbDesktopWindowState,
 } from "@bb/desktop-contract";
 
 export const MACOS_TRAFFIC_LIGHT_RESERVE_OFFSET_CLASS =

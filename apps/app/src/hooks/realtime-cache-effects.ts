@@ -1,16 +1,16 @@
 import { invalidateTags, pluginTagScope } from "@bb/query-tags";
 import type { QueryClient } from "@tanstack/react-query";
 import { assertNever } from "@bb/core-ui";
-import {
-  createDebouncedCallbackScheduler,
-  type ChangedMessage,
-  type EnvironmentChangeKind,
-  type HostChangeKind,
-  type ProjectChangeKind,
-  type SystemChangeKind,
-  type ThreadEventType,
-  type ThreadChangeMetadata,
-  type ThreadChangeKind,
+import { createDebouncedCallbackScheduler } from "@bb/domain/debounced-callback-scheduler";
+import type {
+  ChangedMessage,
+  EnvironmentChangeKind,
+  HostChangeKind,
+  ProjectChangeKind,
+  SystemChangeKind,
+  ThreadEventType,
+  ThreadChangeMetadata,
+  ThreadChangeKind,
 } from "@bb/domain";
 import type { RealtimeSubscriptionTarget } from "@bb/server-contract";
 import {

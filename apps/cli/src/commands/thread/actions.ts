@@ -1,12 +1,12 @@
 import { Command } from "commander";
 import { randomUUID } from "node:crypto";
-import {
-  threadVisibilitySchema,
-  type PermissionMode,
-  type ReasoningLevel,
-  type ServiceTier,
-  type ThreadParentNotifications,
-  type ThreadVisibility,
+import { threadVisibilitySchema } from "@bb/domain/thread-visibility";
+import type {
+  PermissionMode,
+  ReasoningLevel,
+  ServiceTier,
+  ThreadParentNotifications,
+  ThreadVisibility,
 } from "@bb/domain";
 import { threadEnvironmentUnavailableApiErrorSchema } from "@bb/server-contract";
 import { action, CliExitError } from "../../action.js";

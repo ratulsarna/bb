@@ -1,4 +1,4 @@
-import { isRawThreadId } from "@bb/domain";
+import { isRawThreadId } from "@bb/domain/thread-ids";
 import { sliceUtf16Head } from "@bb/text-utils";
 
 export const USER_MESSAGE_CHAR_CAP = 4096;

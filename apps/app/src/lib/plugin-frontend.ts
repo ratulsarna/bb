@@ -20,7 +20,7 @@ import * as clsx from "clsx";
 import * as tailwindMerge from "tailwind-merge";
 import * as classVarianceAuthority from "class-variance-authority";
 import * as sharedUiIcon from "@bb/shared-ui/icon";
-import { createDebouncedCallbackScheduler } from "@bb/domain";
+import { createDebouncedCallbackScheduler } from "@bb/domain/debounced-callback-scheduler";
 import { isCancelledError, type QueryClient } from "@tanstack/react-query";
 import { markPluginShellSummaryStale } from "@/hooks/cache-owners/plugin-cache-owner";
 import { pluginShellSummaryQueryOptions } from "@/hooks/queries/plugin-shell-summary-queries";

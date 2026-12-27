@@ -2,7 +2,10 @@ import { useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { atom, useAtomValue, useStore } from "jotai";
 import { customAlphabet } from "nanoid";
-import { GENERATED_ID_ALPHABET, GENERATED_ID_SUFFIX_LENGTH } from "@bb/domain";
+import {
+  GENERATED_ID_ALPHABET,
+  GENERATED_ID_SUFFIX_LENGTH,
+} from "@bb/domain/thread-ids";
 import type {
   CreateTerminalRequest,
   TerminalSession,

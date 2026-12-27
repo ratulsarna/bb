@@ -9,7 +9,6 @@ import {
   RECOMMENDED_MOBILE_APP,
   mobileAppInstall,
 } from "@/lib/native-shell/mobile-app-update";
-import { z } from "zod";
 import {
   formatPairingCodeInput,
   isCompletePairingCode,
@@ -26,12 +25,20 @@ function returnPath(): string {
   return pathname === PAIR_ROUTE_PATH ? "/" : `${pathname}${search}`;
 }
 
-const renewedSessionSchema = z.object({ renewed: z.boolean() });
+function parseRenewedSession(result: unknown): boolean {
+  if (
+    typeof result !== "object" ||
+    result === null ||
+    Array.isArray(result) ||
+    typeof (result as Record<string, unknown>).renewed !== "boolean"
+  ) {
+    throw new Error("Invalid renew-session response");
+  }
+  return (result as { renewed: boolean }).renewed;
+}
 
 function renewNativeShellSession(shell: NativeShell): Promise<boolean> {
-  return shell
-    .request("renew-session", {})
-    .then((result) => renewedSessionSchema.parse(result).renewed);
+  return shell.request("renew-session", {}).then(parseRenewedSession);
 }
 
 function NativeShellSignIn({ shell }: { shell: NativeShell }) {

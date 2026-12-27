@@ -1,4 +1,4 @@
-import { PROMPT_ATTACHMENT_MAX_BYTES } from "@bb/domain";
+import { PROMPT_ATTACHMENT_MAX_BYTES } from "@bb/domain/prompt-attachment-limits";
 import { BbHttpError } from "@/lib/sdk";
 
 export class PromptAttachmentSizeError extends Error {

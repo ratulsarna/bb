@@ -9,15 +9,32 @@ import {
   THREAD_EVENT_ITEM_PRESENTATION_DETAIL_MAX_LENGTH,
   threadEventItemPresentationSchema,
 } from "./item-presentation.js";
-import {
-  extensionKindSchema,
-  isExtensionKind,
-} from "./provider-extension-kind.js";
+import { extensionKindSchema } from "./provider-extension-kind.js";
 
 export {
   PLUGIN_INTERACTION_MAX_PAYLOAD_BYTES,
   PLUGIN_INTERACTION_MAX_TITLE_LENGTH,
 };
+
+export {
+  isApprovalInteractionLifecycle,
+  isApprovalInteractionOutcome,
+  isApprovalPendingInteraction,
+  isApprovalPendingInteractionPayload,
+  isApprovalPendingInteractionResolution,
+  isPluginExtensionInteractionRequestPayload,
+  isPluginExtensionInteractionResolution,
+  isPluginExtensionPendingInteraction,
+  isPluginInteractionLifecycle,
+  isPluginPendingInteraction,
+  isPluginPendingInteractionPayload,
+  isPluginPendingInteractionResolution,
+  isUserQuestionInteractionLifecycle,
+  isUserQuestionPendingInteraction,
+  isUserQuestionPendingInteractionPayload,
+  isUserQuestionPendingInteractionResolution,
+  toInteractionLifecycle,
+} from "./pending-interaction-guards.js";
 
 export const pendingInteractionStatusSchema = z.enum([
   "pending",
@@ -343,7 +360,7 @@ const pluginPendingInteractionPayloadSchema = z.object({
   data: jsonValueSchema,
   presentation: threadEventItemPresentationSchema.optional(),
 });
-type PluginPendingInteractionPayload = z.infer<
+export type PluginPendingInteractionPayload = z.infer<
   typeof pluginPendingInteractionPayloadSchema
 >;
 
@@ -375,34 +392,6 @@ export const pendingInteractionPayloadSchema = z.union([
 export type PendingInteractionPayload = z.infer<
   typeof pendingInteractionPayloadSchema
 >;
-
-type AnyPendingInteractionPayload =
-  | PendingInteractionPayload
-  | PluginPendingInteractionPayload;
-
-export function isApprovalPendingInteractionPayload(
-  payload: AnyPendingInteractionPayload,
-): payload is ApprovalPendingInteractionPayload {
-  return payload.kind === "approval";
-}
-
-export function isUserQuestionPendingInteractionPayload(
-  payload: AnyPendingInteractionPayload,
-): payload is UserQuestionPendingInteractionPayload {
-  return payload.kind === "user_question";
-}
-
-export function isPluginPendingInteractionPayload(
-  payload: AnyPendingInteractionPayload,
-): payload is PluginPendingInteractionPayload {
-  return payload.kind === "plugin";
-}
-
-export function isPluginExtensionInteractionRequestPayload(
-  payload: AnyPendingInteractionPayload,
-): payload is PluginExtensionInteractionRequestPayload {
-  return isExtensionKind(payload.kind);
-}
 
 const approvalDecisionDiscriminatorError =
   "Invalid discriminator value. Expected 'allow_once' | 'allow_for_session' | 'deny'";
@@ -479,7 +468,7 @@ const pluginPendingInteractionResolutionSchema = z.object({
   kind: z.literal("plugin_submitted"),
   description: pluginInteractionDescriptionSchema.optional(),
 });
-type PluginPendingInteractionResolution = z.infer<
+export type PluginPendingInteractionResolution = z.infer<
   typeof pluginPendingInteractionResolutionSchema
 >;
 
@@ -522,30 +511,6 @@ export type PendingInteractionResolution = z.infer<
   typeof pendingInteractionResolutionSchema
 >;
 
-export function isApprovalPendingInteractionResolution(
-  resolution: PendingInteractionResolution,
-): resolution is ApprovalPendingInteractionResolution {
-  return "decision" in resolution;
-}
-
-export function isUserQuestionPendingInteractionResolution(
-  resolution: PendingInteractionResolution,
-): resolution is UserQuestionPendingInteractionResolution {
-  return "kind" in resolution && resolution.kind === "user_answer";
-}
-
-export function isPluginPendingInteractionResolution(
-  resolution: PendingInteractionResolution,
-): resolution is PluginPendingInteractionResolution {
-  return "kind" in resolution && resolution.kind === "plugin_submitted";
-}
-
-export function isPluginExtensionInteractionResolution(
-  resolution: PendingInteractionResolution,
-): resolution is PluginExtensionInteractionResolution {
-  return "kind" in resolution && resolution.kind === "request_answer";
-}
-
 export const approvalInteractionOutcomeSchema = z.object({
   payload: approvalPendingInteractionPayloadSchema,
   resolution: approvalPendingInteractionResolutionSchema,
@@ -575,12 +540,6 @@ export const providerInteractionOutcomeSchema = z.union([
 export type ProviderInteractionOutcome = z.infer<
   typeof providerInteractionOutcomeSchema
 >;
-
-export function isApprovalInteractionOutcome(
-  outcome: ProviderInteractionOutcome,
-): outcome is ApprovalInteractionOutcome {
-  return outcome.payload.kind === "approval";
-}
 
 const pendingInteractionProviderOriginSchema = z.object({
   kind: z.literal("provider"),
@@ -680,30 +639,6 @@ export type PendingInteraction =
   | ProviderPendingInteraction
   | PluginPendingInteraction;
 
-export function isPluginPendingInteraction(
-  interaction: PendingInteraction,
-): interaction is PluginPendingInteraction {
-  return interaction.payload.kind === "plugin";
-}
-
-export function isApprovalPendingInteraction(
-  interaction: PendingInteraction,
-): interaction is ApprovalPendingInteraction {
-  return interaction.payload.kind === "approval";
-}
-
-export function isUserQuestionPendingInteraction(
-  interaction: PendingInteraction,
-): interaction is UserQuestionPendingInteraction {
-  return interaction.payload.kind === "user_question";
-}
-
-export function isPluginExtensionPendingInteraction(
-  interaction: PendingInteraction,
-): interaction is PluginExtensionPendingInteraction {
-  return isExtensionKind(interaction.payload.kind);
-}
-
 const interactionLifecycleRecordBaseSchema = z.object({
   id: z.string().min(1),
   status: pendingInteractionStatusSchema,
@@ -767,73 +702,3 @@ export const interactionLifecycleSchema = z.union([
   pluginExtensionInteractionLifecycleSchema,
 ]);
 export type InteractionLifecycle = z.infer<typeof interactionLifecycleSchema>;
-
-export function isApprovalInteractionLifecycle(
-  lifecycle: InteractionLifecycle,
-): lifecycle is ApprovalInteractionLifecycle {
-  return lifecycle.payload.kind === "approval";
-}
-
-export function isUserQuestionInteractionLifecycle(
-  lifecycle: InteractionLifecycle,
-): lifecycle is UserQuestionInteractionLifecycle {
-  return lifecycle.payload.kind === "user_question";
-}
-
-export function isPluginInteractionLifecycle(
-  lifecycle: InteractionLifecycle,
-): lifecycle is PluginInteractionLifecycle {
-  return lifecycle.payload.kind === "plugin";
-}
-
-export function toInteractionLifecycle(
-  interaction: PendingInteraction,
-): InteractionLifecycle {
-  const base = {
-    id: interaction.id,
-    status: interaction.status,
-    statusReason: interaction.statusReason,
-  };
-  if (isPluginPendingInteraction(interaction)) {
-    const { data: _data, ...payload } = interaction.payload;
-    return {
-      ...base,
-      origin: interaction.origin,
-      payload,
-      resolution: interaction.resolution,
-    };
-  }
-  const origin = {
-    kind: "provider" as const,
-    providerId: interaction.providerId,
-    providerRequestId: interaction.providerRequestId,
-  };
-  if (isApprovalPendingInteraction(interaction)) {
-    const { availableDecisions: _availableDecisions, ...payload } =
-      interaction.payload;
-    return {
-      ...base,
-      origin,
-      payload,
-      resolution: interaction.resolution,
-    };
-  }
-  if (isUserQuestionPendingInteraction(interaction)) {
-    return {
-      ...base,
-      origin,
-      payload: interaction.payload,
-      resolution: interaction.resolution,
-    };
-  }
-  return {
-    ...base,
-    origin,
-    payload: {
-      kind: interaction.payload.kind,
-      title: interaction.payload.title,
-    },
-    resolution:
-      interaction.resolution === null ? null : { kind: "request_answer" },
-  };
-}

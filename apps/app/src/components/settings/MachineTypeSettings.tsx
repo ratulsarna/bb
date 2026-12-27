@@ -1,9 +1,8 @@
 import {
   defaultNotifyWhenOffline,
   MACHINE_KINDS,
-  type Host,
-  type MachineKind,
-} from "@bb/domain";
+} from "@bb/domain/machine-kind-helpers";
+import type { Host, MachineKind } from "@bb/domain";
 import { cn } from "@bb/shared-ui/lib/utils";
 import { MACHINE_KIND_LABELS } from "@bb/shared-ui/machine-icon";
 import {

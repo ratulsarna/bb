@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import {
   isBackgroundAgentTaskType,
   isBackgroundScriptTaskType,
-} from "@bb/domain";
+} from "@bb/domain/background-task-helpers";
 import type { TimelineWorkflowWorkRow } from "@bb/server-contract";
 import {
   PROMPT_STACK_CARD_HEADER_BUTTON_CLASS,

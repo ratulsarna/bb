@@ -2,10 +2,10 @@ import { useEffect } from "react";
 import { atom, getDefaultStore, useSetAtom } from "jotai";
 import {
   defaultFaviconColor,
-  faviconColorPreferenceSchema,
+  isFaviconColorPreference,
   type FaviconColor,
   type FaviconColorPreference,
-} from "@bb/domain";
+} from "@bb/domain/app-theme-defaults";
 import {
   DARK_COLOR_SCHEME_QUERY,
   getMediaQuerySnapshot,
@@ -31,10 +31,8 @@ export const FAVICON_COLOR_VALUES: Record<FaviconColor, string> = {
 
 function readCachedFaviconColor(): FaviconColorPreference {
   try {
-    const parsed = faviconColorPreferenceSchema.safeParse(
-      localStorage.getItem(FAVICON_COLOR_STORAGE_KEY),
-    );
-    return parsed.success ? parsed.data : defaultFaviconColor;
+    const raw = localStorage.getItem(FAVICON_COLOR_STORAGE_KEY);
+    return isFaviconColorPreference(raw) ? raw : defaultFaviconColor;
   } catch {
     return defaultFaviconColor;
   }

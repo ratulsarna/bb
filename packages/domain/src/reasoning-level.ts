@@ -1,7 +1,7 @@
 import {
   standardReasoningLevelRank,
   type ReasoningLevel,
-} from "./shared-types.js";
+} from "./execution-options.js";
 
 const UNRANKED_PREVIOUS_LEVEL: ReasoningLevel = "medium";
 

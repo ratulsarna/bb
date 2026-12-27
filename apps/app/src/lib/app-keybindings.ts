@@ -4,7 +4,7 @@ import type {
   AppKeybinding,
   AppShortcut,
 } from "@bb/domain";
-import { isMacKeyboardPlatform } from "@bb/domain";
+import { isMacKeyboardPlatform } from "@bb/domain/app-keybindings-helpers";
 
 export interface AppShortcutPresentation {
   ariaKeyshortcuts: string;

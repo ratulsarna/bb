@@ -1,7 +1,5 @@
-import {
-  createDebouncedCallbackScheduler,
-  type EnvironmentChangeKind,
-} from "@bb/domain";
+import { createDebouncedCallbackScheduler } from "@bb/domain/debounced-callback-scheduler";
+import type { EnvironmentChangeKind } from "@bb/domain";
 
 interface BufferedEnvironmentInvalidatorOptions {
   debounceMs: number;

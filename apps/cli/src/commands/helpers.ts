@@ -1,9 +1,7 @@
 import { createInterface } from "node:readline/promises";
-import {
-  reasoningLevelSchema,
-  reasoningLevelValues,
-  type ReasoningLevel,
-} from "@bb/domain";
+import { reasoningLevelValues } from "@bb/domain/execution-options";
+import { reasoningLevelSchema } from "@bb/domain/shared-types";
+import type { ReasoningLevel } from "@bb/domain";
 import type { ResolvedId } from "../context-env.js";
 
 export {

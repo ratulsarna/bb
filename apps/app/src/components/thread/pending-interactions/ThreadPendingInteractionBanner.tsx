@@ -11,14 +11,14 @@ import {
   extractShellCommandFromString,
   formatShellCommandForDisplay,
 } from "@bb/thread-view";
-import {
-  isPluginPendingInteraction,
-  type ApprovalPendingInteractionPayload,
-  type PendingInteraction,
-  type PendingInteractionApprovalDecision,
-  type PendingInteractionApprovalSubject,
-  type PendingInteractionResolution,
-  type PendingInteractionUserQuestionQuestion,
+import { isPluginPendingInteraction } from "@bb/domain/pending-interaction-guards";
+import type {
+  ApprovalPendingInteractionPayload,
+  PendingInteraction,
+  PendingInteractionApprovalDecision,
+  PendingInteractionApprovalSubject,
+  PendingInteractionResolution,
+  PendingInteractionUserQuestionQuestion,
 } from "@bb/domain";
 import { Button } from "@bb/shared-ui/button";
 import { ActivityMotion } from "@bb/shared-ui/activity-motion";

@@ -1,9 +1,7 @@
-import {
-  defaultAppSettings,
-  defaultAppTheme,
-  defaultExperiments,
-  defaultFeatureFlags,
-} from "@bb/domain";
+import { defaultAppSettings } from "@bb/domain/app-settings-defaults";
+import { defaultAppTheme } from "@bb/domain/app-theme-defaults";
+import { defaultExperiments } from "@bb/domain/experiments-defaults";
+import { defaultFeatureFlags } from "@bb/domain/feature-flags-defaults";
 import type { SystemConfigResponse } from "@bb/server-contract";
 
 export function makeSystemConfig(

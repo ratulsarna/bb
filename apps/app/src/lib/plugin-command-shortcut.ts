@@ -1,4 +1,4 @@
-import { pluginCommandId } from "@bb/domain";
+import { pluginCommandId } from "@bb/domain/app-keybindings-helpers";
 import type { ExperimentalShortcutPresentation } from "@get-bb/plugin-sdk";
 import { usePluginId } from "@/components/plugin/plugin-context";
 import { useAppCommandShortcut } from "@/components/commands/AppCommandProvider";

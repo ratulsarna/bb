@@ -1,11 +1,8 @@
 import { PICKER_MOBILE_CLASS_NAME } from "@bb/shared-ui/picker-layout";
 import { EnvironmentProviderIcon } from "@/components/plugin/EnvironmentProviderIcon";
 import { useMemo, useRef, useState } from "react";
-import {
-  type Host,
-  type ProjectSource,
-  findLocalPathProjectSourceForHost,
-} from "@bb/domain";
+import { findLocalPathProjectSourceForHost } from "@bb/domain/project-constants";
+import type { Host, ProjectSource } from "@bb/domain";
 import type { SystemEnvironmentProvider } from "@bb/server-contract";
 import { ActivityMotion } from "@bb/shared-ui/activity-motion";
 import { Icon, type IconName } from "@bb/shared-ui/icon";

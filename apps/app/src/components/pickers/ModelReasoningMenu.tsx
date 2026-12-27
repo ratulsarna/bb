@@ -6,11 +6,11 @@ import {
   type RefObject,
 } from "react";
 import type { SystemExecutionOptionsModelLoadError } from "@bb/server-contract";
-import {
-  DEFAULT_SERVICE_TIER,
-  type ProviderOptionDescriptor,
-  type ReasoningLevel,
-  type ServiceTier,
+import { DEFAULT_SERVICE_TIER } from "@bb/domain/execution-options";
+import type {
+  ProviderOptionDescriptor,
+  ReasoningLevel,
+  ServiceTier,
 } from "@bb/domain";
 import { Icon, type IconName } from "@bb/shared-ui/icon";
 import { COARSE_POINTER_ICON_SIZE_SHRINK_CLASS } from "@bb/shared-ui/coarse-pointer-sizing";

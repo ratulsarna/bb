@@ -64,7 +64,7 @@ export {
   getHostPathBasename as experimental_getHostPathBasename,
   getRelativeHostPath as experimental_getRelativeHostPath,
   getHostPathComparisonKey as experimental_getHostPathComparisonKey,
-} from "@bb/domain";
+} from "@bb/domain/host-path";
 
 /**
  * Cuts `value` to at most `maxChars` UTF-16 code units without splitting a

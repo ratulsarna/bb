@@ -1,14 +1,14 @@
 import { outputJson } from "../../command-result.js";
 import { Command } from "commander";
-import {
-  jsonValueSchema,
-  PERSONAL_PROJECT_ID,
-  threadVisibilitySchema,
-  type EnvironmentMachineSelection,
-  type Thread,
-  type ThreadParentNotifications,
-  type JsonValue,
-  type GitBranchSelection,
+import { jsonValueSchema } from "@bb/domain/json-value";
+import { PERSONAL_PROJECT_ID } from "@bb/domain/project-constants";
+import { threadVisibilitySchema } from "@bb/domain/thread-visibility";
+import type {
+  EnvironmentMachineSelection,
+  Thread,
+  ThreadParentNotifications,
+  JsonValue,
+  GitBranchSelection,
 } from "@bb/domain";
 import type { CreateThreadEnvironmentArgs } from "@bb/server-contract";
 import { action, CliUsageError } from "../../action.js";

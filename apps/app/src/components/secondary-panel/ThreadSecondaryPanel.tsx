@@ -12,7 +12,7 @@ import {
   useState,
 } from "react";
 import { useAtomValue } from "jotai";
-import { CORE_PLUGIN_ID } from "@bb/domain";
+import { CORE_PLUGIN_ID } from "@bb/domain/plugin-ids";
 import { Icon } from "@bb/shared-ui/icon";
 import { EmptyStatePanel } from "@bb/shared-ui/empty-state";
 import { TabVisibleContext } from "./tab-visibility";

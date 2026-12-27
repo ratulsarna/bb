@@ -9,11 +9,11 @@ import {
 } from "react";
 import type { SystemExecutionOptionsModelLoadError } from "@bb/server-contract";
 import type { ExecutionOptionsRouting } from "@/hooks/thread-creation-options/selection-state";
-import {
-  resolveServiceTierOptions,
-  type ProviderOptionDescriptor,
-  type ReasoningLevel,
-  type ServiceTier,
+import { resolveServiceTierOptions } from "@bb/domain/service-tier";
+import type {
+  ProviderOptionDescriptor,
+  ReasoningLevel,
+  ServiceTier,
 } from "@bb/domain";
 import { useQueryClient } from "@tanstack/react-query";
 import {

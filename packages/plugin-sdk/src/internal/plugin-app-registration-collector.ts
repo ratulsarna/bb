@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import { z } from "zod";
+import { isJsonValue } from "@bb/domain/json-value-guard";
 import type {
   ExperimentalTabRegistration,
   ComposerCustomization,
@@ -294,37 +294,72 @@ export type CollectedPluginProviderIconRegistration = Omit<
 const BARE_KEY_SHORTCUT_MESSAGE =
   'Use Command, Control, or Alt with a key, or a function key; bare keys need experimental_keyScope: "pluginPage"';
 
-function createCommandShortcutSchema() {
-  return z
-    .object({
-      key: z
-        .string()
-        .min(1)
-        .max(32)
-        .refine(
-          (key) =>
-            ![
-              "Alt",
-              "Control",
-              "Meta",
-              "OS",
-              "Shift",
-              "Dead",
-              "Unidentified",
-            ].includes(key),
-        ),
-      mod: z.boolean().default(false),
-      meta: z.boolean().default(false),
-      control: z.boolean().default(false),
-      alt: z.boolean().default(false),
-      shift: z.boolean().default(false),
-    })
-    .strict();
+interface ParsedCommandShortcut {
+  key: string;
+  mod: boolean;
+  meta: boolean;
+  control: boolean;
+  alt: boolean;
+  shift: boolean;
 }
 
-function isBareKeyShortcut(
-  shortcut: z.infer<ReturnType<typeof createCommandShortcutSchema>>,
-): boolean {
+const DISALLOWED_COMMAND_SHORTCUT_KEYS: ReadonlySet<string> = new Set([
+  "Alt",
+  "Control",
+  "Meta",
+  "OS",
+  "Shift",
+  "Dead",
+  "Unidentified",
+]);
+
+const COMMAND_SHORTCUT_KEYS: ReadonlySet<string> = new Set([
+  "key",
+  "mod",
+  "meta",
+  "control",
+  "alt",
+  "shift",
+]);
+
+function parseCommandShortcut(value: unknown): ParsedCommandShortcut {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("Invalid command shortcut");
+  }
+  const record = value as Record<string, unknown>;
+  for (const field of Object.keys(record)) {
+    if (!COMMAND_SHORTCUT_KEYS.has(field)) {
+      throw new Error(`Unknown command shortcut field "${field}"`);
+    }
+  }
+  const key = record.key;
+  if (
+    typeof key !== "string" ||
+    key.length < 1 ||
+    key.length > 32 ||
+    DISALLOWED_COMMAND_SHORTCUT_KEYS.has(key)
+  ) {
+    throw new Error("Invalid command shortcut key");
+  }
+  const parseFlag = (field: "mod" | "meta" | "control" | "alt" | "shift") => {
+    const flag = record[field];
+    if (flag === undefined) return false;
+    if (typeof flag !== "boolean") {
+      throw new Error(`Command shortcut "${field}" must be a boolean`);
+    }
+    return flag;
+  };
+  return {
+    key,
+    mod: parseFlag("mod"),
+    meta: parseFlag("meta"),
+    control: parseFlag("control"),
+    alt: parseFlag("alt"),
+    shift: parseFlag("shift"),
+  };
+}
+
+function isBareKeyShortcut(shortcut: ParsedCommandShortcut): boolean {
   return !(
     shortcut.mod ||
     shortcut.meta ||
@@ -334,9 +369,7 @@ function isBareKeyShortcut(
   );
 }
 
-type CollectedCommandShortcut = z.infer<
-  ReturnType<typeof createCommandShortcutSchema>
-> | null;
+type CollectedCommandShortcut = ParsedCommandShortcut | null;
 
 const COMPOSER_COMMAND_SCOPES: ReadonlySet<unknown> = new Set<
   PluginComposerScope["kind"]
@@ -747,7 +780,6 @@ export function collectPluginAppRegistrations(
   definition: PluginAppDefinition,
   onWarning: (message: string) => void = (message) => console.warn(message),
 ): CollectedPluginAppRegistrations {
-  const commandShortcutSchema = createCommandShortcutSchema();
   const sidebarFooterItems: CollectedSidebarFooterItem[] = [];
   const collected: CollectedPluginAppRegistrations = {
     homepageSections: [],
@@ -918,7 +950,14 @@ export function collectPluginAppRegistrations(
             ),
           }),
       ...(availability === "action" && registration.params !== undefined
-        ? { params: z.json().parse(registration.params) }
+        ? {
+            params: (() => {
+              if (!isJsonValue(registration.params)) {
+                throw new Error(`${kind}: "params" must be a JSON value`);
+              }
+              return registration.params;
+            })(),
+          }
         : {}),
     };
     collected.tabs.push(validated as ExperimentalTabRegistration);
@@ -939,7 +978,7 @@ export function collectPluginAppRegistrations(
     const defaultShortcut =
       registration.defaultShortcut === undefined
         ? null
-        : commandShortcutSchema.parse(registration.defaultShortcut);
+        : parseCommandShortcut(registration.defaultShortcut);
     if (
       defaultShortcut !== null &&
       keyScope !== "pluginPage" &&

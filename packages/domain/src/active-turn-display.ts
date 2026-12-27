@@ -1,9 +1,10 @@
 import { z } from "zod";
+import { ACTIVE_TURN_DISPLAY_VALUES } from "./active-turn-display-defaults.js";
 
-export const ACTIVE_TURN_DISPLAY_VALUES = ["rows", "rollup"] as const;
+export {
+  ACTIVE_TURN_DISPLAY_VALUES,
+  DEFAULT_ACTIVE_TURN_DISPLAY,
+  type ActiveTurnDisplay,
+} from "./active-turn-display-defaults.js";
 
 export const activeTurnDisplaySchema = z.enum(ACTIVE_TURN_DISPLAY_VALUES);
-
-export type ActiveTurnDisplay = (typeof ACTIVE_TURN_DISPLAY_VALUES)[number];
-
-export const DEFAULT_ACTIVE_TURN_DISPLAY: ActiveTurnDisplay = "rows";

@@ -4,7 +4,8 @@ import {
   type PluginUpdateJob,
 } from "@bb/server-contract";
 export type { PluginUpdateJob } from "@bb/server-contract";
-import { jsonValueSchema, type JsonValue } from "@bb/domain";
+import { jsonValueSchema } from "@bb/domain/json-value";
+import type { JsonValue } from "@bb/domain";
 import {
   installedPluginSchema,
   pluginRpcDiscoveryQuerySchema,

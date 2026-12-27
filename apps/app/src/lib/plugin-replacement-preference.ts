@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
-import { z } from "zod";
 import {
-  parseUiPreferenceValue,
-  type UiPreferenceKey,
-  type UiPreferenceValue,
-} from "@bb/domain";
+  isValidUiPreferencePickMap,
+  isValidUiPreferenceString,
+} from "@bb/domain/ui-preferences-defaults";
+import type { UiPreferenceValue } from "@bb/domain";
 import { createLastKnownCache } from "@/lib/last-known-cache";
 import { usePluginFrontendsSettledOnce } from "@/lib/plugin-frontend-boot-state";
 import { useBbPluginIds } from "@/lib/plugin-slots";
@@ -150,11 +149,26 @@ export interface RememberedAutomatic {
   write(key: string): void;
 }
 
+function plainCacheSchema<T>(
+  parse: (value: unknown) => T | null,
+): Parameters<typeof createLastKnownCache<T>>[0]["schema"] {
+  return {
+    safeParse(value: unknown) {
+      const data = parse(value);
+      return data === null
+        ? { success: false as const }
+        : { success: true as const, data };
+    },
+  } as Parameters<typeof createLastKnownCache<T>>[0]["schema"];
+}
+
 export function createRememberedAutomatic(prefix: string): RememberedAutomatic {
-  const cache = createLastKnownCache({
+  const cache = createLastKnownCache<string>({
     prefix,
     version: "1",
-    schema: z.string().min(1),
+    schema: plainCacheSchema((value) =>
+      typeof value === "string" && value.length >= 1 ? value : null,
+    ),
   });
   const key = cache.key();
   return {
@@ -168,16 +182,40 @@ export interface RememberedAutomaticMap {
   write(winners: Readonly<Record<string, ReplacementProviderIdentity>>): void;
 }
 
+function parseRememberedAutomaticMap(
+  value: unknown,
+): Record<string, ReplacementProviderIdentity> | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const out: Record<string, ReplacementProviderIdentity> = {};
+  for (const [entryKey, entry] of Object.entries(value)) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      return null;
+    }
+    const candidate = entry as Record<string, unknown>;
+    if (
+      typeof candidate.pluginId !== "string" ||
+      candidate.pluginId.length < 1 ||
+      typeof candidate.id !== "string" ||
+      candidate.id.length < 1
+    ) {
+      return null;
+    }
+    out[entryKey] = { pluginId: candidate.pluginId, id: candidate.id };
+  }
+  return out;
+}
+
 export function createRememberedAutomaticMap(
   prefix: string,
 ): RememberedAutomaticMap {
-  const cache = createLastKnownCache({
+  const cache = createLastKnownCache<
+    Record<string, ReplacementProviderIdentity>
+  >({
     prefix,
     version: "2",
-    schema: z.record(
-      z.string(),
-      z.object({ pluginId: z.string().min(1), id: z.string().min(1) }),
-    ),
+    schema: plainCacheSchema(parseRememberedAutomaticMap),
   });
   const key = cache.key();
   let written: string | null = null;
@@ -236,15 +274,31 @@ export type ExclusivePickMapKey =
   | "codeFence.byLanguage"
   | "messageDirective.byName";
 
-function pickCacheStore<Key extends UiPreferenceKey>(
-  preferenceKey: Key,
-  prefix: string,
-) {
-  const cache = createLastKnownCache({
+function pickCacheStore<Key extends ExclusivePickKey>(prefix: string) {
+  const cache = createLastKnownCache<UiPreferenceValue<Key>>({
     prefix,
     version: "1",
-    schema: z.custom<UiPreferenceValue<Key>>(
-      (value) => parseUiPreferenceValue(preferenceKey, value).success,
+    schema: plainCacheSchema((value) =>
+      isValidUiPreferenceString(value)
+        ? (value as UiPreferenceValue<Key>)
+        : null,
+    ),
+  });
+  const key = cache.key();
+  return {
+    read: () => cache.read(key),
+    write: (value: UiPreferenceValue<Key>) => cache.write(key, value),
+  };
+}
+
+function pickMapCacheStore<Key extends ExclusivePickMapKey>(prefix: string) {
+  const cache = createLastKnownCache<UiPreferenceValue<Key>>({
+    prefix,
+    version: "1",
+    schema: plainCacheSchema((value) =>
+      isValidUiPreferencePickMap(value)
+        ? (value as UiPreferenceValue<Key>)
+        : null,
     ),
   });
   const key = cache.key();
@@ -263,7 +317,7 @@ export function createPickPreferenceAtom<Key extends ExclusivePickKey>(
 ): SyncedPreferenceAtom<Key> {
   return createSyncedPreferenceAtom(
     key,
-    pickCacheStore(key, options.cachePrefix ?? `bb.ui-pick.${key}`),
+    pickCacheStore(options.cachePrefix ?? `bb.ui-pick.${key}`),
     options.legacy,
   );
 }
@@ -274,7 +328,7 @@ export function createPickMapPreferenceAtom<Key extends ExclusivePickMapKey>(
 ): SyncedPreferenceAtom<Key> {
   return createSyncedPreferenceAtom(
     key,
-    pickCacheStore(key, `bb.ui-pick.${key}`),
+    pickMapCacheStore(`bb.ui-pick.${key}`),
     options.legacy,
   );
 }

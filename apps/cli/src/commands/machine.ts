@@ -4,14 +4,12 @@ import {
   type MachineEnrollmentOptions,
 } from "./machine-enrollment.js";
 import { Command } from "commander";
+import { jsonValueSchema } from "@bb/domain/json-value";
 import {
-  jsonValueSchema,
   MACHINE_KINDS,
   MANUAL_MACHINE_PROVIDER_ID,
-  type Host,
-  type JsonValue,
-  type MachineKind,
-} from "@bb/domain";
+} from "@bb/domain/machine-kind-helpers";
+import type { Host, JsonValue, MachineKind } from "@bb/domain";
 import { action, CliExitError } from "../action.js";
 import type {
   HostEnrollmentCommandResult,

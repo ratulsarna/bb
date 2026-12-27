@@ -1,4 +1,4 @@
-import { matchesAppShortcutKey } from "@bb/domain";
+import { matchesAppShortcutKey } from "@bb/domain/app-keybindings-helpers";
 import { isImeComposing } from "@bb/shared-ui/lib/ime-keyboard";
 import type { Terminal } from "@xterm/xterm";
 

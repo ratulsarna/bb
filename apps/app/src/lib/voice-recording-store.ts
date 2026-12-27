@@ -7,7 +7,6 @@ import {
   set,
   type UseStore,
 } from "idb-keyval";
-import { z } from "zod";
 
 export type VoiceDelivery = "insert" | "send";
 
@@ -33,20 +32,50 @@ interface VoiceRecordingEntry {
   errorMessage: string | null;
 }
 
-const storedRecordingSchema = z.object({
-  id: z.string().min(1),
-  key: z.string().min(1),
-  audio: z.custom<ArrayBuffer>(
-    (value) => Object.prototype.toString.call(value) === "[object ArrayBuffer]",
-  ),
-  mimeType: z.string(),
-  fileName: z.string().min(1),
-  promptContext: z.string().nullable(),
-  delivery: z.enum(["insert", "send"]),
-  createdAt: z.number(),
-});
+interface StoredRecording {
+  id: string;
+  key: string;
+  audio: ArrayBuffer;
+  mimeType: string;
+  fileName: string;
+  promptContext: string | null;
+  delivery: VoiceDelivery;
+  createdAt: number;
+}
 
-type StoredRecording = z.infer<typeof storedRecordingSchema>;
+function parseStoredRecording(input: unknown): StoredRecording | null {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    return null;
+  }
+  const record = input as Record<string, unknown>;
+  if (
+    typeof record.id !== "string" ||
+    record.id.length === 0 ||
+    typeof record.key !== "string" ||
+    record.key.length === 0 ||
+    Object.prototype.toString.call(record.audio) !== "[object ArrayBuffer]" ||
+    typeof record.mimeType !== "string" ||
+    typeof record.fileName !== "string" ||
+    record.fileName.length === 0 ||
+    (record.promptContext !== null &&
+      typeof record.promptContext !== "string") ||
+    (record.delivery !== "insert" && record.delivery !== "send") ||
+    typeof record.createdAt !== "number" ||
+    !Number.isFinite(record.createdAt)
+  ) {
+    return null;
+  }
+  return {
+    id: record.id,
+    key: record.key,
+    audio: record.audio as ArrayBuffer,
+    mimeType: record.mimeType,
+    fileName: record.fileName,
+    promptContext: record.promptContext,
+    delivery: record.delivery,
+    createdAt: record.createdAt,
+  };
+}
 
 const EMPTY_RECORDINGS: readonly FailedVoiceRecording[] = [];
 const entries = new Map<string, VoiceRecordingEntry>();
@@ -105,10 +134,9 @@ function hydrate(key: string): void {
     );
     let restored = false;
     for (const row of await getMany<unknown>(storedKeys, store)) {
-      const parsed = storedRecordingSchema.safeParse(row);
-      if (!parsed.success || entries.has(parsed.data.id)) continue;
-      const { audio, mimeType, fileName, promptContext, ...recording } =
-        parsed.data;
+      const parsed = parseStoredRecording(row);
+      if (parsed === null || entries.has(parsed.id)) continue;
+      const { audio, mimeType, fileName, promptContext, ...recording } = parsed;
       entries.set(recording.id, {
         recording: {
           ...recording,

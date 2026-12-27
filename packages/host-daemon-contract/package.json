@@ -9,6 +9,11 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./client-helpers": {
+      "source": "./src/client-helpers.ts",
+      "types": "./src/client-helpers.ts",
+      "default": "./src/client-helpers.ts"
+    },
     "./local": {
       "source": "./src/local.ts",
       "types": "./src/local.ts",

@@ -4,7 +4,7 @@ import type {
 } from "@get-bb/plugin-sdk";
 import type { ThreadTimelineLocalFileLink } from "@/components/thread/timeline";
 import type { FilePreviewLineRange } from "@bb/client-core";
-import { areHostPathsEqual, getRelativeHostPath } from "@bb/domain";
+import { areHostPathsEqual, getRelativeHostPath } from "@bb/domain/host-path";
 import type { WorkspaceOpenTargetId } from "@bb/host-daemon-contract";
 import { normalizeAbsoluteFilePath } from "@bb/shared-ui/lib/absolute-file-path";
 import { isRoutePath } from "./route-paths";

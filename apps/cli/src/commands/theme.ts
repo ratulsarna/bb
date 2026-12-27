@@ -1,15 +1,14 @@
 import { outputJson, type JsonOutputOptions } from "../command-result.js";
 import { Command } from "commander";
+import { faviconColorPreferenceSchema } from "@bb/domain/app-theme";
 import {
   builtInThemes,
   defaultAppTheme,
   defaultFaviconColor,
-  faviconColorPreferenceSchema,
   FAVICON_COLORS,
   isBuiltInThemeId,
-  type AppTheme,
-  type FaviconColorPreference,
-} from "@bb/domain";
+} from "@bb/domain/app-theme-defaults";
+import type { AppTheme, FaviconColorPreference } from "@bb/domain";
 import { action } from "../action.js";
 import { createCliBbSdk } from "../client.js";
 

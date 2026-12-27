@@ -1,8 +1,8 @@
 import {
   compareReasoningLevels,
   standardReasoningLevelRank,
-  type ReasoningLevel,
-} from "@bb/domain";
+} from "@bb/domain/execution-options";
+import type { ReasoningLevel } from "@bb/domain";
 import type { PickerOption } from "@bb/shared-ui/option-picker";
 
 export function nextCycleValue<T extends string>(

@@ -3,7 +3,7 @@ import { lazyComponent } from "./lazy-component";
 import { useTimelineViewport } from "@/lib/timeline-viewport";
 import { applicationLinkApprovals } from "./application-url";
 import { appendQuoteToComposerDraft } from "@get-bb/plugin-sdk/internal/composer-handle";
-import { matchesAppShortcutKey } from "@bb/domain";
+import { matchesAppShortcutKey } from "@bb/domain/app-keybindings-helpers";
 import { sliceUtf16Head } from "@bb/text-utils";
 import { searchPickerOptions } from "@bb/fuzzy-match";
 import {

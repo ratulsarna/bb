@@ -13,15 +13,17 @@ import {
 } from "react";
 import {
   PANE_DIRECTION_APP_COMMAND_IDS,
-  defaultAppSettings,
   isAppKeybindingAvailableForClient,
   keyboardPlatform,
   isMacKeyboardPlatform,
   matchesAppShortcut,
-  type AppCommandContext,
-  type AppCommandContextKey,
-  type KeyboardCommandId,
-  type AppShortcut,
+} from "@bb/domain/app-keybindings-helpers";
+import { defaultAppSettings } from "@bb/domain/app-settings-defaults";
+import type {
+  AppCommandContext,
+  AppCommandContextKey,
+  KeyboardCommandId,
+  AppShortcut,
 } from "@bb/domain";
 import { usePluginCommandBindings } from "@/hooks/usePluginCommandBindings";
 import { useSystemConfig } from "@/hooks/queries/system-queries";

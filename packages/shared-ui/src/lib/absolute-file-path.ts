@@ -5,7 +5,7 @@ import {
   isWindowsHostPath,
   joinHostPath,
   normalizeHostPath,
-} from "@bb/domain";
+} from "@bb/domain/host-path";
 
 interface ResolveAbsoluteFilePathArgs {
   path: string;

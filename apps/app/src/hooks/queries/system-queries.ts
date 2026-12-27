@@ -13,7 +13,7 @@ import type {
   ProviderModelCatalogScope,
 } from "@bb/domain";
 import { SYSTEM_EXECUTION_OPTIONS_QUERY_KEY } from "@/hooks/queries/query-keys";
-import { permissionModeValues } from "@bb/domain";
+import { permissionModeValues } from "@bb/domain/execution-options";
 import type {
   SystemExecutionOptionsResponse,
   SystemProviderCatalogEntry,

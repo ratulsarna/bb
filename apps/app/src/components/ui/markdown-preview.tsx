@@ -1,4 +1,4 @@
-import { isWindowsHostPath } from "@bb/domain";
+import { isWindowsHostPath } from "@bb/domain/host-path";
 import { parseApplicationUrl } from "@bb/domain/application-url";
 import { openApplicationUrl } from "@/lib/application-url";
 import { useRecheckedLocalImageSrc } from "./markdown-local-image-recheck";

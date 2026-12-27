@@ -8,7 +8,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { cn } from "@bb/shared-ui/lib/utils";
-import { THREAD_JUMP_APP_COMMAND_IDS } from "@bb/domain";
+import { THREAD_JUMP_APP_COMMAND_IDS } from "@bb/domain/app-keybindings-helpers";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { OverflowFade } from "@bb/shared-ui/overflow-fade";

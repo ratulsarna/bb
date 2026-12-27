@@ -14,10 +14,8 @@ import {
 } from "@tanstack/react-query";
 import { nanoid } from "nanoid";
 import { useLocation } from "react-router-dom";
-import {
-  findLocalPathProjectSourceForHost,
-  isActiveTerminalSessionStatus,
-} from "@bb/domain";
+import { findLocalPathProjectSourceForHost } from "@bb/domain/project-constants";
+import { isActiveTerminalSessionStatus } from "@bb/domain/terminal-helpers";
 import type { ProviderCliStatusResponse } from "@bb/host-daemon-contract";
 import type { TerminalOutputChunk, TerminalSession } from "@bb/server-contract";
 import { useMediaQuery } from "@bb/shared-ui/hooks/use-media-query";

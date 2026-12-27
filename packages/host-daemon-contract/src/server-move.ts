@@ -1,6 +1,18 @@
 import { lastServerMoveSchema, serverMoveStepIdSchema } from "@bb/domain";
 import { z } from "zod";
+import {
+  SERVER_MOVED_ERROR_CODE,
+  fetchServerHealth,
+  isServerMoveReady,
+  serverHealthUrl,
+} from "./client-helpers.js";
 import { hostPlatformSchema } from "./local.js";
+export {
+  SERVER_MOVED_ERROR_CODE,
+  fetchServerHealth,
+  isServerMoveReady,
+  serverHealthUrl,
+};
 
 const moveIdSchema = z.string().min(1);
 const activationTokenSchema = z.string().min(16);
@@ -27,39 +39,6 @@ export const serverHealthResponseSchema = z.object({
   serverMove: serverMoveHealthSchema.optional(),
 });
 export type ServerHealth = z.infer<typeof serverHealthResponseSchema>;
-
-export function serverHealthUrl(serverUrl: string): string {
-  return `${serverUrl.replace(/\/+$/u, "")}/health`;
-}
-
-interface FetchServerHealthArgs {
-  fetchImpl?: (url: string, init: RequestInit) => Promise<Response>;
-  init: RequestInit;
-  url: string;
-}
-
-export async function fetchServerHealth(
-  args: FetchServerHealthArgs,
-): Promise<ServerHealth | null> {
-  try {
-    const response = await (args.fetchImpl ?? fetch)(args.url, args.init);
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
-      return null;
-    }
-    const parsed = serverHealthResponseSchema.safeParse(await response.json());
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
-}
-
-export function isServerMoveReady(
-  serverMove: ServerMoveHealth | null,
-  moveId: string,
-): boolean {
-  return serverMove?.moveId === moveId && serverMove.state === "ready";
-}
 
 export const serverMoveCommandSchemas = {
   "server_move.inspect": z
@@ -192,8 +171,6 @@ export const serverMoveProgressMessageSchema = z
 export type ServerMoveProgressMessage = z.infer<
   typeof serverMoveProgressMessageSchema
 >;
-
-export const SERVER_MOVED_ERROR_CODE = "server_moved";
 
 export const serverMovedErrorDetailsSchema = z
   .object({

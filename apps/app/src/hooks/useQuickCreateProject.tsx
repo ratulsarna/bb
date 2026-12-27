@@ -7,7 +7,8 @@ import {
   type ReactNode,
 } from "react";
 import { useLocation } from "react-router-dom";
-import { deriveProjectNameFromPath, type Host } from "@bb/domain";
+import { deriveProjectNameFromPath } from "@bb/domain/project-path";
+import type { Host } from "@bb/domain";
 import type { HostPlatform } from "@bb/host-daemon-contract";
 import { useCreateProject } from "@/hooks/mutations/project-mutations";
 import { selectHosts, useHosts } from "@/hooks/queries/host-queries";

@@ -1,4 +1,4 @@
-import { mobileAppDownloads } from "@bb/domain";
+import { mobileAppDownloads } from "@bb/domain/mobile-app";
 import type {
   DesktopQuitStatus,
   MachineEnvironmentReplace,

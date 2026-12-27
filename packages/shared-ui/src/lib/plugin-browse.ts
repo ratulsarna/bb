@@ -1,7 +1,5 @@
-import {
-  PLUGIN_CATALOG_CATEGORIES,
-  type PluginMarketplaceCategory,
-} from "@bb/domain";
+import { PLUGIN_CATALOG_CATEGORIES } from "@bb/domain/plugin-catalog-categories";
+import type { PluginMarketplaceCategory } from "@bb/domain";
 
 export const UNCATEGORIZED_PLUGIN_CATEGORY_ID = "uncategorized";
 

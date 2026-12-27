@@ -1,9 +1,9 @@
+import { PERSONAL_PROJECT_ID } from "@bb/domain/project-constants";
 import {
   GENERATED_ID_ALPHABET,
   GENERATED_ID_SUFFIX_LENGTH,
   isRawThreadId,
-  PERSONAL_PROJECT_ID,
-} from "@bb/domain";
+} from "@bb/domain/thread-ids";
 import type { ExperimentalComposerThreadLinkTarget } from "@get-bb/plugin-sdk";
 import {
   THREAD_MENTION_RESOLVE_MAX_IDS,

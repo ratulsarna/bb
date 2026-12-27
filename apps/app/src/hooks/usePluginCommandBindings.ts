@@ -2,9 +2,8 @@ import { useMemo } from "react";
 import {
   applyAppKeybindingOverrides,
   pluginCommandId,
-  type AppDefaultKeybindings,
-  type AppKeybindingOverrides,
-} from "@bb/domain";
+} from "@bb/domain/app-keybindings-helpers";
+import type { AppDefaultKeybindings, AppKeybindingOverrides } from "@bb/domain";
 import { useSystemConfig } from "@/hooks/queries/system-queries";
 import { useBuiltinPluginIds, usePluginSlotKind } from "@/lib/plugin-slots";
 import { browserPlatform } from "@/lib/app-keybindings";

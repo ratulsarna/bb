@@ -1,7 +1,5 @@
-import {
-  BB_DESKTOP_PAIR_SERVER_NOT_DEVICE_TARGET,
-  type BbDesktopApi,
-} from "@bb/desktop-contract";
+import { BB_DESKTOP_PAIR_SERVER_NOT_DEVICE_TARGET } from "@bb/desktop-contract/constants";
+import type { BbDesktopApi } from "@bb/desktop-contract";
 import { asHttpError, getHttpErrorMessage } from "@/lib/http-error";
 import { sdk } from "@/lib/sdk";
 

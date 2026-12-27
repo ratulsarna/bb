@@ -1,4 +1,5 @@
-import { pluginCommandId, type PluginCommandId } from "@bb/domain";
+import { pluginCommandId } from "@bb/domain/app-keybindings-helpers";
+import type { PluginCommandId } from "@bb/domain";
 import type {
   ExperimentalPluginActionContext,
   PluginCommandContext,

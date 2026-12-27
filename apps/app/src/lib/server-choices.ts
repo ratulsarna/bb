@@ -1,7 +1,7 @@
-import {
-  bbDesktopConnectSignInLabel,
-  type BbDesktopServerChoice,
-  type BbDesktopServerList,
+import { bbDesktopConnectSignInLabel } from "@bb/desktop-contract/constants";
+import type {
+  BbDesktopServerChoice,
+  BbDesktopServerList,
 } from "@bb/desktop-contract";
 import { getNativeShell } from "./native-shell";
 

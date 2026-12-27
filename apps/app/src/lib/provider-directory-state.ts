@@ -1,8 +1,6 @@
 import { useMemo } from "react";
-import {
-  DEFAULT_ACTIVE_TURN_DISPLAY,
-  type ActiveTurnDisplay,
-} from "@bb/domain";
+import { DEFAULT_ACTIVE_TURN_DISPLAY } from "@bb/domain/active-turn-display-defaults";
+import type { ActiveTurnDisplay } from "@bb/domain";
 import type { PluginProvidersState } from "@get-bb/plugin-sdk";
 import { useProviderDirectory } from "@/hooks/queries/system-queries";
 

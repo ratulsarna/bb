@@ -1,9 +1,7 @@
 import { atom } from "jotai";
-import {
-  defaultAppSettings,
-  defaultAppTheme,
-  defaultExperiments,
-} from "@bb/domain";
+import { defaultAppSettings } from "@bb/domain/app-settings-defaults";
+import { defaultAppTheme } from "@bb/domain/app-theme-defaults";
+import { defaultExperiments } from "@bb/domain/experiments-defaults";
 import type { WorkspaceOpenTarget } from "@bb/host-daemon-contract";
 import type { HostDaemonStatusSnapshot } from "./api-host-daemon";
 import type { SystemConfigResponse } from "@bb/server-contract";

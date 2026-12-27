@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { threadTimelineSubscriptionTargetSchema } from "@bb/domain";
+import { threadTimelineSubscriptionTargetSchema } from "@bb/domain/realtime-targets";
 import type { ThreadTimelineReadResponse } from "./threads.js";
 export const panelFileSourceSchema = z.enum([
   "workspace",

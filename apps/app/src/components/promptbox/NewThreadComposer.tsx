@@ -34,13 +34,15 @@ import { useImmediateRouteNavigate } from "@/components/ui/app-route-anchor";
 import {
   findLocalPathProjectSourceForHost,
   PERSONAL_PROJECT_ID,
-  type EnvironmentMachineSelection,
-  type Host,
-  type JsonValue,
-  type PermissionMode,
-  type ProjectExecutionDefaults,
-  type ReasoningLevel,
-  type ServiceTier,
+} from "@bb/domain/project-constants";
+import type {
+  EnvironmentMachineSelection,
+  Host,
+  JsonValue,
+  PermissionMode,
+  ProjectExecutionDefaults,
+  ReasoningLevel,
+  ServiceTier,
 } from "@bb/domain";
 import type {
   ExperimentalComposerSelection,

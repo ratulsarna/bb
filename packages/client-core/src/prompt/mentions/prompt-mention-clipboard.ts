@@ -1,8 +1,4 @@
-import { z } from "zod";
-import {
-  promptMentionResourceSchema,
-  type PromptMentionResource,
-} from "@bb/domain";
+import type { PromptMentionResource } from "@bb/domain";
 import { PLUGIN_MENTION_TRIGGER_VALUES } from "./plugin-mention-triggers.js";
 
 const PROMPT_MENTION_CLIPBOARD_RESOURCE_ATTR = "data-prompt-mention-resource";
@@ -29,9 +25,102 @@ interface ParsePromptMentionClipboardElementArgs {
   element: Pick<Element, "getAttribute">;
 }
 
-const promptMentionClipboardResourcePayloadSchema = z.object({
-  resource: promptMentionResourceSchema,
-});
+function parsePromptMentionResource(
+  value: unknown,
+): PromptMentionResource | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  const normalized =
+    raw.kind === "folder" && typeof raw.folderId === "string"
+      ? { ...raw, kind: "section", sectionId: raw.folderId }
+      : raw;
+  const label = normalized.label;
+  if (typeof label !== "string") return null;
+  switch (normalized.kind) {
+    case "thread": {
+      if (typeof normalized.threadId !== "string") return null;
+      if (
+        normalized.projectId !== undefined &&
+        typeof normalized.projectId !== "string"
+      ) {
+        return null;
+      }
+      return {
+        kind: "thread",
+        threadId: normalized.threadId,
+        ...(normalized.projectId === undefined
+          ? {}
+          : { projectId: normalized.projectId }),
+        label,
+      };
+    }
+    case "project":
+      return typeof normalized.projectId === "string"
+        ? { kind: "project", projectId: normalized.projectId, label }
+        : null;
+    case "section":
+      return typeof normalized.sectionId === "string"
+        ? { kind: "section", sectionId: normalized.sectionId, label }
+        : null;
+    case "path": {
+      const { source, entryKind, path } = normalized;
+      if (
+        (source !== "workspace" && source !== "thread-storage") ||
+        (entryKind !== "file" && entryKind !== "directory") ||
+        typeof path !== "string"
+      ) {
+        return null;
+      }
+      return { kind: "path", source, entryKind, path, label };
+    }
+    case "command": {
+      const { trigger, name, source, origin, argumentHint } = normalized;
+      if (
+        (trigger !== "/" && trigger !== "$") ||
+        typeof name !== "string" ||
+        (source !== "skill" && source !== "command") ||
+        (origin !== "builtin" && origin !== "project" && origin !== "user") ||
+        (argumentHint !== null && typeof argumentHint !== "string")
+      ) {
+        return null;
+      }
+      return {
+        kind: "command",
+        trigger,
+        name,
+        source,
+        origin,
+        label,
+        argumentHint,
+      };
+    }
+    case "plugin": {
+      const { pluginId, icon, itemId } = normalized;
+      if (
+        typeof pluginId !== "string" ||
+        typeof itemId !== "string" ||
+        (icon !== undefined && icon !== null && typeof icon !== "string")
+      ) {
+        return null;
+      }
+      return {
+        kind: "plugin",
+        pluginId,
+        ...(icon === undefined ? {} : { icon }),
+        itemId,
+        label,
+      };
+    }
+    case "attachment":
+      return typeof normalized.path === "string"
+        ? { kind: "attachment", path: normalized.path, label }
+        : null;
+    default:
+      return null;
+  }
+}
 
 function parseJsonAttribute(value: string): unknown | null {
   try {
@@ -146,14 +235,12 @@ export function parsePromptMentionClipboardElement({
   }
 
   const parsedResource = parseJsonAttribute(resourceJson);
-  const result = promptMentionClipboardResourcePayloadSchema.safeParse({
-    resource: parsedResource,
-  });
-  if (!result.success) {
+  const resource = parsePromptMentionResource(parsedResource);
+  if (resource === null) {
     return null;
   }
   const normalizedSerializedText = serializedTextForClipboardPayload(
-    result.data.resource,
+    resource,
     serializedText,
   );
   if (normalizedSerializedText === null) {
@@ -161,7 +248,7 @@ export function parsePromptMentionClipboardElement({
   }
 
   return {
-    resource: result.data.resource,
+    resource,
     serializedText: normalizedSerializedText,
   };
 }

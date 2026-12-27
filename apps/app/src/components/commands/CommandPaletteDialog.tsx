@@ -2,10 +2,10 @@ import { useIsCompactViewport } from "@bb/shared-ui/hooks/use-compact-viewport";
 import { defineSplit } from "@/lib/define-split";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  parsePluginCommandId,
   pluginCommandId,
-  pluginCommandIdSchema,
-  type KeyboardCommandId,
-} from "@bb/domain";
+} from "@bb/domain/app-keybindings-helpers";
+import type { KeyboardCommandId } from "@bb/domain";
 import { Dialog, DialogContent, DialogTitle } from "@bb/shared-ui/dialog";
 import {
   useAppCommandRunner,
@@ -125,8 +125,7 @@ export function CommandPaletteDialog({
         }),
       ].map((action) => ({
         ...action,
-        shortcut:
-          pluginShortcuts.get(pluginCommandIdSchema.parse(action.id)) ?? null,
+        shortcut: pluginShortcuts.get(parsePluginCommandId(action.id)) ?? null,
       })),
     ],
     [

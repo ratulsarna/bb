@@ -1,10 +1,22 @@
 import { z } from "zod";
+import {
+  builtInPaletteCodeThemes,
+  stampRegisteredThemeName,
+} from "./code-theme-defaults.js";
 import { draculaLightCodeTheme } from "./code-themes/dracula-light.js";
 import { nordLightCodeTheme } from "./code-themes/nord-light.js";
 import { jsonObjectSchema, type JsonObject } from "./json-value.js";
 
-export const DEFAULT_CODE_THEME_DARK = "pierre-dark";
-export const DEFAULT_CODE_THEME_LIGHT = "pierre-light";
+export {
+  CUSTOM_CODE_THEME_JSON_MAX_LENGTH,
+  DEFAULT_CODE_THEME_DARK,
+  DEFAULT_CODE_THEME_LIGHT,
+  builtInPaletteCodeThemes,
+  defaultResolvedCodeTheme,
+  formatRegisteredCodeThemeName,
+  isCodeThemeFilePath,
+  stampRegisteredThemeName,
+} from "./code-theme-defaults.js";
 
 export const codeThemeNameSchema = z
   .string()
@@ -38,12 +50,6 @@ export const resolvedCodeThemeSchema = z
   .strict();
 export type ResolvedCodeTheme = z.infer<typeof resolvedCodeThemeSchema>;
 
-export const defaultResolvedCodeTheme: ResolvedCodeTheme = {
-  dark: DEFAULT_CODE_THEME_DARK,
-  light: DEFAULT_CODE_THEME_LIGHT,
-  files: {},
-};
-
 export const uiCodeThemeDeclarationSchema = z
   .object({
     dark: z.string().min(1).max(256).optional(),
@@ -54,18 +60,6 @@ export type UiCodeThemeDeclaration = z.infer<
   typeof uiCodeThemeDeclarationSchema
 >;
 
-export const builtInPaletteCodeThemes = {
-  default: {
-    dark: DEFAULT_CODE_THEME_DARK,
-    light: DEFAULT_CODE_THEME_LIGHT,
-  },
-  nord: { dark: "nord", light: "bb:nord:light" },
-  dracula: { dark: "dracula", light: "bb:dracula:light" },
-  solarized: { dark: "solarized-dark", light: "solarized-light" },
-  gruvbox: { dark: "gruvbox-dark-medium", light: "gruvbox-light-medium" },
-  catppuccin: { dark: "catppuccin-mocha", light: "catppuccin-latte" },
-} as const satisfies Record<string, CodeThemePair>;
-
 export interface DeclaredCodeThemeSlot {
   name: string;
   file?: JsonObject;
@@ -74,19 +68,6 @@ export interface DeclaredCodeThemeSlot {
 export interface DeclaredCodeTheme {
   dark?: DeclaredCodeThemeSlot;
   light?: DeclaredCodeThemeSlot;
-}
-
-export const CUSTOM_CODE_THEME_JSON_MAX_LENGTH = 256_000;
-
-export function isCodeThemeFilePath(value: string): boolean {
-  return value.includes("/") || value.toLowerCase().endsWith(".json");
-}
-
-export function formatRegisteredCodeThemeName(
-  sourceId: string,
-  side: "dark" | "light",
-): string {
-  return `bb:${sourceId}:${side}`;
 }
 
 const VSCODE_THEME_JSON_MAX_DEPTH = 32;
@@ -129,14 +110,6 @@ const builtInPaletteCodeThemeFiles: Partial<
   nord: { "bb:nord:light": nordLightCodeTheme },
   dracula: { "bb:dracula:light": draculaLightCodeTheme },
 };
-
-export function stampRegisteredThemeName(
-  name: string,
-  file: JsonObject,
-): JsonObject {
-  if (file.name === name) return file;
-  return { ...file, name };
-}
 
 export function resolveCodeTheme(
   declared: DeclaredCodeTheme | null,

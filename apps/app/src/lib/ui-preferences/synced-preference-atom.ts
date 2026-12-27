@@ -1,10 +1,7 @@
 import { atom, type SetStateAction, type WritableAtom } from "jotai";
 import { atomWithLazy } from "jotai/utils";
-import {
-  getUiPreferenceDefault,
-  type UiPreferenceKey,
-  type UiPreferenceValue,
-} from "@bb/domain";
+import { getUiPreferenceDefault } from "@bb/domain/ui-preferences-defaults";
+import type { UiPreferenceKey, UiPreferenceValue } from "@bb/domain";
 import {
   registerSyncedUiPreference,
   scheduleUiPreferenceWrite,

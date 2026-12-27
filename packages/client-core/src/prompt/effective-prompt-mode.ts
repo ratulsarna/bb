@@ -1,7 +1,7 @@
-import {
-  promptInputHasCommandMention,
-  type ThreadTimelineActivePromptMode,
-  type PromptTextMention,
+import { promptInputHasCommandMention } from "@bb/domain/prompt-helpers";
+import type {
+  ThreadTimelineActivePromptMode,
+  PromptTextMention,
 } from "@bb/domain";
 
 interface PromptModeInput {

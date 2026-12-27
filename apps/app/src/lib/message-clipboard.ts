@@ -1,14 +1,42 @@
-import { PROMPT_ATTACHMENT_MAX_BYTES } from "@bb/domain";
+import { PROMPT_ATTACHMENT_MAX_BYTES } from "@bb/domain/prompt-attachment-limits";
 import { escapeHtmlText } from "@bb/text-utils";
-import { z } from "zod";
 
-const messageClipboardSchema = z
-  .object({
-    version: z.literal(1),
-    text: z.string().min(1).max(100000),
-    imageUrl: z.url().max(4096),
-  })
-  .strict();
+interface MessageClipboardPayload {
+  version: 1;
+  text: string;
+  imageUrl: string;
+}
+
+const MESSAGE_CLIPBOARD_KEYS: ReadonlySet<string> = new Set([
+  "version",
+  "text",
+  "imageUrl",
+]);
+
+function parseMessageClipboardPayload(
+  value: unknown,
+): MessageClipboardPayload | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!MESSAGE_CLIPBOARD_KEYS.has(key)) return null;
+  }
+  const { version, text, imageUrl } = record;
+  if (
+    version !== 1 ||
+    typeof text !== "string" ||
+    text.length < 1 ||
+    text.length > 100000 ||
+    typeof imageUrl !== "string" ||
+    imageUrl.length === 0 ||
+    imageUrl.length > 4096
+  ) {
+    return null;
+  }
+  return { version: 1, text, imageUrl };
+}
 
 export function buildMessageClipboardHtml(
   text: string,
@@ -25,9 +53,9 @@ export function readMessageClipboardHtml(html: string) {
   const raw = metadata?.getAttribute("content");
   if (!raw) return null;
   try {
-    const parsed = messageClipboardSchema.safeParse(JSON.parse(raw));
-    if (!parsed.success) return null;
-    const image = new URL(parsed.data.imageUrl);
+    const parsed = parseMessageClipboardPayload(JSON.parse(raw));
+    if (parsed === null) return null;
+    const image = new URL(parsed.imageUrl);
     if (
       image.origin !== window.location.origin ||
       !["http:", "https:"].includes(image.protocol) ||
@@ -35,7 +63,7 @@ export function readMessageClipboardHtml(html: string) {
       image.password
     )
       return null;
-    return parsed.data;
+    return parsed;
   } catch {
     return null;
   }

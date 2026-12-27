@@ -1,4 +1,4 @@
-import { mobileAppDownloads } from "@bb/domain";
+import { mobileAppDownloads } from "@bb/domain/mobile-app";
 import type { NativeShellHandshake } from "@bb/mobile-bridge";
 
 export const RECOMMENDED_MOBILE_APP = {

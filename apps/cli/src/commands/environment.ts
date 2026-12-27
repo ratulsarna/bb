@@ -4,15 +4,17 @@ import {
   reportOperation,
 } from "../command-result.js";
 import {
-  GIT_PLUGIN_ID,
   environmentHolderSchema,
   environmentStatusSchema,
   environmentStatusValues,
-  joinHostPath,
-  jsonValueSchema,
-  type EnvironmentHolder,
-  type EnvironmentStatus,
-  type JsonValue,
+} from "@bb/domain/environment";
+import { joinHostPath } from "@bb/domain/host-path";
+import { jsonValueSchema } from "@bb/domain/json-value";
+import { GIT_PLUGIN_ID } from "@bb/domain/plugin-ids";
+import type {
+  EnvironmentHolder,
+  EnvironmentStatus,
+  JsonValue,
 } from "@bb/domain";
 import { Command } from "commander";
 import type { CommitActionResponse } from "@bb/server-contract";

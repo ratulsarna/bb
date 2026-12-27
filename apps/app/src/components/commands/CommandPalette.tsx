@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { pluginCommandId } from "@bb/domain";
+import { pluginCommandId } from "@bb/domain/app-keybindings-helpers";
 import { defineSplit } from "@/lib/define-split";
 import { usePluginSlotKind } from "@/lib/plugin-slots";
 import { useAppNavigationHost } from "@/lib/app-navigation-host";

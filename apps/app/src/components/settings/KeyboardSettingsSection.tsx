@@ -8,13 +8,15 @@ import {
   type KeyboardEvent,
 } from "react";
 import {
-  defaultAppSettings,
   findAppKeybindingOverride,
   keyboardPlatform,
-  type KeyboardCommandId,
-  type AppDefaultKeybindings,
-  type AppKeybindingOverrides,
-  type AppShortcut,
+} from "@bb/domain/app-keybindings-helpers";
+import { defaultAppSettings } from "@bb/domain/app-settings-defaults";
+import type {
+  KeyboardCommandId,
+  AppDefaultKeybindings,
+  AppKeybindingOverrides,
+  AppShortcut,
 } from "@bb/domain";
 import { Button } from "@bb/shared-ui/button";
 import { Icon } from "@bb/shared-ui/icon";
@@ -40,7 +42,7 @@ import {
 } from "@/lib/app-keybindings";
 import { useUpdateGeneralSettings } from "@/hooks/mutations/settings-mutations";
 import { useUpdateKeyboardSettings } from "@/hooks/mutations/settings-page-mutations";
-import { pluginCommandId } from "@bb/domain";
+import { pluginCommandId } from "@bb/domain/app-keybindings-helpers";
 import { usePluginCommandBindings } from "@/hooks/usePluginCommandBindings";
 import { useSystemConfig } from "@/hooks/queries/system-queries";
 import {

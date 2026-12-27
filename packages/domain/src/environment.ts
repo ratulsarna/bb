@@ -1,6 +1,16 @@
+import {
+  environmentStatusSchema,
+  environmentStatusValues,
+  type EnvironmentStatus,
+} from "./environment-status.js";
 import { jsonValueSchema } from "./json-value.js";
 import { pluginIdSchema } from "./plugin-id.js";
 import { z } from "zod";
+export {
+  environmentStatusSchema,
+  environmentStatusValues,
+  type EnvironmentStatus,
+};
 
 export const environmentHolderSchema = z.union([
   z.literal("user"),
@@ -53,16 +63,6 @@ export const environmentProviderSelectionSchema = z.object({
 export type EnvironmentProviderSelection = z.infer<
   typeof environmentProviderSelectionSchema
 >;
-export const environmentStatusValues = [
-  "creating",
-  "provisioning",
-  "ready",
-  "error",
-  "destroyed",
-] as const;
-export const environmentStatusSchema = z.enum(environmentStatusValues);
-export type EnvironmentStatus = z.infer<typeof environmentStatusSchema>;
-
 export const environmentHostLifecycleValues = [
   "active",
   "removing",
