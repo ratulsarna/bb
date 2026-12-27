@@ -13,6 +13,7 @@ import {
 } from "@bb/db";
 import { createMigratedConnection } from "@bb/db/testing";
 import {
+  buildThreadTimelineFromEvents,
   startThreadTimelineProjectionFold,
   type ThreadEventWithMeta,
 } from "@bb/thread-view";
@@ -28,6 +29,8 @@ import {
 import { parseStoredEvent } from "../../../src/services/threads/thread-data.js";
 
 let db: DbConnection;
+let turnStartedRow: StoredEventRow;
+let turnStartedDecoded: ThreadEventWithMeta;
 let templateRow: StoredEventRow;
 let templateDecoded: ThreadEventWithMeta;
 
@@ -45,6 +48,17 @@ beforeAll(() => {
   });
   insertEvents(db, noopNotifier, [
     {
+      data: JSON.stringify({}),
+      itemId: null,
+      itemKind: null,
+      parentToolCallId: null,
+      providerThreadId: "provider-fold-cache",
+      scope: turnScope("turn-1"),
+      sequence: 1,
+      threadId: thread.id,
+      type: "turn/started",
+    },
+    {
       data: JSON.stringify({
         item: { type: "agentMessage", id: "msg-1", text: "Hello" },
       }),
@@ -53,13 +67,22 @@ beforeAll(() => {
       parentToolCallId: null,
       providerThreadId: "provider-fold-cache",
       scope: turnScope("turn-1"),
-      sequence: 1,
+      sequence: 2,
       threadId: thread.id,
       type: "item/completed",
     },
   ]);
   const rows = listStoredEventRows(db, { threadId: thread.id });
-  templateRow = rows[0]!;
+  turnStartedRow = rows[0]!;
+  turnStartedDecoded = {
+    event: parseStoredEvent(turnStartedRow),
+    meta: {
+      createdAt: turnStartedRow.createdAt,
+      id: turnStartedRow.id,
+      seq: turnStartedRow.sequence,
+    },
+  };
+  templateRow = rows[1]!;
   templateDecoded = {
     event: parseStoredEvent(templateRow),
     meta: {
@@ -94,15 +117,20 @@ function makeSyntheticRows(args: {
   const decodedRows: ThreadEventWithMeta[] = [];
   for (let index = 0; index < args.count; index += 1) {
     const id = `${args.threadId}-row-${index}`;
+    const isStart = index === 0;
+    const baseRow = isStart ? turnStartedRow : templateRow;
+    const baseEvent = isStart
+      ? turnStartedDecoded.event
+      : templateDecoded.event;
     rows.push({
-      ...templateRow,
-      data: padded,
+      ...baseRow,
+      data: isStart ? baseRow.data : padded,
       id,
       sequence: index + 1,
       threadId: args.threadId,
     });
     decodedRows.push({
-      event: templateDecoded.event,
+      event: baseEvent,
       meta: {
         createdAt: templateRow.createdAt + index,
         id,
@@ -117,9 +145,12 @@ function keepThread(
   threadId: string,
   rows: StoredEventRow[],
   decodedRows: ThreadEventWithMeta[],
-): { foldedEventCount: number } {
+): {
+  fold: ReturnType<typeof keepTimelineProjectionFold>;
+  foldedEventCount: number;
+} {
   const stats = { foldedEventCount: 0 };
-  keepTimelineProjectionFold(db, stats, {
+  const fold = keepTimelineProjectionFold(db, stats, {
     decodedRows,
     key: `key:${threadId}`,
     rows,
@@ -144,7 +175,7 @@ function keepThread(
       }),
     threadId,
   });
-  return stats;
+  return { fold, foldedEventCount: stats.foldedEventCount };
 }
 
 describe("timeline projection fold cache budgets", () => {
@@ -256,7 +287,7 @@ describe("timeline projection fold cache budgets", () => {
     expect(size.entryCount).toBeGreaterThanOrEqual(2);
   });
 
-  it("does not retain an oversized fold or evict smaller active folds for it", () => {
+  it("does not retain an oversized fold, preserves active folds, and renders identically to cold projection", () => {
     const small = makeSyntheticRows({
       count: 4,
       dataCharsPerRow: 100,
@@ -265,15 +296,88 @@ describe("timeline projection fold cache budgets", () => {
     keepThread("thr_small", small.rows, small.decodedRows);
     const beforeOversized = readTimelineProjectionFoldCacheSize(db);
 
-    const huge = makeSyntheticRows({
-      count: 2,
+    const buildTimeline = (
+      threadId: string,
+      decodedRows: ThreadEventWithMeta[],
+      fold?: ReturnType<typeof keepTimelineProjectionFold>,
+    ) =>
+      buildThreadTimelineFromEvents({
+        acceptedClientRequestContext: {
+          acceptedClientRequestEvents: [],
+          rejectedClientRequestEvents: [],
+        },
+        contextWindowEvents: [],
+        events: decodedRows,
+        fold,
+        options: {
+          completedTurnDisplay: "collapse",
+          includeDiagnosticOperations: false,
+          includeNestedRows: true,
+          isLatestPage: true,
+          omitSettledDelegationChildRows: false,
+          summarizeShellCommands: true,
+          threadName: threadId,
+          threadStatus: "active",
+          workspaceRoot: null,
+        },
+      });
+
+    const hugeChars = makeSyntheticRows({
+      count: 3,
       dataCharsPerRow:
         Math.ceil(TIMELINE_PROJECTION_FOLD_MAX_DATA_CHARS / 2) + 1_000,
-      threadId: "thr_huge",
+      threadId: "thr_huge_chars",
     });
-    keepThread("thr_huge", huge.rows, huge.decodedRows);
-
+    const hugeCharsFirst = keepThread(
+      "thr_huge_chars",
+      hugeChars.rows,
+      hugeChars.decodedRows,
+    );
+    const hugeCharsSecond = keepThread(
+      "thr_huge_chars",
+      hugeChars.rows,
+      hugeChars.decodedRows,
+    );
+    expect(hugeCharsFirst.foldedEventCount).toBe(3);
+    expect(hugeCharsSecond.foldedEventCount).toBe(3);
+    expect(
+      buildTimeline(
+        "thr_huge_chars",
+        hugeChars.decodedRows,
+        hugeCharsFirst.fold,
+      ),
+    ).toEqual(buildTimeline("thr_huge_chars", hugeChars.decodedRows));
+    expect(
+      buildTimeline(
+        "thr_huge_chars",
+        hugeChars.decodedRows,
+        hugeCharsSecond.fold,
+      ),
+    ).toEqual(buildTimeline("thr_huge_chars", hugeChars.decodedRows));
     expect(readTimelineProjectionFoldCacheSize(db)).toEqual(beforeOversized);
+
+    const hugeEvents = makeSyntheticRows({
+      count: TIMELINE_PROJECTION_FOLD_MAX_EVENTS + 1,
+      dataCharsPerRow: 80,
+      threadId: "thr_huge_events",
+    });
+    const hugeEventsResult = keepThread(
+      "thr_huge_events",
+      hugeEvents.rows,
+      hugeEvents.decodedRows,
+    );
+    expect(hugeEventsResult.foldedEventCount).toBe(
+      TIMELINE_PROJECTION_FOLD_MAX_EVENTS + 1,
+    );
+    expect(
+      buildTimeline(
+        "thr_huge_events",
+        hugeEvents.decodedRows,
+        hugeEventsResult.fold,
+      ),
+    ).toEqual(buildTimeline("thr_huge_events", hugeEvents.decodedRows));
+    expect(readTimelineProjectionFoldCacheSize(db)).toEqual(beforeOversized);
+
     expect(
       keepThread("thr_small", small.rows, small.decodedRows).foldedEventCount,
     ).toBe(0);

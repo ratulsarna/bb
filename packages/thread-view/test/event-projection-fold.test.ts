@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ThreadEventRow } from "@bb/domain";
+import { turnScope, type ThreadEventRow } from "@bb/domain";
 import {
   buildThreadTimelineFromEvents,
   resumeEventProjectionFold,
@@ -11,7 +11,13 @@ import {
   finishEventProjectionFold,
   startEventProjectionFold,
 } from "../src/build-event-projection.js";
-import type { BuildEventProjectionOptions } from "../src/event-projection-types.js";
+import { getProjectionEntryMessages } from "../src/event-projection-flatten.js";
+import type {
+  BuildEventProjectionOptions,
+  EventProjection,
+  EventProjectionMessage,
+} from "../src/event-projection-types.js";
+import { collectItemRecordMessages } from "../src/item-record-messages.js";
 import { EMPTY_ACCEPTED_CLIENT_REQUEST_CONTEXT } from "../src/accepted-client-request-context.js";
 import {
   createTimelineEventFactory,
@@ -329,4 +335,424 @@ describe("event projection fold", () => {
       buildEventProjection(resumedEvents, activeOptions),
     );
   });
+
+  it("does not mutate deeply frozen fold state or cached item messages across all 20 message kinds", () => {
+    const { initialEvents } = buildAllKindsEvents();
+    for (const threadStatus of ["active", "idle"] as const) {
+      const projectionOptions: BuildEventProjectionOptions = {
+        includeDiagnosticOperations: false,
+        threadName: "Freeze test",
+        threadStatus,
+        turnMessageDetail: "full",
+      };
+      const fold = startEventProjectionFold(initialEvents, projectionOptions);
+      collectItemRecordMessages(fold.state.items, threadStatus !== "active");
+
+      deepFreeze(fold.state.messages);
+      for (const record of fold.state.items.records) {
+        if (record.formatted !== null) {
+          deepFreeze(record.formatted.messages);
+        }
+      }
+      for (const value of fold.state.pendingFinalizationByTurnId.values()) {
+        deepFreeze(value);
+      }
+
+      const first = finishEventProjectionFold(fold, initialEvents);
+      const second = finishEventProjectionFold(fold, initialEvents);
+      const cold = buildEventProjection(initialEvents, projectionOptions);
+
+      expect(first).toEqual(cold);
+      expect(second).toEqual(cold);
+      expect(collectProjectionMessageKinds(first)).toEqual(
+        ALL_EVENT_PROJECTION_MESSAGE_KINDS,
+      );
+    }
+  });
+
+  it("preserves deeply frozen projections across repeated resume and finish cycles for all 20 message kinds", () => {
+    const { initialEvents, resumedEvents } = buildAllKindsEvents();
+    const activeOptions: BuildEventProjectionOptions = {
+      includeDiagnosticOperations: false,
+      threadName: "Resume freeze test",
+      threadStatus: "active",
+      turnMessageDetail: "full",
+    };
+
+    const fold = startEventProjectionFold(initialEvents, activeOptions);
+    const first = finishEventProjectionFold(fold, initialEvents);
+    const firstCold = buildEventProjection(initialEvents, activeOptions);
+    expect(first).toEqual(firstCold);
+    expect(collectProjectionMessageKinds(first)).toEqual(
+      ALL_EVENT_PROJECTION_MESSAGE_KINDS,
+    );
+
+    deepFreeze(first);
+
+    expect(
+      resumeEventProjectionFold(
+        fold,
+        resumedEvents.slice(initialEvents.length),
+      ),
+    ).toBe(true);
+
+    expect(first).toEqual(firstCold);
+
+    const second = finishEventProjectionFold(fold, resumedEvents);
+    const secondCold = buildEventProjection(resumedEvents, activeOptions);
+    expect(second).toEqual(secondCold);
+
+    deepFreeze(second);
+
+    const third = finishEventProjectionFold(fold, resumedEvents);
+    expect(third).toEqual(secondCold);
+  });
 });
+
+const ALL_EVENT_PROJECTION_MESSAGE_KINDS = new Set<
+  EventProjectionMessage["kind"]
+>([
+  "assistant-text",
+  "command",
+  "delegation",
+  "error",
+  "extension",
+  "file-edit",
+  "file-read",
+  "image-generation",
+  "image-view",
+  "operation",
+  "permission-grant-lifecycle",
+  "plan-steps",
+  "plugin-form-lifecycle",
+  "search",
+  "tool-call",
+  "user",
+  "user-question-lifecycle",
+  "web-fetch",
+  "web-search",
+  "workflow",
+]);
+
+function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
+  if (typeof value !== "object" || value === null) {
+    return value;
+  }
+  if (seen.has(value)) {
+    return value;
+  }
+  seen.add(value);
+  if (value instanceof Map) {
+    for (const [key, entry] of value) {
+      deepFreeze(key, seen);
+      deepFreeze(entry, seen);
+    }
+    return value;
+  }
+  if (value instanceof Set) {
+    for (const entry of value) {
+      deepFreeze(entry, seen);
+    }
+    return value;
+  }
+  for (const key of Reflect.ownKeys(value)) {
+    const child = (value as Record<PropertyKey, unknown>)[key];
+    deepFreeze(child, seen);
+  }
+  return Object.freeze(value);
+}
+
+function collectProjectionMessageKinds(
+  projection: EventProjection,
+): Set<EventProjectionMessage["kind"]> {
+  const kinds = new Set<EventProjectionMessage["kind"]>();
+  const visit = (current: EventProjection): void => {
+    for (const entry of current.entries) {
+      for (const message of getProjectionEntryMessages(entry)) {
+        kinds.add(message.kind);
+        if (message.kind === "delegation") {
+          visit(message.childProjection);
+        }
+      }
+    }
+  };
+  visit(projection);
+  return kinds;
+}
+
+function buildAllKindsEvents(): {
+  initialEvents: ThreadEventWithMeta[];
+  resumedEvents: ThreadEventWithMeta[];
+} {
+  const event = createTimelineEventFactory({ threadId: "thread-1" });
+  const baseRows: ThreadEventRow[] = [
+    event.threadProvisioning({
+      provisioningId: "prov-1",
+      environmentId: "env-1",
+      status: "failed",
+      entries: [],
+    }),
+    event.systemError({
+      code: "thread_provisioning_failed",
+      message: "Provisioning failed",
+      detail: "disk full",
+    }),
+    event.systemOperation({
+      operation: "sync_worktree",
+      operationId: "op-sync-1",
+      status: "running",
+      message: "Syncing worktree",
+    }),
+    event.clientTurnRequested({ text: "Run full audit" }),
+    event.turnStarted({ turnId: "turn-1" }),
+    event.commandStarted({
+      command: "sleep 10",
+      itemId: "cmd-1",
+      turnId: "turn-1",
+    }),
+    event.toolCallStarted({
+      itemId: "tool-1",
+      tool: "lookup",
+      arguments: { nested: { key: "value" } },
+      turnId: "turn-1",
+    }),
+    event.delegationStarted({
+      itemId: "delegate-1",
+      childRef: "thr_child",
+      label: "Worker",
+      turnId: "turn-1",
+    }),
+    event.fileChangeStarted({
+      itemId: "edit-1",
+      turnId: "turn-1",
+      changes: [{ path: "src/a.ts", kind: "update" }],
+    }),
+    event.fileReadStarted({
+      itemId: "read-1",
+      path: "src/a.ts",
+      turnId: "turn-1",
+    }),
+    event.searchStarted({
+      itemId: "search-1",
+      mode: "content",
+      query: "needle",
+      turnId: "turn-1",
+    }),
+    event.webSearchStarted({
+      itemId: "web-search-1",
+      queries: ["bb watcher"],
+      turnId: "turn-1",
+    }),
+    event.webFetchStarted({
+      itemId: "web-fetch-1",
+      url: "https://example.com",
+      turnId: "turn-1",
+    }),
+    event.planStepsCompleted({
+      itemId: "plan-1",
+      steps: [{ step: "Audit", status: "completed" }],
+      turnId: "turn-1",
+    }),
+    event.extensionStarted({
+      itemId: "ext-1",
+      kind: "custom/widget",
+      payload: { items: [1, 2] },
+      presentation: {
+        label: { pending: "Running widget", completed: "Ran widget" },
+        icon: { glyph: "Toolbox" },
+      },
+      turnId: "turn-1",
+    }),
+    event.permissionGrantLifecycle({
+      interactionId: "perm-1",
+      itemId: "cmd-1",
+      providerRequestId: "req-perm-1",
+      turnId: "turn-1",
+    }),
+    event.userQuestionLifecycle({
+      interactionId: "q-1",
+      providerRequestId: "req-q-1",
+      turnId: "turn-1",
+    }),
+    event.pluginFormLifecycle({
+      interactionId: "form-1",
+      turnId: "turn-1",
+    }),
+    event.providerError({
+      message: "Transient error",
+      detail: "retryable",
+      turnId: "turn-1",
+    }),
+    event.turnCompleted({
+      status: "interrupted",
+      turnId: "turn-1",
+    }),
+    event.turnStarted({ turnId: "turn-2" }),
+    event.contextCompactionStarted({
+      itemId: "compact-1",
+      turnId: "turn-2",
+    }),
+    event.assistantDelta({
+      itemId: "asst-2",
+      delta: "Working...\n",
+      turnId: "turn-2",
+    }),
+  ];
+
+  const baseDecoded = fromRows(baseRows);
+  let nextSeq = (baseDecoded.at(-1)?.meta.seq ?? 0) + 1;
+  const makeCustom = (
+    item: Extract<
+      ThreadEventWithMeta["event"],
+      { type: "item/started" }
+    >["item"],
+    turnId: string,
+    type:
+      | "item/started"
+      | "item/completed"
+      | "item/backgroundTask/completed" = "item/started",
+  ): ThreadEventWithMeta => {
+    const seq = nextSeq;
+    nextSeq += 1;
+    return {
+      event:
+        type === "item/backgroundTask/completed"
+          ? {
+              type,
+              threadId: "thread-1",
+              providerThreadId: "provider-thread-1",
+              scope: turnScope(turnId),
+              item: item as Extract<
+                ThreadEventWithMeta["event"],
+                { type: "item/backgroundTask/completed" }
+              >["item"],
+            }
+          : {
+              type,
+              threadId: "thread-1",
+              providerThreadId: "provider-thread-1",
+              scope: turnScope(turnId),
+              item,
+            },
+      meta: {
+        id: `custom-${seq}`,
+        seq,
+        createdAt: seq * 1_000,
+      },
+    };
+  };
+
+  const initialEvents: ThreadEventWithMeta[] = [
+    ...baseDecoded,
+    makeCustom(
+      {
+        type: "imageView",
+        id: "img-view-1",
+        path: "/tmp/shot.png",
+      },
+      "turn-1",
+      "item/started",
+    ),
+    makeCustom(
+      {
+        type: "imageGeneration",
+        id: "img-gen-1",
+        status: "pending",
+        prompt: "Draw box",
+        path: null,
+        error: null,
+        transparentBackground: false,
+      },
+      "turn-1",
+      "item/started",
+    ),
+    makeCustom(
+      {
+        type: "backgroundTask",
+        id: "bg-agent-1",
+        taskType: "local_agent",
+        description: "Background worker",
+        status: "pending",
+        taskStatus: "running",
+        skipTranscript: false,
+        foreground: false,
+        parentToolCallId: "delegate-1",
+      },
+      "turn-2",
+      "item/started",
+    ),
+  ];
+
+  const resumeFactoryRows: ThreadEventRow[] = [
+    event.contextCompactionCompleted({
+      itemId: "compact-1",
+      turnId: "turn-2",
+    }),
+    event.systemOperation({
+      operation: "sync_worktree",
+      operationId: "op-sync-1",
+      status: "completed",
+      message: "Synced worktree",
+    }),
+    event.permissionGrantLifecycle({
+      interactionId: "perm-1",
+      itemId: "cmd-1",
+      providerRequestId: "req-perm-1",
+      status: "resolved",
+      resolution: {
+        decision: "allow_once",
+        grantedPermissions: null,
+      },
+      turnId: "turn-1",
+    }),
+    event.userQuestionLifecycle({
+      interactionId: "q-1",
+      providerRequestId: "req-q-1",
+      status: "resolved",
+      turnId: "turn-1",
+    }),
+    event.pluginFormLifecycle({
+      interactionId: "form-1",
+      status: "resolved",
+      turnId: "turn-1",
+    }),
+    event.assistantCompleted({
+      itemId: "asst-2",
+      text: "Working...\nDone.",
+      turnId: "turn-2",
+    }),
+  ];
+  const resumedDecodedTail = fromRows(resumeFactoryRows).map((entry) => {
+    const seq = nextSeq;
+    nextSeq += 1;
+    return {
+      ...entry,
+      meta: {
+        ...entry.meta,
+        id: `resumed-${seq}`,
+        seq,
+        createdAt: seq * 1_000,
+      },
+    };
+  });
+  const bgCompleted = makeCustom(
+    {
+      type: "backgroundTask",
+      id: "bg-agent-1",
+      taskType: "local_agent",
+      description: "Background worker",
+      status: "completed",
+      taskStatus: "completed",
+      skipTranscript: false,
+      foreground: false,
+      parentToolCallId: "delegate-1",
+    },
+    "turn-2",
+    "item/backgroundTask/completed",
+  );
+
+  return {
+    initialEvents,
+    resumedEvents: [...initialEvents, ...resumedDecodedTail, bgCompleted],
+  };
+}
