@@ -2,8 +2,13 @@ import { resolveBbAppRuntimeState } from "../../../packages/bb-app/src/launcher.
 import { pathToFileURL } from "node:url";
 import { spawnHostProcess as spawn, hostToolchain } from "@bb/process-utils";
 import { openApplicationUrl } from "./application-url.js";
+import {
+  createDesktopHostToolchainController,
+  type DesktopHostToolchainController,
+} from "./desktop-host-toolchain.js";
 import { createDesktopLogger } from "./desktop-logger.js";
 import { createDesktopQuitController } from "./desktop-quit.js";
+import { clearPackagedSessionCacheOnVersionChange } from "./desktop-session-cache.js";
 import { attachServerUpdateControl } from "./server-update-control.js";
 import { registerServerChoiceIpc } from "./server-choice-ipc.js";
 import { randomUUID } from "node:crypto";
@@ -466,6 +471,7 @@ let startupActionPending = false;
 let connectSignInWindow: BrowserWindow | null = null;
 let appImageRelaunchPath: string | null = null;
 let quitting = false;
+let hostToolchainController: DesktopHostToolchainController | null = null;
 let serverTargetStore: ServerTargetStore | null = null;
 let connectServerSync: ConnectServerSync | null = null;
 let connectCredentialCache: ConnectCredentialCache | null = null;
@@ -688,6 +694,9 @@ function sendDesktopWindowStateChanged(
 }
 
 const desktopLogger = createDesktopLogger({ logDir: formatLogDirectory() });
+process.on("exit", () => {
+  desktopLogger.flushSync();
+});
 
 function resolveDataDirFromEnv(args: ResolveDataDirFromEnvArgs): string {
   const rawDataDir = args.env.BB_DATA_DIR?.trim();
@@ -1530,13 +1539,15 @@ function connectMovedMachine(args: {
           homeDir: homedir(),
           platform: process.platform,
         }),
-      install: () =>
-        runMachineInstaller({
+      install: async () => {
+        await hostToolchainController?.ensureReady();
+        return runMachineInstaller({
           dataDir: args.dataDir,
           env: process.env,
           installerPath: resolveDesktopMachineInstallerPath(args.bridgePath),
           logPath,
-        }),
+        });
+      },
       logInfo: (message) => {
         desktopLogger.info(message);
       },
@@ -2394,6 +2405,7 @@ async function loadStartupError(args: LoadStartupErrorArgs): Promise<void> {
       ? `[desktop] ${args.title}: ${args.details}`
       : `[desktop] ${args.title}: ${args.details}\nbb-app output:\n${args.logs}`,
   );
+  desktopLogger.flushSync();
   await loadActionView({
     ...args,
     details:
@@ -2603,6 +2615,8 @@ async function finishQuit(): Promise<void> {
     browserWindow.hide();
   }
   await stopOwnedRuntime();
+  await desktopLogger.flush();
+  desktopLogger.flushSync();
 }
 
 async function checkDesktopUpdates(): Promise<void> {
@@ -2821,6 +2835,7 @@ function registerDesktopBrowserWindowLifecycle({
 async function spawnOwnedRuntime(
   args: StartOwnedRuntimeArgs,
 ): Promise<OwnedRuntime> {
+  await hostToolchainController?.ensureReady();
   const bbProcess = startBbAppProcess({
     bridgePath: args.bridgePath,
     cwd: homedir(),
@@ -3203,7 +3218,13 @@ async function runDesktopApp(): Promise<void> {
       stateKey: null,
     });
   });
-  app.on("before-quit", (event) => quitController.beforeQuit(event));
+  app.on("before-quit", (event) => {
+    quitController.beforeQuit(event);
+    desktopLogger.flushSync();
+  });
+  app.on("will-quit", () => {
+    desktopLogger.flushSync();
+  });
   nativeAutoUpdater.on("before-quit-for-update", () =>
     quitController.bypassConfirmation(),
   );
@@ -3274,6 +3295,8 @@ async function runDesktopApp(): Promise<void> {
       quitting = true;
       quitController.bypassConfirmation();
       await stopOwnedRuntime();
+      await desktopLogger.flush();
+      desktopLogger.flushSync();
     },
   });
 
@@ -3282,18 +3305,34 @@ async function runDesktopApp(): Promise<void> {
       ? "dev.bb.desktop.nightly"
       : "dev.bb.desktop",
   );
-  if (app.isPackaged) {
-    await hostToolchain.refresh();
-    Object.assign(process.env, hostToolchain.environment());
-  }
+  hostToolchainController = createDesktopHostToolchainController({
+    isPackaged: app.isPackaged,
+    onError(error) {
+      desktopLogger.warn(
+        `[desktop] could not refresh host toolchain environment: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    },
+    toolchain: hostToolchain,
+  });
+  hostToolchainController.start();
   await app.whenReady();
   powerMonitor.on("shutdown", () => {
     quitController.bypassConfirmation();
     app.quit();
   });
-  if (app.isPackaged) {
-    await session.defaultSession.clearCache();
-  }
+  const userDataPath = app.getPath("userData");
+  desktopUserDataPath = userDataPath;
+  await clearPackagedSessionCacheOnVersionChange({
+    currentVersion: app.getVersion(),
+    isPackaged: app.isPackaged,
+    onError(error) {
+      desktopLogger.warn(
+        `[desktop] could not persist session cache version marker: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    },
+    session: session.defaultSession,
+    userDataPath,
+  });
 
   const paths = createDesktopPathContext();
   const devIcon = !paths.isPackaged || process.env.BB_DESKTOP_DEV_ICON === "1";
@@ -3346,8 +3385,6 @@ async function runDesktopApp(): Promise<void> {
     env: process.env,
     platform: desktopPlatform,
   });
-  const userDataPath = app.getPath("userData");
-  desktopUserDataPath = userDataPath;
 
   assertPathExists({ label: "bb-app bridge", path: bridgePath });
   assertPathExists({
@@ -3575,7 +3612,7 @@ async function runDesktopApp(): Promise<void> {
     },
   });
   registerDesktopBrowserIpc(desktopBrowserViewManager);
-  const browserImportService = createBrowserImportService({
+  const rawBrowserImportService = createBrowserImportService({
     context: {
       platform: process.platform,
       home: homedir(),
@@ -3589,6 +3626,21 @@ async function runDesktopApp(): Promise<void> {
       );
     },
   });
+  const browserImportService = {
+    async listSources() {
+      await hostToolchainController?.ensureReady();
+      return rawBrowserImportService.listSources();
+    },
+    async importCookies(
+      request: Parameters<typeof rawBrowserImportService.importCookies>[0],
+      targetSession: Parameters<
+        typeof rawBrowserImportService.importCookies
+      >[1],
+    ) {
+      await hostToolchainController?.ensureReady();
+      return rawBrowserImportService.importCookies(request, targetSession);
+    },
+  };
   desktopBrowserBroker = createDesktopBrowserBroker({
     manager: desktopBrowserViewManager,
     product: `Chrome/${process.versions.chrome}`,
