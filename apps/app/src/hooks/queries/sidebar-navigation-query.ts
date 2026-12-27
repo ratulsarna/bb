@@ -15,7 +15,7 @@ import {
   useThreadListRealtimeSubscription,
 } from "@/hooks/useRealtimeSubscription";
 import type { QueryOptions } from "./query-helpers";
-import { useSystemConfig } from "./system-queries";
+import { useSidebarBootstrapSystemConfig as useSystemConfig } from "@/lib/early-sidebar-bootstrap";
 import {
   compactSidebarNavigationQueryKey,
   sidebarNavigationQueryKey,
