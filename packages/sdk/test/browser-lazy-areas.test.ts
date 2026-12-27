@@ -1,9 +1,13 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import {
-  createBrowserBbSdk,
   createBbSdk,
+  createBuiltinPlanCommandTextInput as coreCreateBuiltinPlanCommandTextInput,
+} from "../src/core.js";
+import {
+  createBrowserBbSdk,
   createBrowserTransport,
+  createBuiltinPlanCommandTextInput,
 } from "../src/browser.js";
 
 function collectShape(value: unknown): unknown {
@@ -73,18 +77,31 @@ describe("createBrowserBbSdk lazy areas", () => {
     expect(await sdk.hosts.list()).toEqual([]);
   });
 
-  it("keeps browser-areas free of static Zod and server-contract runtime imports", () => {
-    const source = readFileSync(
+  it("keeps browser.ts and browser-areas.ts free of static core, Zod, and server-contract runtime imports", () => {
+    const browserAreasSource = readFileSync(
       new URL("../src/browser-areas.ts", import.meta.url),
       "utf8",
     );
-    const runtimeImportSpecifiers = [
-      ...source.matchAll(/^import\s+(?!type\b)[\s\S]*?from\s+"([^"]+)"/gm),
-    ].map((match) => match[1]);
-    for (const specifier of runtimeImportSpecifiers) {
-      expect(specifier).not.toBe("zod");
-      expect(specifier).not.toMatch(/^@bb\/server-contract/);
-      expect(specifier).not.toBe("@bb/domain");
+    const browserSource = readFileSync(
+      new URL("../src/browser.ts", import.meta.url),
+      "utf8",
+    );
+    for (const source of [browserAreasSource, browserSource]) {
+      const runtimeImportSpecifiers = [
+        ...source.matchAll(/^import\s+(?!type\b)[\s\S]*?from\s+"([^"]+)"/gm),
+      ].map((match) => match[1]);
+      for (const specifier of runtimeImportSpecifiers) {
+        expect(specifier).not.toBe("./core.js");
+        expect(specifier).not.toBe("zod");
+        expect(specifier).not.toMatch(/^@bb\/server-contract/);
+        expect(specifier).not.toBe("@bb/domain");
+      }
     }
+    expect(createBuiltinPlanCommandTextInput("")).toEqual(
+      coreCreateBuiltinPlanCommandTextInput(""),
+    );
+    expect(createBuiltinPlanCommandTextInput("ship it")).toEqual(
+      coreCreateBuiltinPlanCommandTextInput("ship it"),
+    );
   });
 });

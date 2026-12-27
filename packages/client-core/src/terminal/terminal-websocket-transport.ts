@@ -1,8 +1,192 @@
 import { getTerminalBase64DecodedByteLength } from "@bb/domain";
 import {
-  terminalServerMessageSchema,
+  type TerminalOutputChunk,
   type TerminalServerMessage,
+  type TerminalSession,
 } from "@bb/server-contract/terminals";
+
+const TERMINAL_COLS_MAX = 500;
+const TERMINAL_ROWS_MAX = 200;
+const TERMINAL_DATA_MAX_BYTES = 64 * 1024;
+const TERMINAL_DATA_MAX_BASE64_LENGTH =
+  Math.ceil(TERMINAL_DATA_MAX_BYTES / 3) * 4;
+const TERMINAL_BASE64_PATTERN =
+  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
+const TERMINAL_SESSION_STATUSES = new Set([
+  "starting",
+  "running",
+  "disconnected",
+  "exited",
+]);
+const TERMINAL_SESSION_CLOSE_REASONS = new Set([
+  "user",
+  "process-exit",
+  "daemon-disconnect",
+  "environment-destroyed",
+  "thread-archived",
+  "thread-deleted",
+  "open-timeout",
+]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function isNullableNonEmptyString(value: unknown): value is string | null {
+  return value === null || isNonEmptyString(value);
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPositiveBoundedInt(value: unknown, max: number): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value > 0 &&
+    value <= max
+  );
+}
+
+function parseTerminalSession(value: unknown): TerminalSession | null {
+  if (
+    !isPlainObject(value) ||
+    !isNonEmptyString(value.id) ||
+    !isNullableNonEmptyString(value.threadId) ||
+    !isNullableNonEmptyString(value.environmentId) ||
+    !isNonEmptyString(value.hostId) ||
+    !isNonEmptyString(value.title) ||
+    !isNonEmptyString(value.initialCwd) ||
+    !isPositiveBoundedInt(value.cols, TERMINAL_COLS_MAX) ||
+    !isPositiveBoundedInt(value.rows, TERMINAL_ROWS_MAX) ||
+    typeof value.status !== "string" ||
+    !TERMINAL_SESSION_STATUSES.has(value.status) ||
+    !(
+      value.exitCode === null ||
+      (typeof value.exitCode === "number" &&
+        Number.isSafeInteger(value.exitCode))
+    ) ||
+    !(
+      value.closeReason === null ||
+      (typeof value.closeReason === "string" &&
+        TERMINAL_SESSION_CLOSE_REASONS.has(value.closeReason))
+    ) ||
+    !isNonNegativeSafeInteger(value.createdAt) ||
+    !isNonNegativeSafeInteger(value.updatedAt) ||
+    !(
+      value.lastUserInputAt === null ||
+      isNonNegativeSafeInteger(value.lastUserInputAt)
+    )
+  ) {
+    return null;
+  }
+  return {
+    id: value.id,
+    threadId: value.threadId,
+    environmentId: value.environmentId,
+    hostId: value.hostId,
+    title: value.title,
+    initialCwd: value.initialCwd,
+    cols: value.cols,
+    rows: value.rows,
+    status: value.status as TerminalSession["status"],
+    exitCode: value.exitCode,
+    closeReason: value.closeReason as TerminalSession["closeReason"],
+    createdAt: value.createdAt,
+    updatedAt: value.updatedAt,
+    lastUserInputAt: value.lastUserInputAt,
+  };
+}
+
+function parseTerminalOutputChunk(value: unknown): TerminalOutputChunk | null {
+  if (
+    !isPlainObject(value) ||
+    Object.keys(value).length !== 2 ||
+    !isNonNegativeSafeInteger(value.seq) ||
+    typeof value.dataBase64 !== "string" ||
+    value.dataBase64.length === 0 ||
+    value.dataBase64.length > TERMINAL_DATA_MAX_BASE64_LENGTH ||
+    !TERMINAL_BASE64_PATTERN.test(value.dataBase64) ||
+    getTerminalBase64DecodedByteLength(value.dataBase64) >
+      TERMINAL_DATA_MAX_BYTES
+  ) {
+    return null;
+  }
+  return {
+    seq: value.seq,
+    dataBase64: value.dataBase64,
+  };
+}
+
+export function parseTerminalServerMessage(
+  value: unknown,
+): TerminalServerMessage | null {
+  if (!isPlainObject(value)) {
+    return null;
+  }
+  const keyCount = Object.keys(value).length;
+  switch (value.type) {
+    case "attached": {
+      if (
+        keyCount !== 4 ||
+        !isNonNegativeSafeInteger(value.replayStartSeq) ||
+        !isNonNegativeSafeInteger(value.nextSeq)
+      ) {
+        return null;
+      }
+      const session = parseTerminalSession(value.session);
+      if (session === null) {
+        return null;
+      }
+      return {
+        type: "attached",
+        session,
+        replayStartSeq: value.replayStartSeq,
+        nextSeq: value.nextSeq,
+      };
+    }
+    case "output": {
+      if (keyCount !== 2) {
+        return null;
+      }
+      const chunk = parseTerminalOutputChunk(value.chunk);
+      return chunk === null ? null : { type: "output", chunk };
+    }
+    case "session-updated": {
+      if (keyCount !== 2) {
+        return null;
+      }
+      const session = parseTerminalSession(value.session);
+      return session === null ? null : { type: "session-updated", session };
+    }
+    case "exited": {
+      if (keyCount !== 2) {
+        return null;
+      }
+      const session = parseTerminalSession(value.session);
+      return session === null ? null : { type: "exited", session };
+    }
+    case "error":
+      return keyCount === 3 &&
+        isNonEmptyString(value.code) &&
+        isNonEmptyString(value.message)
+        ? { type: "error", code: value.code, message: value.message }
+        : null;
+    case "pong":
+      return keyCount === 1 ? { type: "pong" } : null;
+    default:
+      return null;
+  }
+}
 
 const SOCKET_OPEN = 1;
 const DEFAULT_INPUT_QUEUE_MAX_BYTES = 1024 * 1024;
@@ -269,12 +453,11 @@ export class TerminalWebSocketTransport {
       this.options.onInvalidMessage?.();
       return;
     }
-    const parsed = terminalServerMessageSchema.safeParse(decoded);
-    if (!parsed.success) {
+    const message = parseTerminalServerMessage(decoded);
+    if (message === null) {
       this.options.onInvalidMessage?.();
       return;
     }
-    const message = parsed.data;
     if (message.type === "pong") {
       this.lastPongAt = this.now();
     }

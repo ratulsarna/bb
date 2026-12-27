@@ -1,14 +1,14 @@
 import {
   APP_SHELL_PLUGIN_LIST_ELEMENT_ID,
-  pluginShellSummaryResponseSchema,
-} from "@bb/server-contract/plugin-shell";
+  parsePluginShellSummaryResponse,
+} from "@bb/server-contract/plugin-shell-helpers";
 import type { QueryClient } from "@tanstack/react-query";
 import { applyAppShellPluginShellSummary } from "@/hooks/cache-owners/plugin-cache-owner";
 
 function parseShellPluginSummary(text: string) {
   try {
-    const parsed = pluginShellSummaryResponseSchema.safeParse(JSON.parse(text));
-    return parsed.success ? parsed.data.plugins : null;
+    const parsed = parsePluginShellSummaryResponse(JSON.parse(text));
+    return parsed !== null ? parsed.plugins : null;
   } catch {
     return null;
   }

@@ -64,6 +64,11 @@
       "types": "./src/api/plugin-shell.ts",
       "default": "./src/api/plugin-shell.ts"
     },
+    "./plugin-shell-helpers": {
+      "source": "./src/api/plugin-shell-helpers.ts",
+      "types": "./src/api/plugin-shell-helpers.ts",
+      "default": "./src/api/plugin-shell-helpers.ts"
+    },
     "./plugins": {
       "source": "./src/api/plugins.ts",
       "types": "./src/api/plugins.ts",

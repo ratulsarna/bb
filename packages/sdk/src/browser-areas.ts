@@ -1,5 +1,11 @@
 import { mobileAppDownloads } from "@bb/domain/mobile-app";
-import type { BbSdkAreas, CreateBbSdkArgs } from "./core.js";
+import type { PromptInput } from "@bb/domain";
+import type {
+  BbSdk,
+  BbSdkAreas,
+  CreateBbSdkArgs,
+  CreateBbSdkWithGuideArgs,
+} from "./core.js";
 import { createDesktopBrowsersArea } from "./areas/desktop-browsers.js";
 import { createFilesArea } from "./areas/files.js";
 import { createPromptHistoryArea } from "./areas/prompt-history.js";
@@ -613,4 +619,42 @@ export function createBrowserBbSdkAreas(args: CreateBbSdkArgs): BbSdkAreas {
       THREADS_AREA_SHAPE,
     ),
   };
+}
+
+const BUILTIN_PLAN_COMMAND_TEXT = "/plan";
+
+export function createBuiltinPlanCommandTextInput(
+  text: string,
+): Extract<PromptInput, { type: "text" }> {
+  return {
+    type: "text",
+    text:
+      text.length > 0
+        ? `${BUILTIN_PLAN_COMMAND_TEXT} ${text}`
+        : BUILTIN_PLAN_COMMAND_TEXT,
+    mentions: [
+      {
+        start: 0,
+        end: BUILTIN_PLAN_COMMAND_TEXT.length,
+        resource: {
+          kind: "command",
+          trigger: "/",
+          name: "plan",
+          source: "command",
+          origin: "builtin",
+          label: "plan",
+          argumentHint: null,
+        },
+      },
+    ],
+  };
+}
+
+export function createBbSdk(args: CreateBbSdkWithGuideArgs): BbSdk;
+export function createBbSdk(args: CreateBbSdkArgs): BbSdkAreas;
+export function createBbSdk(
+  args: CreateBbSdkArgs | CreateBbSdkWithGuideArgs,
+): BbSdkAreas | BbSdk {
+  const areas = createBrowserBbSdkAreas(args);
+  return "guide" in args ? { ...areas, guide: args.guide } : areas;
 }

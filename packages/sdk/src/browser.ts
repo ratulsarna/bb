@@ -1,10 +1,9 @@
-import { createBrowserBbSdkAreas } from "./browser-areas.js";
 import {
   createBbSdk,
+  createBrowserBbSdkAreas,
   createBuiltinPlanCommandTextInput,
-  type BbSdk,
-  type BbSdkAreas,
-} from "./core.js";
+} from "./browser-areas.js";
+import type { BbSdk, BbSdkAreas } from "./core.js";
 import { createHttpTransport } from "./transport-http.js";
 import type {
   BbRealtimeSocketFactory,

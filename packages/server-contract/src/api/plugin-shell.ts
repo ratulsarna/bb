@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PLUGIN_SHELL_SUMMARY_VERSION } from "./plugin-shell-helpers.js";
 
 export const pluginRuntimeStatusSchema = z.enum([
   "starting",
@@ -81,8 +82,6 @@ export const pluginShellSummarySchema = z.object({
 });
 export type PluginShellSummary = z.infer<typeof pluginShellSummarySchema>;
 
-export const PLUGIN_SHELL_SUMMARY_VERSION = 1;
-
 export const pluginShellSummaryResponseSchema = z.object({
   version: z.literal(PLUGIN_SHELL_SUMMARY_VERSION),
   plugins: z.array(pluginShellSummarySchema),
@@ -91,79 +90,14 @@ export type PluginShellSummaryResponse = z.infer<
   typeof pluginShellSummaryResponseSchema
 >;
 
-export interface PluginShellSourceUpdateState {
-  outcome?: z.infer<typeof pluginUpdateOutcomeSchema> | undefined;
-  availableLabel?: string | undefined;
-  blockedLabel?: string | undefined;
-  blockedReasons?: string[] | undefined;
-  lastFailure?: z.infer<typeof pluginUpdateLastFailureSchema>;
-}
-
-export type PluginShellSource = Omit<PluginShellSummary, "update"> & {
-  source: string;
-  updateState: PluginShellSourceUpdateState;
-};
-
-export function pluginHasUpdateSurfaces(plugin: {
-  source: string;
-  provenance: PluginShellSummary["provenance"];
-}): boolean {
-  if (plugin.source.startsWith("builtin:") || plugin.source.startsWith("path:"))
-    return false;
-  return plugin.provenance === "direct" || plugin.provenance === "catalog";
-}
-
-export function pluginShellUpdate(plugin: {
-  source: string;
-  provenance: PluginShellSummary["provenance"];
-  updateState: PluginShellSourceUpdateState;
-}): PluginShellUpdate {
-  const state = plugin.updateState;
-  if (!pluginHasUpdateSurfaces(plugin) || state.outcome === "pinned") {
-    return { tracked: false };
-  }
-  return {
-    tracked: true,
-    ...(state.availableLabel === undefined
-      ? {}
-      : { availableLabel: state.availableLabel }),
-    ...(state.blockedLabel === undefined
-      ? {}
-      : {
-          blockedLabel: state.blockedLabel,
-          blockedReasons: state.blockedReasons ?? [],
-        }),
-    ...(state.lastFailure === undefined
-      ? {}
-      : { lastFailure: state.lastFailure }),
-  };
-}
-
-export function toPluginShellSummary(
-  plugin: PluginShellSource,
-): PluginShellSummary {
-  return {
-    id: plugin.id,
-    name: plugin.name,
-    version: plugin.version,
-    provenance: plugin.provenance,
-    ...(plugin.catalogMarketplaceName === undefined
-      ? {}
-      : { catalogMarketplaceName: plugin.catalogMarketplaceName }),
-    enabled: plugin.enabled,
-    status: plugin.status,
-    statusDetail: plugin.statusDetail,
-    icon: plugin.icon,
-    iconUrl: plugin.iconUrl,
-    logoUrl: plugin.logoUrl,
-    logoDarkUrl: plugin.logoDarkUrl,
-    icons: plugin.icons,
-    hasSettings: plugin.hasSettings,
-    app: plugin.app,
-    update: pluginShellUpdate(plugin),
-  };
-}
-
-export const APP_SHELL_PLUGIN_LIST_ELEMENT_ID = "bb-plugin-list";
-
-export const CURATED_PLUGIN_MARKETPLACE_NAME = "bb-community";
+export {
+  APP_SHELL_PLUGIN_LIST_ELEMENT_ID,
+  CURATED_PLUGIN_MARKETPLACE_NAME,
+  PLUGIN_SHELL_SUMMARY_VERSION,
+  parsePluginShellSummaryResponse,
+  pluginHasUpdateSurfaces,
+  pluginShellUpdate,
+  toPluginShellSummary,
+  type PluginShellSource,
+  type PluginShellSourceUpdateState,
+} from "./plugin-shell-helpers.js";

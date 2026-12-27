@@ -1,7 +1,5 @@
-import {
-  toPluginShellSummary,
-  type PluginShellSummary,
-} from "@bb/server-contract/plugin-shell";
+import { toPluginShellSummary } from "@bb/server-contract/plugin-shell-helpers";
+import type { PluginShellSummary } from "@bb/server-contract/plugin-shell";
 import type {
   InstalledPlugin,
   PluginInstallJob,
