@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { workspaceOpenTargetsResponseSchema } from "@bb/host-daemon-contract/local";
 import { createStore } from "jotai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -12,6 +13,7 @@ import {
   recallMarkdownImageSize,
   resetMarkdownImageSizesForTest,
 } from "@/components/ui/markdown-image-sizes";
+import { parseWorkspaceOpenTargetsResponse } from "@/lib/api-host-daemon";
 import { BbHttpError } from "@/lib/sdk";
 import {
   deserializeSplitLayout,
@@ -272,5 +274,133 @@ describe("boot cache validator Zod parity", () => {
         }),
       ),
     ).toBeNull();
+  });
+
+  it("matches workspaceOpenTargetsResponseSchema for parseWorkspaceOpenTargetsResponse", () => {
+    const baseCaps = {
+      openDirectory: true,
+      openFile: true,
+      openFileAtLine: false,
+    };
+    const cases: unknown[] = [
+      { targets: [] },
+      {
+        extra: "ignored",
+        targets: [
+          {
+            id: "  vscode  ",
+            label: "VS Code",
+            kind: "editor",
+            icon: { kind: "builtin", name: "  vscode  " },
+            capabilities: { ...baseCaps, openFileAtColumn: true, extra: 1 },
+            remoteSshCapabilities: baseCaps,
+            ignoredField: true,
+          },
+          {
+            id: "finder",
+            label: "Finder",
+            kind: "file-manager",
+            icon: { kind: "symbol", name: "file-manager" },
+            capabilities: baseCaps,
+          },
+          {
+            id: "custom",
+            label: "Custom",
+            icon: {
+              kind: "data-url",
+              dataUrl: "  data:image/png;base64,AAAA  ",
+            },
+            capabilities: baseCaps,
+          },
+        ],
+      },
+      { targets: [{ id: "   ", label: "Empty id", capabilities: baseCaps }] },
+      {
+        targets: [
+          { id: "a".repeat(201), label: "Long id", capabilities: baseCaps },
+        ],
+      },
+      { targets: [{ id: "ok", label: "", capabilities: baseCaps }] },
+      {
+        targets: [
+          { id: "ok", label: "Bad kind", kind: "ide", capabilities: baseCaps },
+        ],
+      },
+      {
+        targets: [
+          {
+            id: "ok",
+            label: "Extra icon key",
+            icon: { kind: "builtin", name: "vscode", extra: true },
+            capabilities: baseCaps,
+          },
+        ],
+      },
+      {
+        targets: [
+          {
+            id: "ok",
+            label: "Bad data url",
+            icon: { kind: "data-url", dataUrl: "https://example.com/a.png" },
+            capabilities: baseCaps,
+          },
+        ],
+      },
+      {
+        targets: [
+          {
+            id: "ok",
+            label: "Too large data url",
+            icon: {
+              kind: "data-url",
+              dataUrl: `data:image/png;base64,${"a".repeat(200_000)}`,
+            },
+            capabilities: baseCaps,
+          },
+        ],
+      },
+      {
+        targets: [
+          {
+            id: "ok",
+            label: "Bad symbol",
+            icon: { kind: "symbol", name: "other" },
+            capabilities: baseCaps,
+          },
+        ],
+      },
+      {
+        targets: [
+          {
+            id: "ok",
+            label: "Bad caps",
+            capabilities: { ...baseCaps, openFileAtColumn: "yes" },
+          },
+        ],
+      },
+      {
+        targets: [
+          {
+            id: "ok",
+            label: "Bad remote caps",
+            capabilities: baseCaps,
+            remoteSshCapabilities: { openDirectory: true },
+          },
+        ],
+      },
+      { targets: "not-array" },
+      null,
+    ];
+
+    for (const candidate of cases) {
+      const zodResult = workspaceOpenTargetsResponseSchema.safeParse(candidate);
+      if (zodResult.success) {
+        expect(parseWorkspaceOpenTargetsResponse(candidate)).toEqual(
+          zodResult.data.targets,
+        );
+      } else {
+        expect(() => parseWorkspaceOpenTargetsResponse(candidate)).toThrow();
+      }
+    }
   });
 });
