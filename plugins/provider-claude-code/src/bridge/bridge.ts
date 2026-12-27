@@ -56,6 +56,7 @@ import {
   createClaudeDeltaTranslator,
   type ClaudeDeltaTranslator,
 } from "../delta-translation.js";
+import { resolveClaudeModelContextWindowHint } from "../sdk-extraction.js";
 import {
   buildClaudeApprovalInteractionPayload,
   buildClaudeInteractiveResponse,
@@ -1780,6 +1781,16 @@ function createOnSdkMessage(
       message,
     });
     if (message.type === "system" && message.subtype === "init") {
+      if (
+        typeof message.model === "string" &&
+        resolveClaudeModelContextWindowHint(message.model) !== null
+      ) {
+        seedModelContextWindowHint(
+          threadSession,
+          args.threadIdRef.current,
+          message.model,
+        );
+      }
       announceClaudeMcpSignIns(
         threadSession,
         args.threadIdRef.current,
@@ -1811,62 +1822,16 @@ function createOnSdkMessage(
         () => {},
       );
     }
-    if (
-      message.type === "result" ||
-      (message.type === "system" &&
-        (message.subtype === "init" || message.subtype === "compact_boundary"))
-    ) {
-      if (message.type === "system" && message.subtype === "compact_boundary") {
-        sendThreadDeltas(args.threadIdRef.current, [
-          {
-            kind: "contextWindow",
-            used: null,
-            estimated: true,
-            attach: "currentOrLast",
-          },
-        ]);
-      }
-      if (providerThreadId) {
-        void threadSession.contextUsageCollector.capture({
-          read: (signal) =>
-            readIsolatedClaudeContextUsage({
-              sessionOptions: threadSession.attachment.sessionOptions,
-              providerSessionId: providerThreadId,
-              dynamicTools:
-                threadSession.attachment.sessionConstructionConfig
-                  .dynamicTools ?? [],
-              signal,
-            }),
-          providerSessionId: providerThreadId,
-          isCurrent: () =>
-            getCurrentThreadSession({
-              sessionSerial: args.sessionSerial,
-              threadId: args.threadIdRef.current,
-            }) === threadSession && !threadSession.streamEnded,
-          publish: (snapshot, snapshotCurrent) => {
-            const capacity =
-              threadSession.translator.setClaudeReportedContextWindow(
-                args.threadIdRef.current,
-                snapshot.contextWindowTokens,
-              );
-            sendThreadDeltas(
-              args.threadIdRef.current,
-              snapshotCurrent
-                ? [
-                    {
-                      kind: "contextWindow",
-                      used: snapshot.usedTokens,
-                      size: snapshot.contextWindowTokens,
-                      estimated: snapshot.estimated,
-                      snapshot,
-                      attach: "currentOrLast",
-                    },
-                  ]
-                : capacity,
-            );
-          },
-        });
-      }
+    if (message.type === "system" && message.subtype === "compact_boundary") {
+      threadSession.contextUsageCollector.invalidate();
+      sendThreadDeltas(args.threadIdRef.current, [
+        {
+          kind: "contextWindow",
+          used: null,
+          estimated: true,
+          attach: "currentOrLast",
+        },
+      ]);
     }
     const recoveryKind = getAssistantMessageRecoveryKind(message);
     if (recoveryKind !== null) {
@@ -2951,6 +2916,60 @@ async function handleThreadResume(
   );
 }
 
+export async function captureThreadContextUsageSnapshot(
+  threadId: string,
+): Promise<void> {
+  const attachment = threadAttachments.get(threadId);
+  const threadSession = attachment?.residentSession;
+  const providerThreadId = attachment?.providerThreadId?.trim() ?? "";
+  if (
+    !attachment ||
+    !threadSession ||
+    attachment.closing ||
+    threadSession.streamEnded ||
+    providerThreadId.length === 0
+  ) {
+    return;
+  }
+  const sessionSerial = threadSession.sessionSerial;
+  await threadSession.contextUsageCollector.capture({
+    read: (signal) =>
+      readIsolatedClaudeContextUsage({
+        sessionOptions: attachment.sessionOptions,
+        providerSessionId: providerThreadId,
+        dynamicTools: attachment.sessionConstructionConfig.dynamicTools ?? [],
+        signal,
+      }),
+    providerSessionId: providerThreadId,
+    isCurrent: () =>
+      getCurrentThreadSession({
+        sessionSerial,
+        threadId: attachment.threadIdRef.current,
+      }) === threadSession && !threadSession.streamEnded,
+    publish: (snapshot, snapshotCurrent) => {
+      const capacity = threadSession.translator.setClaudeReportedContextWindow(
+        attachment.threadIdRef.current,
+        snapshot.contextWindowTokens,
+      );
+      sendThreadDeltas(
+        attachment.threadIdRef.current,
+        snapshotCurrent
+          ? [
+              {
+                kind: "contextWindow",
+                used: snapshot.usedTokens,
+                size: snapshot.contextWindowTokens,
+                estimated: snapshot.estimated,
+                snapshot,
+                attach: "currentOrLast",
+              },
+            ]
+          : capacity,
+      );
+    },
+  });
+}
+
 function readSessionForkBoundary(
   params: SessionConstructionParams,
   providerThreadId: string,
@@ -2961,6 +2980,7 @@ function readSessionForkBoundary(
       params.cwd,
     ),
     providerThreadId,
+    params.cwd,
   );
 }
 
@@ -2982,18 +3002,17 @@ async function handleThreadFork(
   let forkedProviderThreadId: string;
   let forkBoundary: string | null;
   try {
-    forkedProviderThreadId = await forkClaudeSession({
+    const forked = await forkClaudeSession({
       configDirectory: claudeConfigDirectory(
         buildSessionEnv(readConfigEnvOverrides(params.config)),
         params.cwd,
       ),
       sourceSessionId: params.sourceProviderThreadId,
       upToMessageId: params.sourceProviderCheckpointId,
+      cwd: params.cwd,
     });
-    forkBoundary = await readSessionForkBoundary(
-      params,
-      forkedProviderThreadId,
-    );
+    forkedProviderThreadId = forked.sessionId;
+    forkBoundary = forked.forkBoundary;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     sendError(id, -32000, message);

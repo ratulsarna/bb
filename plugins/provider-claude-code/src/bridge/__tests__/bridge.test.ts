@@ -50,7 +50,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   tool: vi.fn((_name, _desc, _schema, handler) => handler),
 }));
 
-import { handleLine } from "../bridge.js";
+import { captureThreadContextUsageSnapshot, handleLine } from "../bridge.js";
 import { buildSessionOptions } from "../session-options.js";
 import {
   type ClaudePermissionMode,
@@ -775,13 +775,136 @@ describe("bridge", () => {
     }
   });
 
+  it("derives context window usage from live assistant, result, and compaction events without spawning isolated context probes", async () => {
+    const bridge = createBridgeJsonRpcTestHarness(handleLine);
+    const queries: ControlledClaudeQuery[] = [];
+    queryMock.mockImplementation(() => {
+      const query = createControlledClaudeQuery();
+      queries.push(query);
+      return query;
+    });
+    const threadId = "thread-stream-context-usage";
+    const usageEvents = () =>
+      assembleCapturedThreadEvents(bridge.messages, "claude-code").flatMap(
+        (event) =>
+          event.type === "thread/contextWindowUsage/updated"
+            ? [event.contextWindowUsage]
+            : [],
+      );
+    try {
+      bridge.sendRequest(1, "thread/start", {
+        threadId,
+        cwd: "/tmp/worktree",
+        instructionMode: "append",
+        options: canonicalOptions({}),
+      });
+      await bridge.waitForResponse(1);
+      bridge.sendRequest(
+        2,
+        "turn/start",
+        canonicalTurnParams({
+          threadId,
+          providerThreadId: threadId,
+          input: [{ type: "text", text: "hello" }],
+        }),
+      );
+      await readNextPrompt(getLatestQueryCall());
+      await bridge.waitForResponse(2);
+
+      queries[0].emit({
+        type: "system",
+        subtype: "init",
+        apiKeySource: "none",
+        claude_code_version: "2.1.285",
+        cwd: "/tmp/worktree",
+        tools: [],
+        mcp_servers: [],
+        model: "claude-opus-5-5",
+        permissionMode: "default",
+        slash_commands: [],
+        output_style: "default",
+        skills: [],
+        plugins: [],
+        uuid: "00000000-0000-4000-8000-000000000001",
+        session_id: threadId,
+      });
+      queries[0].emit({
+        type: "assistant",
+        message: {
+          id: "msg_stream_1",
+          type: "message",
+          role: "assistant",
+          model: "claude-opus-5-5",
+          content: [{ type: "text", text: "hi" }],
+          stop_reason: "end_turn",
+          stop_sequence: null,
+          usage: {
+            input_tokens: 100,
+            cache_read_input_tokens: 4_000,
+            cache_creation_input_tokens: 900,
+            output_tokens: 40,
+          },
+        },
+        parent_tool_use_id: null,
+        uuid: "00000000-0000-4000-8000-000000000002",
+        session_id: threadId,
+      } as unknown as SDKMessage);
+      queries[0].emit({
+        ...createSuccessfulResultMessage(threadId),
+        modelUsage: {
+          "claude-opus-5-5": {
+            inputTokens: 100,
+            outputTokens: 40,
+            cacheReadInputTokens: 4_000,
+            cacheCreationInputTokens: 900,
+            webSearchRequests: 0,
+            costUSD: 0,
+            contextWindow: 200_000,
+            maxOutputTokens: 32_000,
+          },
+        },
+      } as unknown as SDKMessage);
+      await bridge.flushWork();
+
+      expect(contextQueryMock).not.toHaveBeenCalled();
+      expect(usageEvents().at(-1)).toEqual({
+        usedTokens: 5_000,
+        modelContextWindow: 200_000,
+        estimated: true,
+      });
+
+      queries[0].emit({
+        type: "system",
+        subtype: "compact_boundary",
+        uuid: "00000000-0000-4000-8000-000000000003",
+        session_id: threadId,
+        compact_metadata: {
+          trigger: "manual",
+          pre_tokens: 5_000,
+          post_tokens: 1_000,
+        },
+      });
+      await bridge.flushWork();
+
+      expect(contextQueryMock).not.toHaveBeenCalled();
+      expect(usageEvents().at(-1)).toEqual({
+        usedTokens: null,
+        modelContextWindow: null,
+        estimated: true,
+      });
+    } finally {
+      await stopBridgeThread({ bridge, queries, threadId });
+      bridge.restore();
+    }
+  });
+
   it.each([
     [200_000, false],
     [1_000_000, false],
     [200_000, true],
     [1_000_000, true],
   ])(
-    "uses the reported %i capacity from initialization through assistant messages and compaction (delayed: %s)",
+    "uses the on-demand reported %i capacity through assistant messages and compaction without automatic probes (delayed: %s)",
     async (capacity, delayed) => {
       const bridge = createBridgeJsonRpcTestHarness(handleLine);
       const queries: ControlledClaudeQuery[] = [];
@@ -851,6 +974,10 @@ describe("bridge", () => {
           uuid: "00000000-0000-4000-8000-000000000001",
           session_id: threadId,
         });
+        await bridge.flushWork();
+        expect(contextReads).not.toHaveBeenCalled();
+
+        const onDemandCapture = captureThreadContextUsageSnapshot(threadId);
         if (delayed) {
           await vi.waitFor(() => expect(contextReads).toHaveBeenCalledTimes(1));
           queries[0].emit(
@@ -882,6 +1009,7 @@ describe("bridge", () => {
             isAutoCompactEnabled: false,
           });
         }
+        await onDemandCapture;
         await vi.waitFor(() => {
           const events = assembleCapturedThreadEvents(
             bridge.messages,
@@ -949,8 +1077,8 @@ describe("bridge", () => {
           expect(usage?.snapshot).toBeUndefined();
         });
         queries[0].emit(createSuccessfulResultMessage(threadId));
-        await vi.waitFor(() => expect(contextReads).toHaveBeenCalledTimes(2));
-        contextReads.mockResolvedValue(null);
+        await bridge.flushWork();
+        expect(contextReads).toHaveBeenCalledTimes(1);
         queries[0].emit({
           type: "system",
           subtype: "compact_boundary",
@@ -974,8 +1102,8 @@ describe("bridge", () => {
             modelContextWindow: null,
             estimated: true,
           });
-          expect(contextReads).toHaveBeenCalledTimes(3);
         });
+        expect(contextReads).toHaveBeenCalledTimes(1);
       } finally {
         await stopBridgeThread({ bridge, queries, threadId });
         bridge.restore();
@@ -983,7 +1111,7 @@ describe("bridge", () => {
     },
   );
 
-  it("keeps context usage when a stale context read finishes after the next prompt is sent", async () => {
+  it("keeps context usage when a stale on-demand context read finishes after the next prompt is sent", async () => {
     const bridge = createBridgeJsonRpcTestHarness(handleLine);
     const queries: ControlledClaudeQuery[] = [];
     const report = (rawMaxTokens: number) => ({
@@ -1057,6 +1185,7 @@ describe("bridge", () => {
         uuid: "00000000-0000-4000-8000-000000000001",
         session_id: threadId,
       });
+      await captureThreadContextUsageSnapshot(threadId);
       await vi.waitFor(() =>
         expect(usageEvents().at(-1)?.snapshot?.usedTokens).toBe(450),
       );
@@ -1069,6 +1198,7 @@ describe("bridge", () => {
         }),
       );
       queries[0].emit(createSuccessfulResultMessage(threadId));
+      const secondCapture = captureThreadContextUsageSnapshot(threadId);
       await vi.waitFor(() => expect(contextReads).toHaveBeenCalledTimes(2));
 
       await startTurn(3, "second");
@@ -1084,7 +1214,7 @@ describe("bridge", () => {
         session_id: threadId,
       });
       resolveReport(report(1_000_000));
-      await new Promise((resolve) => setImmediate(resolve));
+      await secondCapture;
       queries[0].emit(
         createAssistantToolUseMessage({
           parentToolUseId: null,
@@ -1111,7 +1241,7 @@ describe("bridge", () => {
     }
   });
 
-  it("does not report the pre-compaction request size when a stale read finishes after compaction", async () => {
+  it("does not report the pre-compaction request size when a stale on-demand read finishes after compaction", async () => {
     const bridge = createBridgeJsonRpcTestHarness(handleLine);
     const queries: ControlledClaudeQuery[] = [];
     const report = {
@@ -1178,6 +1308,7 @@ describe("bridge", () => {
         uuid: "00000000-0000-4000-8000-000000000001",
         session_id: threadId,
       });
+      await captureThreadContextUsageSnapshot(threadId);
       await vi.waitFor(() =>
         expect(usageEvents().at(-1)?.snapshot?.usedTokens).toBe(450),
       );
@@ -1202,6 +1333,7 @@ describe("bridge", () => {
           post_tokens: 100,
         },
       });
+      const postCompactCapture = captureThreadContextUsageSnapshot(threadId);
       await vi.waitFor(() => expect(contextReads).toHaveBeenCalledTimes(2));
       queries[0].emit({
         type: "stream_event",
@@ -1215,7 +1347,7 @@ describe("bridge", () => {
         session_id: threadId,
       });
       resolveReport(report);
-      await new Promise((resolve) => setImmediate(resolve));
+      await postCompactCapture;
       await bridge.flushWork();
 
       expect(usageEvents().at(-1)).toEqual({
@@ -1271,7 +1403,7 @@ describe("bridge", () => {
     },
   );
 
-  it("keeps prompts on the live session while automatic context reporting is blocked", async () => {
+  it("keeps prompts on the live session while an on-demand context breakdown is blocked", async () => {
     const bridge = createBridgeJsonRpcTestHarness(handleLine);
     const live = createControlledClaudeQuery();
     const reports: ControlledClaudeQuery[] = [];
@@ -1311,6 +1443,12 @@ describe("bridge", () => {
       live.emit(createSystemInitMessage(threadId));
       live.emit(createSuccessfulResultMessage(threadId));
       await bridge.flushWork();
+      expect(reports).toHaveLength(0);
+
+      void captureThreadContextUsageSnapshot(threadId);
+      await bridge.flushWork();
+      void captureThreadContextUsageSnapshot(threadId);
+      await bridge.flushWork();
       expect(reports).toHaveLength(2);
       expect(reports[0].close).toHaveBeenCalledOnce();
       expect(reports[1].getContextUsage).toHaveBeenCalledOnce();
@@ -1347,6 +1485,9 @@ describe("bridge", () => {
       expect(queryMock).toHaveBeenCalledOnce();
 
       live.emit(createSuccessfulResultMessage(threadId));
+      await bridge.flushWork();
+      expect(reports).toHaveLength(2);
+      void captureThreadContextUsageSnapshot(threadId);
       await bridge.flushWork();
       expect(reports[1].close).toHaveBeenCalledOnce();
       expect(reports).toHaveLength(3);
