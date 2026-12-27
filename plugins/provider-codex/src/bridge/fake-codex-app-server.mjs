@@ -489,15 +489,19 @@ async function handleRequest(message) {
       }
       respond(id, { rateLimits: {} });
       return;
-    case "model/list":
+    case "model/list": {
       if (shouldFailThisModelList()) {
         respond(id, { data: [] });
         return;
       }
-      if (script?.modelList) {
+      const currentScript =
+        scriptPath && existsSync(scriptPath)
+          ? JSON.parse(readFileSync(scriptPath, "utf8"))
+          : script;
+      if (currentScript?.modelList) {
         setTimeout(
-          () => respond(id, script.modelList),
-          script.modelListDelayMs ?? 0,
+          () => respond(id, currentScript.modelList),
+          currentScript.modelListDelayMs ?? 0,
         );
         return;
       }
@@ -517,6 +521,7 @@ async function handleRequest(message) {
         ],
       });
       return;
+    }
     case "config/read":
       if (script?.configReadError) {
         respondError(id, -32601, "Configuration read unavailable");
@@ -524,9 +529,14 @@ async function handleRequest(message) {
         respond(id, script?.configRead ?? { config: { model: null } });
       }
       return;
-    case "skills/list":
-      respond(id, script?.skillsList ?? { data: [] });
+    case "skills/list": {
+      const currentScript =
+        scriptPath && existsSync(scriptPath)
+          ? JSON.parse(readFileSync(scriptPath, "utf8"))
+          : script;
+      respond(id, currentScript?.skillsList ?? { data: [] });
       return;
+    }
     case "skills/extraRoots/set":
       respond(id, {});
       return;

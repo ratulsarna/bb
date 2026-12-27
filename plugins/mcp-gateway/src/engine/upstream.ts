@@ -64,6 +64,7 @@ export interface UpstreamInfo {
 
 const MODERN_VERSION = "2026-07-28";
 const STANDALONE_STREAM_WAIT_MS = 2_000;
+const DEFAULT_CACHE_TTL_MS = 5 * 60_000;
 
 export class Upstream {
   readonly #options: UpstreamOptions;
@@ -149,6 +150,7 @@ export class Upstream {
               ? "legacy"
               : "auto",
       },
+      defaultCacheTtlMs: DEFAULT_CACHE_TTL_MS,
       inputRequired: { autoFulfill: false },
     });
     client.setNotificationHandler("notifications/tools/list_changed", () =>

@@ -124,6 +124,7 @@ const CLIENT_NAME = "bb-mcp-gateway";
 const CLIENT_CAPABILITIES_KEY = "io.modelcontextprotocol/clientCapabilities";
 const MAX_LEGACY_SESSIONS = 256;
 const KEEP_ALIVE_MS = 20_000;
+const TOOL_CACHE_TTL_MS = 5 * 60_000;
 
 const requestContextSchema = z.strictObject({
   view: z.discriminatedUnion("kind", [
@@ -336,6 +337,7 @@ export function createGateway(options: GatewayOptions): Gateway {
 
   const callerSessions = new Map<string, Map<string, Upstream>>();
   const staleTools = new Set<string>();
+  const toolsCache = new Map<string, { tools: Tool[]; expiresAt: number }>();
   const sessions = new Map<string, LegacySession>();
 
   const fingerprint = (target: UpstreamTarget): string =>
@@ -353,6 +355,8 @@ export function createGateway(options: GatewayOptions): Gateway {
     if (held !== undefined) {
       void held.upstream.close();
       closeCallerSessions(target.id);
+      staleTools.delete(target.id);
+      toolsCache.delete(target.id);
     }
     const upstream = new Upstream(target, {
       clientInfo,
@@ -360,10 +364,16 @@ export function createGateway(options: GatewayOptions): Gateway {
       watchCatalog: true,
       requestTimeoutMs: connectTimeoutMs,
       onCatalogChanged: (kind) => {
-        if (kind === "tools") staleTools.add(target.id);
+        if (kind === "tools") {
+          staleTools.add(target.id);
+          toolsCache.delete(target.id);
+        }
         announce(kind);
       },
-      onClosed: () => staleTools.add(target.id),
+      onClosed: () => {
+        staleTools.add(target.id);
+        toolsCache.delete(target.id);
+      },
       log,
       ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     });
@@ -426,13 +436,26 @@ export function createGateway(options: GatewayOptions): Gateway {
   }
 
   async function upstreamTools(upstream: Upstream): Promise<Tool[]> {
+    const id = upstream.target.id;
+    const refresh = staleTools.delete(id);
+    const cached = toolsCache.get(id);
+    if (!refresh && cached !== undefined && now() < cached.expiresAt) {
+      return cached.tools;
+    }
     const client = await upstream.client();
-    const refresh = staleTools.delete(upstream.target.id);
-    const { tools } = await client.listTools(undefined, {
-      timeout: connectTimeoutMs,
-      ...(refresh ? { cacheMode: "refresh" as const } : {}),
-    });
-    return tools;
+    try {
+      const { tools } = await client.listTools(undefined, {
+        timeout: connectTimeoutMs,
+        ...(refresh ? { cacheMode: "refresh" as const } : {}),
+      });
+      if (!staleTools.has(id)) {
+        toolsCache.set(id, { tools, expiresAt: now() + TOOL_CACHE_TTL_MS });
+      }
+      return tools;
+    } catch (error) {
+      if (refresh) staleTools.add(id);
+      throw error;
+    }
   }
 
   const disabledTools = (
@@ -500,10 +523,28 @@ export function createGateway(options: GatewayOptions): Gateway {
     let tool = await find();
     if (tool === undefined) {
       staleTools.add(target.id);
+      toolsCache.delete(target.id);
       tool = await find();
     }
     if (tool === undefined || isToolOff(target.id, tool.name)) return null;
     return { upstream, tool };
+  }
+
+  async function resolveConnectionTool(
+    upstream: Upstream,
+    name: string,
+  ): Promise<Tool | undefined> {
+    const find = async (): Promise<Tool | undefined> =>
+      (await upstreamTools(upstream)).find(
+        (candidate) => candidate.name === name,
+      );
+    let tool = await find();
+    if (tool === undefined) {
+      staleTools.add(upstream.target.id);
+      toolsCache.delete(upstream.target.id);
+      tool = await find();
+    }
+    return tool;
   }
 
   async function runTool(
@@ -682,10 +723,12 @@ export function createGateway(options: GatewayOptions): Gateway {
             })),
           };
         }
-        const client = await resolved.upstream.client();
-        const listed = await client.listTools(request.params, {
-          timeout: connectTimeoutMs,
-        });
+        const listed =
+          request.params?.cursor === undefined
+            ? { tools: await upstreamTools(resolved.upstream) }
+            : await (
+                await resolved.upstream.client()
+              ).listTools(request.params, { timeout: connectTimeoutMs });
         const off = disabledTools([resolved.upstream.target.id]).get(
           resolved.upstream.target.id,
         );
@@ -715,8 +758,9 @@ export function createGateway(options: GatewayOptions): Gateway {
                     ? null
                     : {
                         upstream: resolved.upstream,
-                        tool: (await upstreamTools(resolved.upstream)).find(
-                          (candidate) => candidate.name === request.params.name,
+                        tool: await resolveConnectionTool(
+                          resolved.upstream,
+                          request.params.name,
                         ),
                       };
               if (found === null) {
@@ -1069,6 +1113,7 @@ export function createGateway(options: GatewayOptions): Gateway {
       const held = upstreams.get(connectionId);
       upstreams.delete(connectionId);
       staleTools.delete(connectionId);
+      toolsCache.delete(connectionId);
       closeCallerSessions(connectionId);
       if (held !== undefined) await held.upstream.close();
       announce("tools");
@@ -1088,6 +1133,7 @@ export function createGateway(options: GatewayOptions): Gateway {
         [...upstreams.values()].map((held) => held.upstream.close()),
       );
       upstreams.clear();
+      toolsCache.clear();
     },
   };
 }

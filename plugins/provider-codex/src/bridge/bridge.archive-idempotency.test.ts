@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { experimental_createBridgeJsonRpcTestHarness as createBridgeJsonRpcTestHarness } from "@get-bb/plugin-sdk/provider-bridge/testing";
-import { handleLine } from "./bridge.js";
+import { experimental_killAllChildrenForTests, handleLine } from "./bridge.js";
 import {
   FULL_ACCESS_SESSION_OPTIONS,
   stubFakeCodexAppServer,
@@ -33,6 +33,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  experimental_killAllChildrenForTests();
   harness.restore();
   vi.unstubAllEnvs();
   rmSync(workspaceDir, { recursive: true, force: true });
@@ -68,7 +69,10 @@ it("finishes each app-server handoff before acknowledging archive and unarchive"
 
   expect((await request(3, "thread/unarchive")).result).toEqual({ ok: true });
   expect(processStepCount("spawn")).toBe(2);
-  expect(processStepCount("exit")).toBe(2);
+  expect(processStepCount("exit")).toBe(1);
+
+  expect((await request(4, "thread/unarchive")).result).toEqual({ ok: true });
+  expect(processStepCount("spawn")).toBe(2);
 }, 30_000);
 
 it("answers a repeated archive and a repeated unarchive as already done", async () => {
