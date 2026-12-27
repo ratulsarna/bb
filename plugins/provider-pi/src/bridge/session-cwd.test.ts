@@ -80,3 +80,33 @@ it("judges a session file the way pi does when it opens one", () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("handles multi-chunk headers and large trailing session logs without reading the whole file", () => {
+  const root = mkdtempSync(join(tmpdir(), "bb-pi-session-large-"));
+  const file = join(root, "session.jsonl");
+  try {
+    const padding = "🌍".repeat(3000);
+    const longHeader = JSON.stringify({
+      type: "session",
+      id: "large-session",
+      cwd: realpathSync(root),
+      extra: padding,
+    });
+    const trailing = `${JSON.stringify({ type: "message", text: "y".repeat(65_536) })}\n`;
+    writeFileSync(file, `${longHeader}\n${trailing}`);
+    expect(piSessionNeedsRelocation(file, root)).toBe(false);
+    expect(readPiSessionFileState(file)).toBe("valid");
+
+    const relocatedHeader = JSON.stringify({
+      type: "session",
+      id: "large-session",
+      cwd: join(root, "other"),
+      extra: padding,
+    });
+    writeFileSync(file, `${relocatedHeader}\n${trailing}`);
+    expect(piSessionNeedsRelocation(file, root)).toBe(true);
+    expect(readPiSessionFileState(file)).toBe("valid");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
