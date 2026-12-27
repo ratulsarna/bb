@@ -178,6 +178,7 @@ import {
 } from "./services/server-move/coordinator.js";
 import { createDefaultServerMoveEnvironment } from "./services/server-move/environment.js";
 import { readServerMoveHealth } from "./services/server-move/health.js";
+import { createStaticAppRoutesWithSidebarBootstrapHint } from "./early-sidebar-bootstrap-shell.js";
 import { createServerBridgeRuntime } from "./services/providers/server-bridge-runtime.js";
 import { recoverServerPlacedThreads } from "./services/threads/server-placed-thread.js";
 import type { RestoredServerMoveRun } from "./services/server-move/reconcile.js";
@@ -1173,7 +1174,12 @@ export function createApp(
   );
 
   if (options?.staticDir) {
-    registerStaticAppRoutes(app, options.staticDir, (context) => {
+    const registerShellStaticAppRoutes =
+      createStaticAppRoutesWithSidebarBootstrapHint(
+        deps.db,
+        registerStaticAppRoutes,
+      );
+    registerShellStaticAppRoutes(app, options.staticDir, (context) => {
       const authenticated = isAuthenticatedAccess(getRequestAccess(context));
       const accessState = renderJsonScriptElement(APP_SHELL_ACCESS_ELEMENT_ID, {
         authenticated,

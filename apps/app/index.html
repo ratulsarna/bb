@@ -122,5 +122,133 @@
       })();
     </script>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+      (function () {
+        if (typeof fetch !== "function") return;
+        var pathname = window.location.pathname || "/";
+        if (
+          pathname !== "/" &&
+          !/^\/threads\/[^/]+(?:\/.*)?$/.test(pathname) &&
+          !/^\/projects\/[^/]+(?:\/threads\/[^/]+(?:\/.*)?)?\/?$/.test(pathname)
+        ) {
+          return;
+        }
+        var accessEl = document.getElementById("bb-access");
+        if (!accessEl) return;
+        var access = null;
+        try {
+          access = JSON.parse(accessEl.textContent || "");
+        } catch {}
+        if (!access || access.authenticated !== true) return;
+        var sidebarPagination = false;
+        var childrenSummary = false;
+        var bootEl = document.getElementById("bb-boot-config");
+        if (bootEl) {
+          try {
+            var boot = JSON.parse(bootEl.textContent || "");
+            if (
+              boot &&
+              boot.experiments &&
+              boot.experiments.sidebarPagination === true
+            ) {
+              sidebarPagination = true;
+            }
+          } catch {}
+        }
+        var hintEl = document.getElementById("bb-sidebar-bootstrap-hint");
+        if (hintEl) {
+          try {
+            var hint = JSON.parse(hintEl.textContent || "");
+            if (hint) {
+              if (!bootEl && hint.sidebarPagination === true) {
+                sidebarPagination = true;
+              }
+              if (hint.childrenSummary === true) {
+                childrenSummary = true;
+              }
+            }
+          } catch {}
+        }
+        var params = [];
+        if (childrenSummary) params.push("children=summary");
+        if (sidebarPagination) {
+          params.push("view=compact");
+          if (
+            window.bbDesktop !== undefined &&
+            window.bbDesktop.setAttentionThreads !== undefined
+          ) {
+            params.push("attention=ids");
+          }
+        }
+        var url =
+          "/api/v1/sidebar-bootstrap" +
+          (params.length > 0 ? "?" + params.join("&") : "");
+        var mobileBridge = window.bb || window.__BB_MOBILE_BRIDGE__;
+        var surface =
+          window.bbDesktop !== undefined
+            ? "desktop"
+            : mobileBridge &&
+                mobileBridge.native &&
+                typeof mobileBridge.native.post === "function"
+              ? "mobile"
+              : "web";
+        var fired = false;
+        var cancelled = false;
+        var observer = null;
+        function fire() {
+          if (fired || cancelled) return;
+          fired = true;
+          if (observer) {
+            try {
+              observer.disconnect();
+            } catch {}
+            observer = null;
+          }
+          try {
+            var promise = fetch(url, {
+              cache: "no-cache",
+              priority: "low",
+              headers: { "x-bb-app-surface": surface },
+            });
+            promise.catch(function () {});
+            window.__bbEarlySidebarBootstrap = { url: url, promise: promise };
+          } catch {}
+        }
+        function cancel() {
+          cancelled = true;
+          if (observer) {
+            try {
+              observer.disconnect();
+            } catch {}
+            observer = null;
+          }
+        }
+        var entryScript = document.querySelector('script[type="module"][src]');
+        var entrySrc = entryScript && entryScript.src ? entryScript.src : "";
+        if (
+          entrySrc &&
+          typeof performance !== "undefined" &&
+          typeof performance.getEntriesByName === "function" &&
+          performance.getEntriesByName(entrySrc).length === 0 &&
+          typeof PerformanceObserver === "function"
+        ) {
+          window.__bbEarlySidebarBootstrap = { url: url, cancel: cancel };
+          try {
+            observer = new PerformanceObserver(function (list) {
+              var entries = list.getEntries();
+              for (var i = 0; i < entries.length; i++) {
+                if (entries[i].name === entrySrc) {
+                  fire();
+                  return;
+                }
+              }
+            });
+            observer.observe({ type: "resource", buffered: true });
+            return;
+          } catch {}
+        }
+        fire();
+      })();
+    </script>
   </body>
 </html>
