@@ -38,13 +38,15 @@ import {
   OPTION_INTERACTIVE_CLASS_NAME,
 } from "@/components/ui/option-display";
 import {
+  parseUsageRpcSuccess,
   providerUsageTone,
   selectUsageMachine,
-  usageRpcSuccessSchema,
-  type UsageMachine,
-  type UsageProvider,
-  type UsageSnapshot,
-  type UsageWindow as UsageWindowValue,
+} from "./usage-client.js";
+import type {
+  UsageMachine,
+  UsageProvider,
+  UsageSnapshot,
+  UsageWindow as UsageWindowValue,
 } from "./usage-schema.js";
 import {
   currentUsageWindows,
@@ -151,14 +153,14 @@ function refreshUsage({
       if (!response.ok)
         throw new Error(`Usage request returned HTTP ${response.status}.`);
       const body: unknown = await response.json();
-      const parsed = usageRpcSuccessSchema.safeParse(body);
-      if (!parsed.success) {
+      const result = parseUsageRpcSuccess(body);
+      if (result === null) {
         throw new Error(
           rpcErrorMessage(body) ?? "Provider usage could not be loaded.",
         );
       }
       updateStore({
-        data: parsed.data.result,
+        data: result,
         error: null,
         isRefreshing: activeRefreshCount > 1,
       });

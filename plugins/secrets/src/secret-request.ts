@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const SECRET_REQUEST_RENDERER_ID = "secret-request";
+export { SECRET_REQUEST_RENDERER_ID } from "./renderer-id.js";
 
 const SECRET_VALUE_MAX_LENGTH = 16 * 1024;
 

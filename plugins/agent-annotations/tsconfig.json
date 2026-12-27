@@ -24,6 +24,7 @@
     "server.ts",
     "server.test.ts",
     "app.tsx",
+    "AnnotateAction.tsx",
     "app.test.tsx",
     "vitest.config.ts"
   ]

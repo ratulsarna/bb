@@ -2,10 +2,11 @@ import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
   PULL_REQUESTS_MAX_KEYS,
+  SHOW_PULL_REQUEST_SETTING,
   environmentPullRequestTag,
 } from "./read-contract.js";
 
-export const SHOW_PULL_REQUEST_SETTING = "showPullRequest";
+export { SHOW_PULL_REQUEST_SETTING };
 export const HOST_VIEWS_MAX_READS = 200;
 
 const checkStatusSchema = z.enum([

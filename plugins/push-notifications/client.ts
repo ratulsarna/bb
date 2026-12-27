@@ -1,10 +1,9 @@
 import {
-  clientNotificationDismissalSchema,
-  clientNotificationSchema,
   PRESENCE_TOUCH_INTERVAL_MS,
-  type ClientNotification,
-  type DeliveryChannel,
-} from "./contract.js";
+  parseClientNotification,
+  parseClientNotificationDismissal,
+} from "./client-contract.js";
+import type { ClientNotification, DeliveryChannel } from "./contract.js";
 
 export type ClientChannel = "web" | "desktop";
 
@@ -160,18 +159,17 @@ export function createClientDelivery(
   }
 
   async function deliver(payload: unknown, enabled: boolean): Promise<void> {
-    const parsed = clientNotificationSchema.safeParse(payload);
+    const message = parseClientNotification(payload);
     const channel = clientChannel();
     if (
       !enabled ||
       disposed ||
       channel === null ||
-      !parsed.success ||
-      !parsed.data.channels.includes(channel) ||
+      message === null ||
+      !message.channels.includes(channel) ||
       notificationPermission() !== "granted"
     )
       return;
-    const message = parsed.data;
     const claim = async () => {
       if (disposed) return;
       const key = `bb.push-notifications.seen.${channel}`;
@@ -214,9 +212,9 @@ export function createClientDelivery(
   }
 
   function dismiss(payload: unknown): void {
-    const parsed = clientNotificationDismissalSchema.safeParse(payload);
-    if (!parsed.success) return;
-    const tag = `bb-${parsed.data.threadId}`;
+    const parsed = parseClientNotificationDismissal(payload);
+    if (parsed === null) return;
+    const tag = `bb-${parsed.threadId}`;
     for (const notification of active) {
       if (notification.tag !== tag) continue;
       notification.close();

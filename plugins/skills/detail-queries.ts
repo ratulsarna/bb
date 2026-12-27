@@ -1,6 +1,5 @@
 import { QueryClient, queryOptions, skipToken } from "@tanstack/react-query";
 import type { PluginBrowserBbSdk } from "@get-bb/plugin-sdk";
-import { fetchRegistrySkillEntry } from "./skills-registry";
 
 const clients = new WeakMap<PluginBrowserBbSdk, QueryClient>();
 export function skillsQueryClient(sdk: PluginBrowserBbSdk): QueryClient {
@@ -36,7 +35,7 @@ export function registryEntryOptions(
       id === undefined
         ? skipToken
         : ({ signal }) =>
-            fetchRegistrySkillEntry(sdk.skills.registry, id, signal),
+            sdk.skills.registry.get({ registrySkillId: id, signal }),
     enabled: id !== undefined,
     staleTime: 5 * 60_000,
   });

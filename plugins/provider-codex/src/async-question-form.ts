@@ -4,7 +4,7 @@ import {
   type CodexAsyncQuestion,
 } from "./extension-kinds.js";
 
-export const CODEX_ASYNC_QUESTION_RENDERER_ID = "async-question";
+export { CODEX_ASYNC_QUESTION_RENDERER_ID } from "./renderer-id.js";
 
 export const asyncQuestionPayloadSchema = z.object({
   questions: z.array(codexAsyncQuestionSchema).min(1),

@@ -22,6 +22,7 @@
     "server.test.ts",
     "src",
     "app.tsx",
+    "ExtensionUiInteraction.tsx",
     "app.test.tsx",
     "vitest.config.ts"
   ]

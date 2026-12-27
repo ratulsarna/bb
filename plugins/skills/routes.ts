@@ -1,5 +1,8 @@
 export const PANEL_PATH = "library";
 export const MY_SKILLS = "my-skills";
+export const PERSONAL_PROJECT_ID = "proj_personal";
+export const SKILLS_ROUTE_PATH = `/plugins/bb--skills/${PANEL_PATH}`;
+export const SKILLS_LIBRARY_ROUTE_PATH = `${SKILLS_ROUTE_PATH}/${MY_SKILLS}`;
 
 export type SkillsPage =
   | { kind: "browse" | "library" | "not-found" }

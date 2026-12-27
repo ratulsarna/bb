@@ -8,18 +8,21 @@ import {
   type PluginThreadActionDataInput,
   type PluginThreadActionRegistration,
 } from "@get-bb/plugin-sdk/app";
-import { pushNotificationsRpcContract } from "./contract.js";
 import {
+  isNotificationLevel,
+  isOwnNotificationLevel,
   NOTIFICATION_LEVEL_LABELS,
-  notificationLevelSchema,
-  ownNotificationLevelSchema,
+  OWN_NOTIFICATION_LEVELS,
   resolveThreadNotifications,
+  threadNotificationsClientContract,
   UNSET_THREAD_NOTIFICATIONS,
-  type NotificationDefaults,
-  type NotificationLevel,
-  type OwnNotificationLevel,
-  type ThreadNotificationInputs,
-  type ThreadNotifications,
+} from "./client-contract.js";
+import type {
+  NotificationDefaults,
+  NotificationLevel,
+  OwnNotificationLevel,
+  ThreadNotificationInputs,
+  ThreadNotifications,
 } from "./preferences.js";
 
 export interface ThreadNotificationsData {
@@ -37,10 +40,11 @@ export interface ThreadNotificationsData {
 function parseDefaults(
   values: Record<string, string | number | boolean> | undefined,
 ): NotificationDefaults | null {
-  const defaultLevel = notificationLevelSchema.safeParse(values?.defaultLevel);
-  const childLevel = ownNotificationLevelSchema.safeParse(values?.childLevel);
-  if (!defaultLevel.success || !childLevel.success) return null;
-  return { defaultLevel: defaultLevel.data, childLevel: childLevel.data };
+  const defaultLevel = values?.defaultLevel;
+  const childLevel = values?.childLevel;
+  if (!isNotificationLevel(defaultLevel) || !isOwnNotificationLevel(childLevel))
+    return null;
+  return { defaultLevel, childLevel };
 }
 
 function selectNotificationRows(
@@ -60,7 +64,7 @@ function useThreadNotificationsData({
   threadIds,
 }: PluginThreadActionDataInput): ThreadNotificationsData {
   const { mutate: saveLevel } = experimental_useRpcMutation({
-    contract: pushNotificationsRpcContract,
+    contract: threadNotificationsClientContract,
     method: "threadNotifications.set",
     optimistic: ({ threadId, level }, cache) => {
       cache.updateKey("threadNotifications.keyed", threadId, (current) => ({
@@ -71,7 +75,7 @@ function useThreadNotificationsData({
   });
   const { values } = useSettings();
   const query = experimental_useRpcKeyedQuery({
-    contract: pushNotificationsRpcContract,
+    contract: threadNotificationsClientContract,
     method: "threadNotifications.keyed",
     keys: threadIds,
     select: selectNotificationRows,
@@ -159,7 +163,7 @@ export const notificationsThreadAction: PluginThreadActionRegistration<ThreadNot
           items: [
             ...(unavailable
               ? []
-              : ownNotificationLevelSchema.options.map((id) => ({
+              : OWN_NOTIFICATION_LEVELS.map((id) => ({
                   id,
                   label: NOTIFICATION_LEVEL_LABELS[id],
                   selected: id === stored.own,
@@ -172,9 +176,8 @@ export const notificationsThreadAction: PluginThreadActionRegistration<ThreadNot
             await data.retry();
             return;
           }
-          const level = ownNotificationLevelSchema.safeParse(value);
-          if (!level.success) return;
-          await data.setLevels([thread.id], level.data);
+          if (!isOwnNotificationLevel(value)) return;
+          await data.setLevels([thread.id], value);
         },
       };
     },
@@ -230,7 +233,7 @@ export const notificationsThreadAction: PluginThreadActionRegistration<ThreadNot
           items: [
             ...(unavailable
               ? []
-              : ownNotificationLevelSchema.options.map((id) => ({
+              : OWN_NOTIFICATION_LEVELS.map((id) => ({
                   id,
                   label: NOTIFICATION_LEVEL_LABELS[id],
                   selected: id === sharedOwn,
@@ -243,11 +246,10 @@ export const notificationsThreadAction: PluginThreadActionRegistration<ThreadNot
             await data.retry();
             return;
           }
-          const level = ownNotificationLevelSchema.safeParse(value);
-          if (!level.success) return;
+          if (!isOwnNotificationLevel(value)) return;
           await data.setLevels(
             active.map((thread) => thread.id),
-            level.data,
+            value,
           );
         },
       };

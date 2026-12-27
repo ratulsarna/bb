@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { TOO_FEW_OPTIONS_MESSAGE } from "./tool-definition.js";
 
-export const ASK_USER_QUESTION_RENDERER_ID = "ask-user-question";
+export { ASK_USER_QUESTION_RENDERER_ID } from "./renderer-id.js";
 
 const MAX_QUESTIONS = 10;
 export const MAX_OPTIONS = 4;
