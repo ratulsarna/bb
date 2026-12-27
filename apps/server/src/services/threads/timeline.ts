@@ -377,6 +377,13 @@ export function toThreadEventWithMeta(
   return withRowMeta(row, parseStoredEvent(row));
 }
 
+function toThreadEventWithMetaCached(
+  db: DbConnection,
+  row: StoredEventRow,
+): ThreadEventWithMeta {
+  return withRowMeta(row, decodeStoredEventRowCached(db, row));
+}
+
 export interface RetainedOutputPreviews {
   byCallId: ReadonlyMap<string, TimelineOutputPreview>;
   expiresAt: number | null;
@@ -1994,7 +2001,7 @@ function buildThreadConversationRows(
       threadId: thread.id,
     });
     const decodedRawEvents = rawEventRows.map((row) =>
-      toThreadEventWithMeta(row),
+      toThreadEventWithMetaCached(db, row),
     );
     const decodedEvents = compactThreadTimelineSummaryEvents(decodedRawEvents);
     const clientRequestContextRows = selectClientRequestContextRows(db, {
@@ -2003,10 +2010,10 @@ function buildThreadConversationRows(
     });
     const acceptedClientRequestContext: AcceptedClientRequestContext = {
       acceptedClientRequestEvents: clientRequestContextRows.acceptedRows.map(
-        (row) => toThreadEventWithMeta(row),
+        (row) => toThreadEventWithMetaCached(db, row),
       ),
       rejectedClientRequestEvents: clientRequestContextRows.rejectedRows.map(
-        (row) => toThreadEventWithMeta(row),
+        (row) => toThreadEventWithMetaCached(db, row),
       ),
     };
     const timeline = buildThreadTimelineFromEvents({
@@ -2053,7 +2060,7 @@ function selectThreadConversationOutline(
     threadId: thread.id,
   });
   const decodedRawEvents = rawEventRows.map((row) =>
-    toThreadEventWithMeta(row),
+    toThreadEventWithMetaCached(db, row),
   );
   const decodedEvents = compactThreadTimelineSummaryEvents(
     decodedRawEvents,
@@ -2069,10 +2076,10 @@ function selectThreadConversationOutline(
   });
   const acceptedClientRequestContext: AcceptedClientRequestContext = {
     acceptedClientRequestEvents: clientRequestContextRows.acceptedRows.map(
-      (row) => toThreadEventWithMeta(row),
+      (row) => toThreadEventWithMetaCached(db, row),
     ),
     rejectedClientRequestEvents: clientRequestContextRows.rejectedRows.map(
-      (row) => toThreadEventWithMeta(row),
+      (row) => toThreadEventWithMetaCached(db, row),
     ),
   };
   return {
@@ -2706,7 +2713,7 @@ function projectTimelineTurnSummaryDetails(
       : eventRowsWithBackgroundTaskState;
   const projectionEvents = projectionEventRows
     .filter((row) => row.sequence <= snapshot.maxSeq)
-    .map((row) => toThreadEventWithMeta(row));
+    .map((row) => toThreadEventWithMetaCached(db, row));
   const children = buildThreadTimelineTurnDetailsFromEvents({
     events: projectionEvents,
     options: {

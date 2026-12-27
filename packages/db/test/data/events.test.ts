@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   LOCAL_AGENT_TASK_TYPE,
@@ -12,6 +15,12 @@ import {
   type PromptInput,
   type ThreadEventType,
 } from "@bb/domain";
+import {
+  createConnection,
+  isCleanReadOnlySnapshot,
+  type SlowDbQueryLogFields,
+} from "../../src/connection.js";
+import { migrate } from "../../src/migrate.js";
 import { noopNotifier } from "../../src/notifier.js";
 import type { DbNotifier } from "../../src/notifier.js";
 import {
@@ -36,6 +45,7 @@ import {
   getLatestThreadSequence,
   insertEvents,
   listContextWindowUsageRows,
+  listLatestThreadStateEventRowsByKinds,
   listLatestThreadStateEventRowsByThreadIds,
   deleteThreadEventSuffixInTransaction,
   listStoredConversationOutlineEventRows,
@@ -2505,6 +2515,473 @@ describe("events", () => {
       insertEvents(db, noopNotifier, [goalState(3), goalState(4)]);
 
       expect(latestSequence()).toEqual([4]);
+    });
+
+    it("lists latest state rows across multiple kinds with cache parity", () => {
+      const {
+        db,
+        thread,
+        goalState,
+        otherState,
+        latestSequence,
+        deleteSequences,
+      } = setupLatestState();
+      const read = () =>
+        listLatestThreadStateEventRowsByKinds(db, {
+          threadId: thread.id,
+          kinds: [
+            "other-plugin/widget",
+            "provider-codex/goal",
+            "other-plugin/widget",
+            "never-emitted/kind",
+          ],
+        }).map((row) => row.sequence);
+
+      expect(read()).toEqual([]);
+      insertEvents(db, noopNotifier, [goalState(1), otherState(2)]);
+      expect(read()).toEqual([1, 2]);
+      expect(read()).toEqual([1, 2]);
+
+      insertEvents(db, noopNotifier, [otherState(3), goalState(4)]);
+      expect(read()).toEqual([3, 4]);
+
+      deleteSequences([4]);
+      expect(read()).toEqual([1, 3]);
+
+      insertEvents(db, noopNotifier, [
+        {
+          threadId: thread.id,
+          sequence: 5,
+          type: "thread/goal/cleared",
+          ...threadEventFields,
+          data: JSON.stringify({}),
+        },
+        otherState(6),
+      ]);
+      expect(read()).toEqual([5, 5, 6]);
+      expect(latestSequence()).toEqual([5]);
+      expect(
+        listLatestThreadStateEventRowsByKinds(db, {
+          threadId: thread.id,
+          kinds: [],
+        }),
+      ).toEqual([]);
+    });
+
+    it("uses the cache inside read-only transactions and bypasses on writes or rollbacks", () => {
+      const queries: SlowDbQueryLogFields[] = [];
+      const db = createMigratedConnection({
+        slowQueryThresholdMs: 0,
+        slowQueryLogger: {
+          info(fields) {
+            queries.push(fields);
+          },
+        },
+      });
+      try {
+        const host = upsertHost(db, noopNotifier, { name: "tx-cache-host" });
+        const { project } = createProject(db, noopNotifier, {
+          name: "tx-cache-project",
+          source: { type: "local_path", hostId: host.id, path: "/tmp/tx" },
+        });
+        const thread = createThread(db, noopNotifier, {
+          createdByUserId: getOwnerUserId(db),
+          projectId: project.id,
+          providerId: "codex",
+        });
+        const makeState = (sequence: number, kind: string) => ({
+          threadId: thread.id,
+          sequence,
+          type: "thread/extensionState/updated" as const,
+          ...threadEventFields,
+          providerThreadId: "provider-thread-1",
+          data: JSON.stringify({ kind, payload: { seq: sequence } }),
+        });
+
+        insertEvents(db, noopNotifier, [
+          makeState(1, "provider-codex/goal"),
+          makeState(2, "provider/commands"),
+          ...Array.from({ length: 120 }, (_, i) =>
+            makeState(i + 3, "provider-codex/noise"),
+          ),
+        ]);
+
+        const kinds = [
+          "provider-codex/goal",
+          "provider/commands",
+          "never-set/kind",
+        ];
+
+        const coldRows = db.transaction(() =>
+          listLatestThreadStateEventRowsByKinds(db, {
+            threadId: thread.id,
+            kinds,
+          }),
+        );
+        expect(coldRows.map((row) => row.sequence)).toEqual([1, 2]);
+
+        queries.length = 0;
+        const warmRows = db.transaction((tx) =>
+          listLatestThreadStateEventRowsByKinds(tx, {
+            threadId: thread.id,
+            kinds,
+          }),
+        );
+        expect(warmRows.map((row) => row.sequence)).toEqual([1, 2]);
+        expect(
+          queries.some(
+            (q) =>
+              q.sql.includes("events_thread_state_thread_sequence_idx") &&
+              q.sql.includes('"sequence" > ?'),
+          ),
+        ).toBe(false);
+
+        const warmSingle = db.transaction(() =>
+          listLatestThreadStateEventRowsByThreadIds(db, {
+            threadIds: [thread.id],
+            kind: "provider-codex/goal",
+          }),
+        );
+        expect(warmSingle.map((row) => row.sequence)).toEqual([1]);
+
+        expect(() =>
+          db.transaction((tx) => {
+            expect(
+              listLatestThreadStateEventRowsByKinds(tx, {
+                threadId: thread.id,
+                kinds,
+              }).map((row) => row.sequence),
+            ).toEqual([1, 2]);
+
+            insertEvents(db, noopNotifier, [
+              makeState(123, "provider-codex/goal"),
+              makeState(124, "provider-codex/noise"),
+            ]);
+            expect(
+              listLatestThreadStateEventRowsByKinds(tx, {
+                threadId: thread.id,
+                kinds,
+              }).map((row) => row.sequence),
+            ).toEqual([2, 123]);
+
+            db.$client
+              .prepare(
+                "DELETE FROM events WHERE thread_id = ? AND sequence = ?",
+              )
+              .run(thread.id, 123);
+            expect(
+              listLatestThreadStateEventRowsByKinds(tx, {
+                threadId: thread.id,
+                kinds,
+              }).map((row) => row.sequence),
+            ).toEqual([1, 2]);
+
+            throw new Error("roll back");
+          }),
+        ).toThrow("roll back");
+
+        insertEvents(db, noopNotifier, [
+          makeState(123, "provider/commands"),
+          makeState(124, "provider-codex/goal"),
+        ]);
+        expect(
+          db
+            .transaction(() =>
+              listLatestThreadStateEventRowsByKinds(db, {
+                threadId: thread.id,
+                kinds,
+              }),
+            )
+            .map((row) => row.sequence),
+        ).toEqual([123, 124]);
+      } finally {
+        db.$client.close();
+      }
+    });
+
+    it("preserves snapshot isolation and invalidates cache on external data_version changes", () => {
+      const dir = mkdtempSync(join(tmpdir(), "bb-head-state-dv-"));
+      const dbPath = join(dir, "test.db");
+      const db1 = createConnection(dbPath);
+      const db2 = createConnection(dbPath);
+      try {
+        migrate(db1);
+        const host = upsertHost(db1, noopNotifier, { name: "dv-host" });
+        const { project } = createProject(db1, noopNotifier, {
+          name: "dv-project",
+          source: { type: "local_path", hostId: host.id, path: "/tmp/dv" },
+        });
+        const thread = createThread(db1, noopNotifier, {
+          createdByUserId: getOwnerUserId(db1),
+          projectId: project.id,
+          providerId: "codex",
+        });
+        const makeState = (sequence: number, kind: string) => ({
+          threadId: thread.id,
+          sequence,
+          type: "thread/extensionState/updated" as const,
+          ...threadEventFields,
+          providerThreadId: "provider-thread-1",
+          data: JSON.stringify({ kind, payload: { seq: sequence } }),
+        });
+
+        insertEvents(db1, noopNotifier, [
+          makeState(1, "provider-codex/goal"),
+          makeState(2, "provider-codex/noise"),
+        ]);
+
+        expect(
+          db1
+            .transaction(() =>
+              listLatestThreadStateEventRowsByKinds(db1, {
+                threadId: thread.id,
+                kinds: ["provider-codex/goal"],
+              }),
+            )
+            .map((row) => row.sequence),
+        ).toEqual([1]);
+
+        db1.transaction(() => {
+          expect(
+            listLatestThreadStateEventRowsByKinds(db1, {
+              threadId: thread.id,
+              kinds: ["provider-codex/goal"],
+            }).map((row) => row.sequence),
+          ).toEqual([1]);
+
+          db2.$client
+            .prepare(
+              "UPDATE events SET data = ? WHERE thread_id = ? AND sequence = ?",
+            )
+            .run(
+              JSON.stringify({
+                kind: "provider-codex/goal",
+                payload: { seq: 2, replaced: true },
+              }),
+              thread.id,
+              2,
+            );
+
+          expect(
+            listLatestThreadStateEventRowsByKinds(db1, {
+              threadId: thread.id,
+              kinds: ["provider-codex/goal"],
+            }).map((row) => row.sequence),
+          ).toEqual([1]);
+        });
+
+        expect(
+          db1
+            .transaction(() =>
+              listLatestThreadStateEventRowsByKinds(db1, {
+                threadId: thread.id,
+                kinds: ["provider-codex/goal"],
+              }),
+            )
+            .map((row) => row.sequence),
+        ).toEqual([2]);
+
+        db1.transaction(() => {
+          db2.$client
+            .prepare(
+              "UPDATE events SET data = ? WHERE thread_id = ? AND sequence = ?",
+            )
+            .run(
+              JSON.stringify({
+                kind: "provider-codex/noise",
+                payload: { seq: 2, reverted: true },
+              }),
+              thread.id,
+              2,
+            );
+
+          expect(
+            listLatestThreadStateEventRowsByKinds(db1, {
+              threadId: thread.id,
+              kinds: ["provider-codex/goal"],
+            }).map((row) => row.sequence),
+          ).toEqual([1]);
+        });
+
+        db1.transaction(() => {
+          insertEvents(db2, noopNotifier, [
+            makeState(3, "provider-codex/goal"),
+          ]);
+
+          expect(
+            listLatestThreadStateEventRowsByKinds(db1, {
+              threadId: thread.id,
+              kinds: ["provider-codex/goal"],
+            }).map((row) => row.sequence),
+          ).toEqual([3]);
+        });
+      } finally {
+        db1.$client.close();
+        db2.$client.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("recovers clean read-only snapshot tracking immediately after a rolled-back write or savepoint rollback", () => {
+      const queries: SlowDbQueryLogFields[] = [];
+      const db = createMigratedConnection({
+        slowQueryThresholdMs: 0,
+        slowQueryLogger: {
+          info(fields) {
+            queries.push(fields);
+          },
+        },
+      });
+      try {
+        const host = upsertHost(db, noopNotifier, { name: "sp-host" });
+        const { project } = createProject(db, noopNotifier, {
+          name: "sp-project",
+          source: { type: "local_path", hostId: host.id, path: "/tmp/sp" },
+        });
+        const thread = createThread(db, noopNotifier, {
+          createdByUserId: getOwnerUserId(db),
+          projectId: project.id,
+          providerId: "codex",
+        });
+        const makeState = (sequence: number, kind: string) => ({
+          threadId: thread.id,
+          sequence,
+          type: "thread/extensionState/updated" as const,
+          ...threadEventFields,
+          providerThreadId: "provider-thread-1",
+          data: JSON.stringify({ kind, payload: { seq: sequence } }),
+        });
+
+        insertEvents(db, noopNotifier, [
+          makeState(1, "provider-codex/goal"),
+          ...Array.from({ length: 40 }, (_, index) =>
+            makeState(index + 2, "provider-codex/noise"),
+          ),
+        ]);
+
+        const kinds = ["provider-codex/goal"];
+
+        expect(
+          db
+            .transaction((tx) => {
+              expect(isCleanReadOnlySnapshot(tx)).toBe(true);
+              return listLatestThreadStateEventRowsByKinds(tx, {
+                threadId: thread.id,
+                kinds,
+              });
+            })
+            .map((row) => row.sequence),
+        ).toEqual([1]);
+
+        expect(() =>
+          db.transaction((tx) => {
+            insertEvents(db, noopNotifier, [
+              makeState(42, "provider-codex/goal"),
+            ]);
+            expect(isCleanReadOnlySnapshot(tx)).toBe(false);
+            expect(
+              listLatestThreadStateEventRowsByKinds(tx, {
+                threadId: thread.id,
+                kinds,
+              }).map((row) => row.sequence),
+            ).toEqual([42]);
+            throw new Error("rollback write tx");
+          }),
+        ).toThrow("rollback write tx");
+
+        queries.length = 0;
+        expect(
+          db
+            .transaction((tx) => {
+              expect(isCleanReadOnlySnapshot(tx)).toBe(true);
+              expect(isCleanReadOnlySnapshot(db)).toBe(true);
+              return listLatestThreadStateEventRowsByKinds(tx, {
+                threadId: thread.id,
+                kinds,
+              });
+            })
+            .map((row) => row.sequence),
+        ).toEqual([1]);
+        expect(
+          queries.some(
+            (q) =>
+              q.sql.includes("events_thread_state_thread_sequence_idx") &&
+              q.sql.includes('"sequence" > ?'),
+          ),
+        ).toBe(false);
+
+        db.transaction((tx) => {
+          expect(isCleanReadOnlySnapshot(tx)).toBe(true);
+          expect(() =>
+            tx.transaction((nested) => {
+              insertEvents(db, noopNotifier, [
+                makeState(42, "provider-codex/goal"),
+              ]);
+              expect(isCleanReadOnlySnapshot(nested)).toBe(false);
+              throw new Error("rollback savepoint");
+            }),
+          ).toThrow("rollback savepoint");
+
+          expect(isCleanReadOnlySnapshot(tx)).toBe(false);
+          expect(isCleanReadOnlySnapshot(db)).toBe(false);
+          expect(
+            listLatestThreadStateEventRowsByKinds(tx, {
+              threadId: thread.id,
+              kinds,
+            }).map((row) => row.sequence),
+          ).toEqual([1]);
+        });
+
+        db.transaction((tx) => {
+          db.$client.exec("SAVEPOINT raw_sp");
+          insertEvents(db, noopNotifier, [
+            makeState(42, "provider-codex/goal"),
+          ]);
+          db.$client.exec("ROLLBACK TO SAVEPOINT raw_sp");
+          db.$client.exec("RELEASE SAVEPOINT raw_sp");
+          expect(isCleanReadOnlySnapshot(tx)).toBe(false);
+          expect(
+            listLatestThreadStateEventRowsByKinds(tx, {
+              threadId: thread.id,
+              kinds,
+            }).map((row) => row.sequence),
+          ).toEqual([1]);
+        });
+
+        db.$client.exec("BEGIN");
+        try {
+          insertEvents(db, noopNotifier, [
+            makeState(42, "provider-codex/goal"),
+          ]);
+          expect(isCleanReadOnlySnapshot(db)).toBe(false);
+          db.transaction((tx) => {
+            expect(isCleanReadOnlySnapshot(tx)).toBe(false);
+            expect(isCleanReadOnlySnapshot(db)).toBe(false);
+            expect(
+              listLatestThreadStateEventRowsByKinds(tx, {
+                threadId: thread.id,
+                kinds,
+              }).map((row) => row.sequence),
+            ).toEqual([42]);
+          });
+        } finally {
+          db.$client.exec("ROLLBACK");
+        }
+
+        expect(
+          db
+            .transaction((tx) => {
+              expect(isCleanReadOnlySnapshot(tx)).toBe(true);
+              return listLatestThreadStateEventRowsByKinds(tx, {
+                threadId: thread.id,
+                kinds,
+              });
+            })
+            .map((row) => row.sequence),
+        ).toEqual([1]);
+      } finally {
+        db.$client.close();
+      }
     });
   });
 
@@ -5070,6 +5547,207 @@ describe("timeline read-boundary output truncation", () => {
       threadId: thread.id,
     });
     expect(rows.at(-1)?.data).toBe(stored.at(-1)?.data);
+  });
+
+  it("matches exact truncation across all item kinds, non-truncatable rows, and legacy null item_kind rows", () => {
+    const { db, thread } = setup();
+    const big = "z".repeat(maxInlineOutputChars + 1_234);
+    const truncated = `${"z".repeat(maxInlineOutputChars)}\n\u2026[1,234 more characters truncated]`;
+    const bigArgs = "a".repeat(maxInlineOutputChars + 2_000);
+
+    const rowsToInsert = [
+      {
+        sequence: 1,
+        type: "item/completed" as const,
+        itemId: "cmd-over",
+        itemKind: "commandExecution" as const,
+        data: JSON.stringify({
+          item: {
+            type: "commandExecution",
+            id: "cmd-over",
+            command: "cat big",
+            cwd: "/tmp",
+            status: "completed",
+            approvalStatus: null,
+            aggregatedOutput: big,
+          },
+        }),
+      },
+      {
+        sequence: 2,
+        type: "item/completed" as const,
+        itemId: "tool-over",
+        itemKind: "toolCall" as const,
+        data: JSON.stringify({
+          item: {
+            type: "toolCall",
+            id: "tool-over",
+            tool: "read_file",
+            status: "completed",
+            result: big,
+          },
+        }),
+      },
+      {
+        sequence: 3,
+        type: "item/completed" as const,
+        itemId: "tool-write",
+        itemKind: "toolCall" as const,
+        data: JSON.stringify({
+          item: {
+            type: "toolCall",
+            id: "tool-write",
+            tool: "write_file",
+            status: "completed",
+            arguments: { content: bigArgs },
+            result: "ok",
+          },
+        }),
+      },
+      {
+        sequence: 4,
+        type: "item/completed" as const,
+        itemId: "fetch-over",
+        itemKind: "webFetch" as const,
+        data: JSON.stringify({
+          item: {
+            type: "webFetch",
+            id: "fetch-over",
+            url: "https://example.com",
+            prompt: null,
+            pattern: null,
+            resultText: big,
+          },
+        }),
+      },
+      {
+        sequence: 5,
+        type: "item/completed" as const,
+        itemId: "fc-big",
+        itemKind: "fileChange" as const,
+        data: JSON.stringify({
+          item: {
+            type: "fileChange",
+            id: "fc-big",
+            status: "completed",
+            approvalStatus: null,
+            changes: [{ path: "a.ts", kind: "update", diff: big }],
+          },
+        }),
+      },
+      {
+        sequence: 6,
+        type: "item/completed" as const,
+        itemId: "msg-big",
+        itemKind: "agentMessage" as const,
+        data: JSON.stringify({
+          item: {
+            type: "agentMessage",
+            id: "msg-big",
+            text: big,
+          },
+        }),
+      },
+      {
+        sequence: 7,
+        type: "system/manager/user_message" as const,
+        itemId: null,
+        itemKind: null,
+        data: JSON.stringify({ text: big }),
+      },
+      {
+        sequence: 8,
+        type: "item/completed" as const,
+        itemId: "legacy-cmd",
+        itemKind: null,
+        data: JSON.stringify({
+          item: {
+            type: "commandExecution",
+            id: "legacy-cmd",
+            command: "cat legacy",
+            cwd: "/tmp",
+            status: "completed",
+            approvalStatus: null,
+            aggregatedOutput: big,
+          },
+        }),
+      },
+      {
+        sequence: 9,
+        type: "item/completed" as const,
+        itemId: "legacy-msg",
+        itemKind: null,
+        data: JSON.stringify({
+          item: {
+            type: "agentMessage",
+            id: "legacy-msg",
+            text: big,
+          },
+        }),
+      },
+    ];
+
+    insertEvents(
+      db,
+      noopNotifier,
+      rowsToInsert.map((row) => ({
+        ...threadEventFields,
+        parentToolCallId: null,
+        threadId: thread.id,
+        ...row,
+      })),
+    );
+
+    const capped = listStoredTimelineWindowEventRows(db, {
+      maxInlineOutputChars,
+      sequenceStart: 0,
+      threadId: thread.id,
+    });
+    const stored = listStoredTimelineWindowEventRows(db, {
+      maxInlineOutputChars: null,
+      sequenceStart: 0,
+      threadId: thread.id,
+    });
+
+    const parse = (data: string) =>
+      JSON.parse(data) as { item?: Record<string, unknown> };
+
+    expect(parse(capped[0]!.data).item?.aggregatedOutput).toBe(truncated);
+    expect(parse(capped[1]!.data).item?.result).toBe(truncated);
+    expect(capped[2]!.data).toBe(stored[2]!.data);
+    expect(parse(capped[3]!.data).item?.resultText).toBe(truncated);
+    expect(capped[4]!.data).toBe(stored[4]!.data);
+    expect(capped[5]!.data).toBe(stored[5]!.data);
+    expect(capped[6]!.data).toBe(stored[6]!.data);
+    expect(parse(capped[7]!.data).item?.aggregatedOutput).toBe(truncated);
+    expect(capped[8]!.data).toBe(stored[8]!.data);
+
+    const totalTruncatedBytes = capped.reduce(
+      (sum, row) => sum + Buffer.byteLength(row.data, "utf8"),
+      0,
+    );
+    expect(
+      findStoredTimelineWindowByteBudgetFloor(db, {
+        maxDataBytes: totalTruncatedBytes,
+        maxInlineOutputChars,
+        sequenceStart: 0,
+        threadId: thread.id,
+      }),
+    ).toEqual({
+      eventDataBytes: totalTruncatedBytes,
+      kind: "fits",
+    });
+    expect(
+      findStoredTimelineWindowByteBudgetFloor(db, {
+        maxDataBytes: totalTruncatedBytes - 1,
+        maxInlineOutputChars,
+        sequenceStart: 0,
+        threadId: thread.id,
+      }),
+    ).toMatchObject({
+      kind: "floor",
+      sequenceStart: 2,
+    });
   });
 });
 

@@ -16,6 +16,7 @@ import {
   noopNotifier,
   upsertHost,
   getOwnerUserId,
+  type SlowDbQueryLogFields,
 } from "@bb/db";
 import { createMigratedConnection } from "@bb/db/testing";
 import type { DbConnection } from "@bb/db";
@@ -560,5 +561,66 @@ describe("readThreadHeadState", () => {
     expect(headState.pendingTodos).toBeNull();
     expect(headState.providerCommands).not.toBeNull();
     db.$client.close();
+  });
+
+  it("reuses the latest-thread-state cache across warm timeline-build transactions", () => {
+    const queries: SlowDbQueryLogFields[] = [];
+    const db = createMigratedConnection({
+      slowQueryThresholdMs: 0,
+      slowQueryLogger: {
+        info(fields) {
+          queries.push(fields);
+        },
+      },
+    });
+    try {
+      const host = upsertHost(db, noopNotifier, { name: "test-host" });
+      const { project } = createProject(db, noopNotifier, {
+        name: "test-project",
+        source: { type: "local_path", hostId: host.id, path: "/tmp/test" },
+      });
+      const thread = createThread(db, noopNotifier, {
+        createdByUserId: getOwnerUserId(db),
+        projectId: project.id,
+        providerId: "claude-code",
+        status: "active",
+      });
+      seedHeadState(db, thread);
+      for (let i = 0; i < 200; i += 1) {
+        insertExtensionState(db, thread, "provider-codex/noise", { tick: i });
+      }
+
+      const cold = buildThreadTimelineWithProfile(db, thread, {
+        ...baseOptions,
+        completedTurnDisplay: "collapse",
+        eventBudget: 50,
+      });
+
+      queries.length = 0;
+      const warm = buildThreadTimelineWithProfile(db, thread, {
+        ...baseOptions,
+        completedTurnDisplay: "collapse",
+        eventBudget: 50,
+      });
+
+      expect(warm.response.extensionStates).toEqual(
+        cold.response.extensionStates,
+      );
+      expect(warm.response.providerCommands).toEqual(
+        cold.response.providerCommands,
+      );
+      expect(warm.response.sessionOptions).toEqual(
+        cold.response.sessionOptions,
+      );
+      expect(
+        queries.some(
+          (query) =>
+            query.sql.includes("events_thread_state_thread_sequence_idx") &&
+            query.sql.includes('"sequence" > ?'),
+        ),
+      ).toBe(false);
+    } finally {
+      db.$client.close();
+    }
   });
 });

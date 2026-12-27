@@ -102,11 +102,29 @@ export function prepareCachedQueryVariant<TQuery>(
 }
 
 const rootConnections = new WeakMap<DbQueryConnection, DbConnection>();
+const totalChangesReaders = new WeakMap<DbConnection, () => number>();
+const transactionStartTotalChanges = new WeakMap<DbConnection, number | null>();
 
 export function rootConnectionOf(
   db: DbQueryConnection,
 ): DbConnection | undefined {
   return rootConnections.get(db);
+}
+
+export function isCleanReadOnlySnapshot(db: DbQueryConnection): boolean {
+  const root = rootConnectionOf(db);
+  if (root === undefined) return false;
+  if (!root.$client.inTransaction) return true;
+  const startTotalChanges = transactionStartTotalChanges.get(root);
+  const readTotalChanges = totalChangesReaders.get(root);
+  if (
+    startTotalChanges === undefined ||
+    startTotalChanges === null ||
+    readTotalChanges === undefined
+  ) {
+    return false;
+  }
+  return readTotalChanges() === startTotalChanges;
 }
 
 interface TransactionWorkState {
@@ -430,6 +448,10 @@ export function createConnection(
   sqlite.pragma(`cache_size = -${SQLITE_CACHE_SIZE_KIB}`);
   sqlite.pragma(`mmap_size = ${SQLITE_MMAP_SIZE_BYTES}`);
   sqlite.pragma(`busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
+  const readTotalChangesStatement = sqlite
+    .prepare<[], number>("SELECT total_changes()")
+    .pluck();
+  const readTotalChanges = (): number => readTotalChangesStatement.get() ?? 0;
   registerHostPathSqlFunctions(sqlite);
   instrumentSqliteClient(sqlite, options);
 
@@ -437,6 +459,8 @@ export function createConnection(
   const queries = new Map<(db: DbQueryConnection) => unknown, unknown>();
   compiledQueries.set(db, queries);
   rootConnections.set(db, db);
+  totalChangesReaders.set(db, readTotalChanges);
+  transactionStartTotalChanges.set(db, null);
   const originalTransaction = db.transaction.bind(db);
   const commitContext: CommitContext = { pending: undefined };
   commitContexts.set(db, commitContext);
@@ -473,12 +497,23 @@ export function createConnection(
     return result;
   }
   db.transaction = (work, config) =>
-    transactionCallbacks(() =>
-      originalTransaction((tx) => {
-        prepareTransaction(tx);
-        return work(tx);
-      }, config),
-    );
+    transactionCallbacks(() => {
+      const ownsTracking =
+        !sqlite.inTransaction && transactionStartTotalChanges.get(db) === null;
+      if (ownsTracking) {
+        transactionStartTotalChanges.set(db, readTotalChanges());
+      }
+      try {
+        return originalTransaction((tx) => {
+          prepareTransaction(tx);
+          return work(tx);
+        }, config);
+      } finally {
+        if (ownsTracking) {
+          transactionStartTotalChanges.set(db, null);
+        }
+      }
+    });
   const originalClose = sqlite.close.bind(sqlite);
   sqlite.close = () => {
     const result = originalClose();

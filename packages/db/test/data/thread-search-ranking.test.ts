@@ -7,6 +7,8 @@ import {
   archiveThread,
   createThread,
   searchThreadsWithPendingInteractionState,
+  THREAD_SEARCH_COUNTED_MATCHES_MAX,
+  THREAD_SEARCH_RARE_SEGMENT_MAX,
   upsertThreadSearchSegments,
 } from "../../src/data/threads.js";
 import { createMigratedConnection } from "../../src/testing.js";
@@ -106,6 +108,9 @@ const workspace: readonly FixtureThread[] = [
 
 const cases: readonly RankingCase[] = [
   { query: "moss plugins", group: "active", titleMatches: ["Moss plugins"] },
+  { query: "mos p", group: "active", titleMatches: ["Moss plugins"] },
+  { query: "m p", group: "active", titleMatches: ["Moss plugins"] },
+  { query: "plugins absentword", group: "active", titleMatches: [] },
   {
     query: "quick switcher",
     group: "active",
@@ -265,6 +270,344 @@ describe("thread search ranking evals", () => {
             ).toBe(true);
           }
         }
+      }
+    } finally {
+      db.$client.close();
+    }
+  });
+});
+
+describe("common multi-token search parity", () => {
+  it("keeps newer cross-segment title+body matches ahead of older single-segment matches when all tokens are common", () => {
+    const db = createMigratedConnection();
+    try {
+      const ownerId = getOwnerUserId(db);
+      const host = upsertHost(db, noopNotifier, { name: "parity-host" });
+      const { project } = createProject(db, noopNotifier, {
+        name: "parity-project",
+        source: { type: "local_path", hostId: host.id, path: "/tmp/parity" },
+      });
+      const setUpdatedAt = db.$client.prepare(
+        "UPDATE threads SET updated_at = ? WHERE id = ?",
+      );
+
+      const noiseThreads = Array.from({ length: 12 }, (_, index) =>
+        createThread(db, noopNotifier, {
+          createdByUserId: ownerId,
+          projectId: project.id,
+          providerId: "codex",
+          title: `Noise ${index}`,
+        }),
+      );
+      const fillerTokens = [
+        "server",
+        "stall",
+        "event",
+        "loop",
+        "query",
+        "thread",
+      ];
+      const noiseCount = THREAD_SEARCH_RARE_SEGMENT_MAX + 50;
+      const noiseSegments: Parameters<
+        typeof upsertThreadSearchSegments
+      >[1]["segments"][number][] = [];
+      for (let i = 0; i < noiseCount; i += 1) {
+        const target = noiseThreads[i % noiseThreads.length]!;
+        const omitted = i % fillerTokens.length;
+        const text = fillerTokens
+          .filter((_, idx) => idx !== omitted)
+          .join(" ");
+        noiseSegments.push({
+          threadId: target.id,
+          sourceKind: "assistant_message",
+          sourceKey: `noise:${i}`,
+          sourceSeq: i + 1,
+          text: `${text} filler ${i}`,
+        });
+      }
+      upsertThreadSearchSegments(db, { segments: noiseSegments });
+      for (let i = 0; i < noiseThreads.length; i += 1) {
+        setUpdatedAt.run(10 + i, noiseThreads[i]!.id);
+      }
+
+      const fullTitleThread = createThread(db, noopNotifier, {
+        createdByUserId: ownerId,
+        projectId: project.id,
+        providerId: "codex",
+        title: "server stall event loop query thread title",
+      });
+      setUpdatedAt.run(50, fullTitleThread.id);
+
+      const olderSingleSegThread = createThread(db, noopNotifier, {
+        createdByUserId: ownerId,
+        projectId: project.id,
+        providerId: "codex",
+        title: "Older single segment",
+      });
+      upsertThreadSearchSegments(db, {
+        segments: [
+          {
+            threadId: olderSingleSegThread.id,
+            sourceKind: "user_message",
+            sourceKey: "event:1",
+            sourceSeq: 1,
+            text: "server stall event loop query thread in one message",
+          },
+        ],
+      });
+      setUpdatedAt.run(100, olderSingleSegThread.id);
+
+      const newerCrossSegThread = createThread(db, noopNotifier, {
+        createdByUserId: ownerId,
+        projectId: project.id,
+        providerId: "codex",
+        title: "server stall investigation",
+      });
+      upsertThreadSearchSegments(db, {
+        segments: [
+          {
+            threadId: newerCrossSegThread.id,
+            sourceKind: "user_message",
+            sourceKey: "event:1",
+            sourceSeq: 1,
+            text: "event loop blocked during request",
+          },
+          {
+            threadId: newerCrossSegThread.id,
+            sourceKind: "assistant_message",
+            sourceKey: "event:2",
+            sourceSeq: 2,
+            text: "slow query on main thread",
+          },
+        ],
+      });
+      setUpdatedAt.run(200, newerCrossSegThread.id);
+
+      const archivedCrossSegThread = createThread(db, noopNotifier, {
+        createdByUserId: ownerId,
+        projectId: project.id,
+        providerId: "codex",
+        title: null,
+        titleFallback: "server stall event loop query thread fallback",
+      });
+      archiveThread(db, noopNotifier, archivedCrossSegThread.id);
+      setUpdatedAt.run(150, archivedCrossSegThread.id);
+
+      const results = searchThreadsWithPendingInteractionState(db, {
+        query: "server stall event loop query thread",
+        limitPerGroup: 3,
+      });
+
+      expect(results.active.results.map((r) => r.thread.id)).toEqual([
+        fullTitleThread.id,
+        newerCrossSegThread.id,
+        olderSingleSegThread.id,
+      ]);
+      expect(results.active.total).toBe(3);
+      expect(results.archived.results.map((r) => r.thread.id)).toEqual([
+        archivedCrossSegThread.id,
+      ]);
+      expect(results.archived.total).toBe(1);
+    } finally {
+      db.$client.close();
+    }
+  });
+
+  it("matches the oracle across broad common, uniform intersect, title-rich AND, and unicode fallback paths", () => {
+    const db = createMigratedConnection();
+    try {
+      const ownerId = getOwnerUserId(db);
+      const host = upsertHost(db, noopNotifier, { name: "oracle-host" });
+      const { project } = createProject(db, noopNotifier, {
+        name: "oracle-project",
+        source: { type: "local_path", hostId: host.id, path: "/tmp/oracle" },
+      });
+
+      const insThread = db.$client.prepare(`
+        INSERT INTO threads (
+          id, project_id, provider_id, title, title_fallback, status, visibility,
+          created_by_user_id, latest_attention_at, created_at, updated_at, archived_at
+        ) VALUES (?, ?, 'codex', ?, ?, 'idle', 'visible', ?, ?, ?, ?, ?)
+      `);
+      const insSeg = db.$client.prepare(`
+        INSERT INTO thread_search_segments (
+          id, thread_id, source_kind, source_key, source_seq, text, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+
+      interface Seeded {
+        id: string;
+        archived: boolean;
+        updatedAt: number;
+        title: string | null;
+        titleFallback: string | null;
+        segments: Array<{
+          sourceKind: "title" | "title_fallback" | "user_message" | "assistant_message";
+          sourceSeq: number | null;
+          text: string;
+        }>;
+      }
+
+      const seeded: Seeded[] = [];
+      db.$client.transaction(() => {
+        let segCounter = 0;
+        for (let i = 0; i < 360; i += 1) {
+          const id = `thr_oracle_${String(i).padStart(4, "0")}`;
+          const archived = i % 2 === 1;
+          const updatedAt = 10_000 + i;
+          const isTitleRich = i < 240;
+          const isUnicodeThread = i === 355;
+          const isCrossSeg = i === 350 || i === 351;
+          const isFallbackTitle = i === 352;
+          const title = isFallbackTitle
+            ? null
+            : isTitleRich
+              ? `commonalpha commonbeta rich ${i}`
+              : isCrossSeg
+                ? `commonalpha only ${i}`
+                : isUnicodeThread
+                  ? `Café commonalpha commonbeta`
+                  : `plain ${i}`;
+          const titleFallback = isFallbackTitle
+            ? `commonalpha commonbeta fallback ${i}`
+            : null;
+          insThread.run(
+            id,
+            project.id,
+            title,
+            titleFallback,
+            ownerId,
+            updatedAt,
+            updatedAt,
+            updatedAt,
+            archived ? updatedAt : null,
+          );
+          const segments: Seeded["segments"] = [];
+          if (title !== null) {
+            insSeg.run(
+              `sg_${segCounter++}`,
+              id,
+              "title",
+              "title",
+              null,
+              title,
+              updatedAt,
+              updatedAt,
+            );
+            segments.push({ sourceKind: "title", sourceSeq: null, text: title });
+          }
+          if (titleFallback !== null) {
+            insSeg.run(
+              `sg_${segCounter++}`,
+              id,
+              "title_fallback",
+              "title_fallback",
+              null,
+              titleFallback,
+              updatedAt,
+              updatedAt,
+            );
+            segments.push({
+              sourceKind: "title_fallback",
+              sourceSeq: null,
+              text: titleFallback,
+            });
+          }
+
+          for (let s = 1; s <= 12; s += 1) {
+            let text = `filler ${s}`;
+            if (isTitleRich) {
+              text = `commonalpha commonbeta body ${s}`;
+            } else if (isCrossSeg && s === 3) {
+              text = `commonbeta message ${s}`;
+            } else if (i < 350) {
+              text =
+                s % 2 === 0
+                  ? `commonalpha commonomega ${s}`
+                  : `commonbeta commonomega ${s}`;
+            }
+            const sourceKind =
+              s % 2 === 0 ? "assistant_message" : "user_message";
+            insSeg.run(
+              `sg_${segCounter++}`,
+              id,
+              sourceKind,
+              `event:${s}`,
+              s,
+              text,
+              updatedAt,
+              updatedAt,
+            );
+            segments.push({ sourceKind, sourceSeq: s, text });
+          }
+          seeded.push({
+            id,
+            archived,
+            updatedAt,
+            title,
+            titleFallback,
+            segments,
+          });
+        }
+      })();
+
+      const runOracle = (query: string, limitPerGroup: number) => {
+        const expectedFor = (archived: boolean) => {
+          const matched = seeded
+            .filter(
+              (item) =>
+                item.archived === archived &&
+                hasEveryWord(
+                  item.segments.map((s) => s.text),
+                  query,
+                ),
+            )
+            .map((item) => {
+              const allowFallback = (item.title ?? "") === "";
+              const titleMatch = item.segments.some(
+                (s) =>
+                  (s.sourceKind === "title" ||
+                    (s.sourceKind === "title_fallback" && allowFallback)) &&
+                  hasEveryWord([s.text], query),
+              )
+                ? 1
+                : 0;
+              return { ...item, titleMatch };
+            })
+            .sort(
+              (a, b) =>
+                b.titleMatch - a.titleMatch ||
+                b.updatedAt - a.updatedAt ||
+                (b.id > a.id ? 1 : b.id < a.id ? -1 : 0),
+            );
+          return {
+            ids: matched.slice(0, limitPerGroup).map((item) => item.id),
+            total: Math.min(matched.length, THREAD_SEARCH_COUNTED_MATCHES_MAX),
+            totalCapped: matched.length > THREAD_SEARCH_COUNTED_MATCHES_MAX,
+          };
+        };
+
+        const actual = searchThreadsWithPendingInteractionState(db, {
+          query,
+          limitPerGroup,
+        });
+        for (const [groupKey, archived] of [
+          ["active", false],
+          ["archived", true],
+        ] as const) {
+          const exp = expectedFor(archived);
+          expect(actual[groupKey].results.map((r) => r.thread.id)).toEqual(
+            exp.ids,
+          );
+          expect(actual[groupKey].total).toBe(exp.total);
+          expect(actual[groupKey].totalCapped).toBe(exp.totalCapped);
+        }
+      };
+
+      for (const limitPerGroup of [1, 5, 20]) {
+        runOracle("commonalpha commonbeta", limitPerGroup);
+        runOracle("commonalpha commonbeta commonomega", limitPerGroup);
+        runOracle("cafe commonalpha commonbeta", limitPerGroup);
       }
     } finally {
       db.$client.close();
