@@ -1,4 +1,4 @@
-import type { JsonValue } from "@get-bb/plugin-sdk";
+import type { JsonValue } from "@get-bb/plugin/ui";
 import type { JsonObject } from "@get-bb/plugin-sdk/provider-bridge";
 import { fetchChatGpt, isCloudflareChallenge } from "./chatgpt-fetch.js";
 import type {
@@ -598,10 +598,12 @@ async function readResponseTextFromSse(
         throw codexResponseTooLargeError();
       }
 
-      buffer += decoder.decode(chunk.value, { stream: true });
+      const text = decoder.decode(chunk.value, { stream: true });
+      buffer += text;
       if (buffer.length > args.maxEventChars) {
         throw codexResponseTooLargeError();
       }
+      if (!text.includes("\n")) continue;
 
       let index = buffer.indexOf("\n\n");
       while (index !== -1) {

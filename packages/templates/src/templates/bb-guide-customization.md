@@ -232,6 +232,12 @@ connect over the first one that answers, and adds Settings → Devices, where
 sign in with a pairing code; see Server access and Sign in other devices in
 `bb guide machines`. It defaults on for early adopters. Turning it off, or on
 again, also turns Require sign-in off.
+`reasoningSlider` shows a stepped control in the model picker for ordered
+reasoning levels. Click the level name for the full list. A separate mode
+button (such as ∞ for Persistent) selects that level instead of the slider
+value; click again to restore the previous effort. Try it with
+`bb settings experiment reasoningSlider on` or
+`system.updateExperiments({ reasoningSlider: true })` in the SDK.
 `pluginUpdates` lists plugin updates on Settings → Updates with Update and
 Update all, and counts them in the sidebar updates badge; see `bb guide plugins`.
 `inlineVisEmbedAssets` embeds the images, media, scripts and stylesheets an
@@ -385,7 +391,7 @@ Every surface only one plugin can draw follows the same rule, bb's own
 plugins included: your pick wins while its plugin is enabled, otherwise
 Automatic uses the first plugin you installed (by plugin id), then bb's own
 (bundled or from bb's official marketplace), then bb's built-in view. Besides the thread list, navigation and composer
-keys, the picks are `diff.provider`, `sourceCode.provider` and
+keys, the picks are `diff.provider`, `sourceCode.provider`, `terminal.provider` and
 `threadHeader.titleProvider` (each also takes `__builtin__` for bb's own), and
 the JSON maps `fileOpener.byExtension`, `fileOpener.byFilename` (for files
 an opener claims by whole name, such as `dockerfile` or `.env`),

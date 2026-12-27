@@ -6,6 +6,7 @@ export interface PluginHookRegistration<K extends PluginHookName> {
   pluginId: string;
   experimental_enforcement?: "strict";
   handler: PluginHookHandler<K>;
+  detached?(): boolean;
 }
 
 /** What one wrapped hook invocation returned, or why it did not. */

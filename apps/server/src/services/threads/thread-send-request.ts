@@ -10,9 +10,9 @@ import type {
 import { ApiError } from "../../errors.js";
 import type { LoggedPendingInteractionWorkSessionDeps } from "../../types.js";
 import { assertThreadCanCompact, attemptDispatch } from "./dispatch-attempt.js";
-import { requireThreadCommandEnvironment } from "./thread-command-environment.js";
 import { assertThreadHostAcceptsWork } from "./thread-host-admission.js";
 import { runWithTurnTrace } from "../system/turn-trace.js";
+import { clearThreadContextOnRequest } from "./thread-context-clear.js";
 import { assertProviderAcceptsPromptActions } from "../providers/provider-plan-command.js";
 
 interface AcceptThreadSendRequestArgs {
@@ -33,13 +33,16 @@ export async function acceptThreadSendRequest(
   const { compactFirst, ...request } = args.payload;
   if (isStandaloneBuiltinClearCommand(request.input)) {
     if (compactFirst) throwInvalidCompactFirst("cannot clear the context");
-    const environment = await requireThreadCommandEnvironment(deps, {
-      thread: args.thread,
-    });
     const outcome = await attemptDispatch(deps, {
       thread: args.thread,
       payload: request,
-      source: { kind: "operation", environment },
+      source: {
+        kind: "operation",
+        dispatch: async () => {
+          await clearThreadContextOnRequest(deps, args.thread);
+          return null;
+        },
+      },
       queuePayload: { kind: "inline" },
       pluginSubmission: null,
       systemNotice: null,

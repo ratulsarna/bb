@@ -24,6 +24,7 @@ import type {
   PluginSettingsSectionRegistration,
   PluginSidebarFooterActionRegistration,
   PluginSourceCodeRendererRegistration,
+  ExperimentalTerminalRendererRegistration,
   ExperimentalThreadContextSegmentRegistration,
   ExperimentalThreadInfoRowRegistration,
   ExperimentalThreadRowMetadataRegistration,
@@ -39,6 +40,7 @@ import type {
   PluginTimelineRendererRegistration,
 } from "@get-bb/plugin-sdk";
 import {
+  type CollectedAppSlot,
   type CollectedPluginCommandRegistration,
   type CollectedPluginMessageActionRegistration,
   type LegacyThreadPanelActionRegistration,
@@ -74,6 +76,8 @@ const coreThreadInfoSections = collectCoreContributionSlots(
 );
 
 export interface PluginRegistrationSet {
+  appContext?: object;
+  appSlots?: readonly CollectedAppSlot[];
   homepageSections: readonly PluginHomepageSectionRegistration[];
   settingsSections: readonly PluginSettingsSectionRegistration[];
   appOverlays?: readonly ExperimentalAppOverlayRegistration[];
@@ -104,6 +108,7 @@ export interface PluginRegistrationSet {
   browserToolbarActions?: readonly ExperimentalPluginBrowserToolbarActionRegistration[];
   fileOpeners: readonly CollectedFileOpenerRegistration[];
   sourceCodeRenderers?: readonly PluginSourceCodeRendererRegistration[];
+  terminalRenderers?: readonly ExperimentalTerminalRendererRegistration[];
   diffRenderers?: readonly PluginDiffRendererRegistration[];
   composers?: readonly ExperimentalComposerRegistration[];
   messageDirectives: readonly PluginMessageDirectiveRegistration[];
@@ -142,12 +147,21 @@ export type PluginNavTabSlot = Extract<
   PluginTabSlot,
   { context: { kind: "nav-panel" } }
 >;
+export type PluginAnyPanelTabSlot = Extract<
+  PluginTabSlot,
+  { context: { kind: "panel" } }
+>;
 export type PluginThreadFixedTabSlot = Extract<
   PluginThreadTabSlot,
   { availability: "fixed" }
 >;
 export function isThreadTab(tab: PluginTabSlot): tab is PluginThreadTabSlot {
   return tab.context.kind === "thread";
+}
+export function isAnyPanelTab(
+  tab: PluginTabSlot,
+): tab is PluginAnyPanelTabSlot {
+  return tab.context.kind === "panel";
 }
 export function isNavTab(tab: PluginTabSlot): tab is PluginNavTabSlot {
   return tab.context.kind === "nav-panel";
@@ -193,6 +207,9 @@ export interface PluginFileOpenerSlot
   extends CollectedFileOpenerRegistration, PluginSlotBase {}
 export interface PluginSourceCodeRendererSlot
   extends PluginSourceCodeRendererRegistration, PluginSlotBase {}
+
+export interface PluginTerminalRendererSlot
+  extends ExperimentalTerminalRendererRegistration, PluginSlotBase {}
 export interface PluginDiffRendererSlot
   extends PluginDiffRendererRegistration, PluginSlotBase {}
 export interface PluginComposerSlot
@@ -218,6 +235,7 @@ export interface PluginMachineProviderInputsSlot
   extends PluginMachineProviderInputsRegistration, PluginSlotBase {}
 
 export interface PluginSlotSnapshot {
+  appSlots: readonly (CollectedAppSlot & PluginSlotBase)[];
   homepageSections: readonly PluginHomepageSectionSlot[];
   settingsSections: readonly PluginSettingsSectionSlot[];
   appOverlays: readonly ExperimentalAppOverlaySlot[];
@@ -244,6 +262,7 @@ export interface PluginSlotSnapshot {
   browserToolbarActions: readonly PluginBrowserToolbarActionSlot[];
   fileOpeners: readonly PluginFileOpenerSlot[];
   sourceCodeRenderers: readonly PluginSourceCodeRendererSlot[];
+  terminalRenderers: readonly PluginTerminalRendererSlot[];
   diffRenderers: readonly PluginDiffRendererSlot[];
   composers: readonly PluginComposerSlot[];
   messageDirectives: readonly PluginMessageDirectiveSlot[];
@@ -259,6 +278,7 @@ export interface PluginSlotSnapshot {
 }
 
 export const EMPTY_PLUGIN_SLOT_SNAPSHOT: PluginSlotSnapshot = {
+  appSlots: [],
   homepageSections: [],
   settingsSections: [],
   appOverlays: [],
@@ -285,6 +305,7 @@ export const EMPTY_PLUGIN_SLOT_SNAPSHOT: PluginSlotSnapshot = {
   browserToolbarActions: [],
   fileOpeners: [],
   sourceCodeRenderers: [],
+  terminalRenderers: [],
   diffRenderers: [],
   composers: [],
   messageDirectives: [],
@@ -308,6 +329,7 @@ export type PluginSlotKind = keyof PluginSlotSnapshot;
 type SlotKind = PluginSlotKind;
 
 const SLOT_KINDS: readonly SlotKind[] = [
+  "appSlots",
   "homepageSections",
   "settingsSections",
   "appOverlays",
@@ -334,6 +356,7 @@ const SLOT_KINDS: readonly SlotKind[] = [
   "browserToolbarActions",
   "fileOpeners",
   "sourceCodeRenderers",
+  "terminalRenderers",
   "diffRenderers",
   "composers",
   "messageDirectives",
@@ -436,6 +459,7 @@ function flattenRegistrations(
     ),
   ];
   return {
+    appSlots: stamp(set.appSlots),
     homepageSections: stamp(set.homepageSections),
     settingsSections: stamp(set.settingsSections),
     appOverlays: stamp(set.appOverlays),
@@ -471,6 +495,7 @@ function flattenRegistrations(
     browserToolbarActions: stamp(set.browserToolbarActions),
     fileOpeners: stamp(set.fileOpeners),
     sourceCodeRenderers: stamp(set.sourceCodeRenderers),
+    terminalRenderers: stamp(set.terminalRenderers),
     diffRenderers: stamp(set.diffRenderers),
     composers: stamp(set.composers),
     messageDirectives: stamp(set.messageDirectives),
@@ -680,6 +705,10 @@ export function beginPluginSlotBatch(options: {
 
 export function flushPluginSlotChanges(): void {
   flushChange();
+}
+
+export function getPluginAppContext(pluginId: string) {
+  return registrationsByPluginId.get(pluginId)?.appContext;
 }
 
 export function setPluginSlotRegistrations(

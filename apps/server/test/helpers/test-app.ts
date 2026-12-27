@@ -1,3 +1,5 @@
+import { createPromptHistory } from "../../src/services/prompt-history.js";
+import { createTestPromptHistory } from "./prompt-history.js";
 import { installDefaultEnvironmentProviders } from "./environment-provider.js";
 import { registerTestHarnessWarmup } from "./test-harness-warmup.js";
 import {
@@ -40,7 +42,7 @@ import { SkillTreeRegistry } from "../../src/services/skills/injected-skills.js"
 import { PluginHostArtifactRegistry } from "../../src/services/plugins/plugin-host-artifact-registry.js";
 import { createProjectSkillIndexCache } from "../../src/services/skills/skill-listing.js";
 import { createProviderLiveCommandsCache } from "../../src/services/providers/provider-live-commands.js";
-import { createAiServiceRegistry } from "../../src/services/ai/ai-service-registry.js";
+import { createTestAiServices } from "./ai-services.js";
 import {
   createAppUpdateService,
   type AppUpdateService,
@@ -54,7 +56,10 @@ import {
 import { createAppVersionService } from "../../src/services/system/app-version.js";
 import { createBbAppManagedConfigReloader } from "../../src/services/system/bb-app-managed-config.js";
 import { createNoopTelemetryService } from "../../src/services/system/telemetry.js";
-import { TerminalSessionLifecycle } from "../../src/services/terminals/terminal-session-lifecycle.js";
+import { createTestAgentSkills } from "./agent-skills.js";
+import { createTestSkillRegistry } from "./skill-registry.js";
+import { createTestTerminalSessions } from "./terminals.js";
+import { TerminalShells } from "../../src/services/terminals/terminal-shells.js";
 import { createLifecycleDedupers } from "../../src/lifecycle-dedupers.js";
 import type { ServerAppDeps, ServerRuntimeConfig } from "../../src/types.js";
 import {
@@ -89,6 +94,8 @@ export interface TestAppHarness {
 export interface RunningTestServer extends TestAppHarness {
   baseUrl: string;
   localAuthorization: string;
+  /** Stop listening and shut the app down, keeping its data directory and database for a restart. */
+  stop(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -116,6 +123,8 @@ export type TestAppHarnessConfigOverrides = Partial<ServerRuntimeConfig> & {
   skillIndexClock?: () => number;
   liveCommandsClock?: () => number;
   seedFirstPartyProviders?: boolean;
+  /** Off for a test that starts the Prompt history plugin itself. */
+  rememberPrompts?: boolean;
   restartOn?: { dataDir: string; db: DbConnection };
   deferProviderRegistrations?: boolean;
   logSink?: (line: string) => void;
@@ -195,6 +204,7 @@ export async function createTestAppHarness(
     skillIndexClock,
     liveCommandsClock,
     seedFirstPartyProviders = true,
+    rememberPrompts = true,
     restartOn,
     deferProviderRegistrations = false,
     logSink,
@@ -283,16 +293,21 @@ export async function createTestAppHarness(
     appUrl: "https://bb.example.test",
     ...configOverrides,
   };
-  const terminalSessions = new TerminalSessionLifecycle({
+  const terminalShells = new TerminalShells({
     attachTimeoutMs: terminalAttachTimeoutMs,
-    ...(terminalCloseTimeoutMs === undefined
-      ? {}
-      : { closeTimeoutMs: terminalCloseTimeoutMs }),
     config,
     db,
     hub,
-    logger,
     openTimeoutMs: terminalOpenTimeoutMs,
+  });
+  const terminalSessions = createTestTerminalSessions({
+    ...(terminalCloseTimeoutMs === undefined
+      ? {}
+      : { closeTimeoutMs: terminalCloseTimeoutMs }),
+    db,
+    hub,
+    logger,
+    shells: terminalShells,
   });
   const bbAppManagedConfig = await createBbAppManagedConfigReloader({
     config,
@@ -300,8 +315,11 @@ export async function createTestAppHarness(
     logger,
   });
   const telemetry = createNoopTelemetryService();
+  const agentSkills = createTestAgentSkills(logger);
   const skillTreeRegistry = new SkillTreeRegistry();
-  const aiServices = createAiServiceRegistry();
+  const aiServices = createTestAiServices(() =>
+    hub.notifySystem(["config-changed"]),
+  );
   const pendingInteractions = new PendingInteractionLifecycle({
     config,
     db,
@@ -313,6 +331,7 @@ export async function createTestAppHarness(
     providerRegistry,
     pluginHostArtifacts,
     aiServices,
+    agentSkills,
     skillTreeRegistry,
     telemetry,
     terminalSessions,
@@ -357,6 +376,7 @@ export async function createTestAppHarness(
           pendingInteractions,
           pluginHostArtifacts,
           providerRegistry,
+          agentSkills,
           skillTreeRegistry,
           telemetry,
           terminalSessions,
@@ -411,9 +431,15 @@ export async function createTestAppHarness(
       liveCommandsClock === undefined ? {} : { now: liveCommandsClock },
     ),
     aiServices,
+    agentSkills,
     skillTreeRegistry,
     telemetry,
+    skillRegistry: createTestSkillRegistry(),
+    promptHistory: rememberPrompts
+      ? createTestPromptHistory(db)
+      : createPromptHistory(),
     terminalSessions,
+    terminalShells,
     watchInterests,
     sharedPorts,
     walCheckpointer,
@@ -487,16 +513,17 @@ export async function withTestHarness<T>(
 registerTestHarnessWarmup(() => withTestHarness(async () => undefined));
 
 export async function startTestServer(
-  overrides: TestAppHarnessConfigOverrides = {},
+  overrides: TestAppHarnessConfigOverrides & { listenPort?: number } = {},
 ): Promise<RunningTestServer> {
-  const harness = await createTestAppHarness(overrides);
+  const { listenPort = 0, ...harnessOverrides } = overrides;
+  const harness = await createTestAppHarness(harnessOverrides);
   let addressInfo: AddressInfo | null = null;
   const { app, closeWebSockets, injectWebSocket, pluginService, serverMove } =
     createApp(harness.deps);
   const server = serve(
     {
       hostname: TEST_SERVER_HOST,
-      port: 0,
+      port: listenPort,
       fetch: app.fetch,
     },
     (info) => {
@@ -510,6 +537,23 @@ export async function startTestServer(
   }
   const resolvedAddress: AddressInfo = addressInfo;
   harness.config.serverPort = resolvedAddress.port;
+  async function stopListening(dropConnections: boolean): Promise<void> {
+    const closeServer = new Promise<void>((resolve, reject) => {
+      server.close((error) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        resolve();
+      });
+    });
+    if (dropConnections && "closeAllConnections" in server) {
+      server.closeAllConnections();
+    }
+    await closeWebSockets();
+    await closeServer;
+    await pluginService.stop();
+  }
 
   return {
     ...harness,
@@ -518,19 +562,12 @@ export async function startTestServer(
     serverMove,
     baseUrl: `http://${TEST_SERVER_HOST}:${resolvedAddress.port}`,
     localAuthorization: await localAuthorization(harness.config.dataDir),
+    async stop(): Promise<void> {
+      await stopListening(true);
+      await harness.shutdown();
+    },
     async close(): Promise<void> {
-      const closeServer = new Promise<void>((resolve, reject) => {
-        server.close((error) => {
-          if (error) {
-            reject(error);
-            return;
-          }
-          resolve();
-        });
-      });
-      await closeWebSockets();
-      await closeServer;
-      await pluginService.stop();
+      await stopListening(false);
       await harness.cleanup();
     },
   };

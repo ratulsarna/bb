@@ -53,7 +53,7 @@ describe("the size at which a thread at rest is compacted", () => {
     expect(idleTokensOf(undefined)).toBe(IDLE_TOKENS);
     expect(idleTokensOf(-1)).toBe(IDLE_TOKENS);
     expect(idleTokensOf("many")).toBe(IDLE_TOKENS);
-    const check = idleCompactionSettings.idleCompactTokens.experimental_schema;
+    const check = idleCompactionSettings.idleCompactTokens.schema;
     expect(check.safeParse(0).success).toBe(true);
     expect(check.safeParse(-5).success).toBe(false);
     expect(check.safeParse(1.5).success).toBe(false);
@@ -285,6 +285,7 @@ function startServer(
       callTool: () => Promise.reject(new Error("not called here")),
       modelsChanged: () => {},
       readAttachment: () => Promise.reject(new Error("no attachments")),
+      writeAttachment: () => Promise.reject(new Error("no attachments")),
     },
     log,
     presenters: new Map(),

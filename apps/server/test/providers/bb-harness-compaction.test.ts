@@ -17,9 +17,11 @@ import { textInput } from "../helpers/prompt-input.js";
 import {
   api,
   completedTurns,
+  contextClears,
   createServerPlacedThread,
   getThread,
   send,
+  sendClearCommand,
   storedRows,
   timelineText,
   waitFor,
@@ -277,6 +279,40 @@ describe("bb harness: compacting a thread at rest and on request", () => {
       expect(rowsOf(threadId, "thread/compacted")).toHaveLength(1);
     });
   }
+
+  it("gates server-side context clears on strict admission without requiring a host", async () => {
+    await boot({ idleAfterMs: 60_000 });
+    const threadId = await talked(1);
+    let admit = false;
+    installAdmissionHooks([
+      {
+        pluginId: "capacity",
+        experimental_enforcement: "strict",
+        handler: () =>
+          admit
+            ? { action: "proceed" }
+            : { action: "wait", reason: "Capacity" },
+      },
+    ]);
+    try {
+      const refused = await harness.app.request(
+        `/api/v1/threads/${threadId}/context/clear`,
+        { method: "POST" },
+      );
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ code: "dispatch_rejected" });
+      expect(contextClears(harness, threadId)).toBe(0);
+      admit = true;
+      await expect(sendClearCommand(harness, threadId)).resolves.toMatchObject({
+        delivery: "sent",
+        messageSequence: null,
+      });
+      expect(contextClears(harness, threadId)).toBe(1);
+      expect(rowsOf(threadId, "client/turn/requested")).toHaveLength(1);
+    } finally {
+      setPluginHookProvider(undefined);
+    }
+  });
 
   it("on request: POST /threads/:id/compact is a turn of its own with bb's compaction notice, and the thread goes on from the summary", async () => {
     await boot({ idleAfterMs: 60_000 });

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { recordStatementExecutions } from "../../helpers/statement-executions.js";
 import {
   THREAD_CONTEXT_CLEAR_OPERATION,
@@ -12,8 +12,10 @@ import {
   getLatestThreadSequence,
   getOwnerUserId,
 } from "@bb/db";
+import * as threadData from "../../../src/services/threads/thread-data.js";
 import {
   buildThreadConversationOutline,
+  getThreadMessage,
   loadThreadConversationOutline,
 } from "../../../src/services/threads/timeline.js";
 import {
@@ -242,6 +244,34 @@ function countSelectedEventRows(
 }
 
 describe("incremental conversation outlines", () => {
+  it("omits system notices from the whole-thread outline but keeps replies", () => {
+    withTestThread((testThread) => {
+      const notice = request("creq_abcdefghij");
+      appendRows(testThread, [
+        request("creq_aaaaaaaaaa"),
+        started("prompt"),
+        accepted("creq_aaaaaaaaaa", "prompt"),
+        completed("prompt"),
+        {
+          ...notice,
+          data: {
+            ...notice.data,
+            initiator: "system",
+            systemMessageKind: "child-completed",
+            input: [{ type: "text", text: "Worker finished" }],
+          },
+        },
+        started("update"),
+        accepted("creq_abcdefghij", "update"),
+        message("update", "Review ready"),
+        completed("update"),
+      ]);
+      expect(
+        expectMatchesFull(testThread).items.map((item) => item.preview),
+      ).toEqual(["User request", "Review ready"]);
+    });
+  });
+
   it.each(["collapse", "flat"] as const)(
     "retains completed nested history while updating the live tail (%s)",
     (display) => {
@@ -741,6 +771,58 @@ describe("incremental conversation outlines", () => {
         }),
       ).toBeLessThan(20);
       expectMatchesFull(testThread);
+    });
+  });
+
+  it("decodes each request once when resolving accepted and rejected steers", () => {
+    withTestThread((testThread) => {
+      const maxSeq = appendRows(testThread, [
+        request("creq_aaaaaaaaaa"),
+        started("live"),
+        accepted("creq_aaaaaaaaaa", "live"),
+        request("creq_bbbbbbbbbb", "live"),
+        accepted("creq_bbbbbbbbbb", "live"),
+        request("creq_cccccccccc", "live"),
+        {
+          type: "client/turn/rejected",
+          data: {
+            requestId: "creq_cccccccccc",
+            reason: "steer_unconfirmed",
+            message: "The turn ended before the agent confirmed this steer",
+          },
+        },
+      ]);
+      const parse = vi.spyOn(threadData, "parseStoredEvent");
+      const decodedRequests = () =>
+        parse.mock.calls.flatMap(([row]) =>
+          row.type === "client/turn/requested" ||
+          row.type === "turn/input/accepted"
+            ? [row.sequence]
+            : [],
+        );
+      try {
+        const outline = load(testThread);
+        expect(outline.items.map((item) => item.messageSeq)).toEqual([1, 4, 7]);
+        expect(decodedRequests()).toEqual([1, 3, 4, 5, 6]);
+        parse.mockClear();
+        const { message, after } = getThreadMessage(
+          testThread.db,
+          testThread.thread,
+          {
+            completedTurnDisplay: "collapse",
+            includeClearedContextHistory: false,
+            maxSeq,
+            seq: 4,
+            before: 0,
+            after: 1,
+          },
+        );
+        expect(message.sourceSeqEnd).toBe(5);
+        expect(after[0]?.messageSeq).toBe(7);
+        expect(decodedRequests()).toEqual([1, 3, 4, 5, 6]);
+      } finally {
+        parse.mockRestore();
+      }
     });
   });
 

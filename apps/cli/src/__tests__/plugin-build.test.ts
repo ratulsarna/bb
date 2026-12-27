@@ -313,14 +313,22 @@ describe("buildPluginApp", () => {
     expect(result.jsPath).toBe(join(root, "dist", "app.js"));
   });
 
-  it("builds the `bb plugin new` scaffold end to end", async () => {
+  it("builds the `bb plugin new` starter end to end", async () => {
     const targetDir = join(root, "bb-plugin-scaffolded");
     await scaffoldPlugin({
       targetDir,
       packageName: "bb-plugin-scaffolded",
       bbVersion: "0.9.0",
     });
+    const scope = join(targetDir, "node_modules", "@get-bb");
+    await mkdir(scope, { recursive: true });
+    await symlink(
+      fileURLToPath(new URL("../../../../packages/plugin", import.meta.url)),
+      join(scope, "plugin"),
+      "junction",
+    );
     await linkScaffoldDeps(targetDir, [
+      "zod",
       "@radix-ui/react-checkbox",
       "@radix-ui/react-slot",
     ]);
