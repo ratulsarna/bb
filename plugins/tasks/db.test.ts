@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createTasksStore,
   type CreatePresetInput,
@@ -418,6 +418,126 @@ describe("tasks storage", () => {
       expect(collect("manual")).toEqual([fixtures[0]!.key, fixtures[3]!.key]);
       expect(collect("priority")).toEqual([fixtures[3]!.key, fixtures[0]!.key]);
       expect(collect("due")).toEqual([fixtures[3]!.key, fixtures[0]!.key]);
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it("uses covering sort indexes without temp B-tree and keeps exact keyset parity across null and non-null due dates", async () => {
+    const { db, harness, store } = setup();
+    try {
+      const p1 = createProject(store, "AAA");
+      const p2 = createProject(store, "BBB");
+      const priorities = ["urgent", "high", "medium", "low", "none"] as const;
+      const dueDates: (string | null)[] = [
+        "2026-07-01",
+        "2026-07-01",
+        "2026-07-15",
+        null,
+        null,
+      ];
+      const statuses = ["todo", "in_progress", "done"] as const;
+
+      for (let index = 0; index < 30; index += 1) {
+        store.createTask({
+          projectId: index % 2 === 0 ? p1.id : p2.id,
+          title: `Task ${index}`,
+          priority: priorities[index % priorities.length]!,
+          dueDate: dueDates[index % dueDates.length]!,
+          status: statuses[index % statuses.length]!,
+        });
+      }
+
+      const priorityRank = (priority: string) =>
+        priorities.indexOf(priority as (typeof priorities)[number]);
+      const allTasks = store.listTasks();
+      expect(allTasks).toHaveLength(30);
+
+      const expectedOrder = (sort: "manual" | "priority" | "due") =>
+        [...allTasks]
+          .sort((a, b) => {
+            const cmpStr = (x: string, y: string) =>
+              x < y ? -1 : x > y ? 1 : 0;
+            const cmpBase = () =>
+              cmpStr(a.projectId, b.projectId) ||
+              cmpStr(a.status, b.status) ||
+              a.position - b.position ||
+              cmpStr(a.id, b.id);
+            const cmpDue = () =>
+              (a.dueDate === null ? 1 : 0) - (b.dueDate === null ? 1 : 0) ||
+              cmpStr(a.dueDate ?? "", b.dueDate ?? "");
+            const cmpPrio = () =>
+              priorityRank(a.priority) - priorityRank(b.priority);
+            if (sort === "manual") return cmpBase();
+            if (sort === "priority") return cmpPrio() || cmpDue() || cmpBase();
+            return cmpDue() || cmpPrio() || cmpBase();
+          })
+          .map((task) => task.id);
+
+      const originalPrepare = db.prepare.bind(db);
+      const capturedQueries: Array<{
+        sort: string;
+        sql: string;
+        params: unknown[];
+      }> = [];
+
+      for (const sort of ["manual", "priority", "due"] as const) {
+        const collected: string[] = [];
+        let cursor: string | undefined;
+        let pages = 0;
+        const prepareSpy = vi.spyOn(db, "prepare").mockImplementation(((
+          sql: string,
+        ) => {
+          const stmt = originalPrepare(sql);
+          if (
+            sql.includes("FROM tasks t") &&
+            sql.includes("LIMIT @pageLimit")
+          ) {
+            const originalAll = stmt.all.bind(stmt);
+            stmt.all = ((...args: unknown[]) => {
+              capturedQueries.push({ sort, sql, params: args });
+              return originalAll(...args);
+            }) as typeof stmt.all;
+          }
+          return stmt;
+        }) as typeof db.prepare);
+
+        try {
+          do {
+            const page = store.listTasksPage({
+              sort,
+              limit: 3,
+              ...(cursor === undefined ? {} : { cursor }),
+            });
+            collected.push(...page.tasks.map((task) => task.id));
+            cursor = page.nextCursor ?? undefined;
+            pages += 1;
+          } while (cursor !== undefined);
+        } finally {
+          prepareSpy.mockRestore();
+        }
+
+        expect(pages).toBe(10);
+        expect(collected).toEqual(expectedOrder(sort));
+      }
+
+      expect(capturedQueries.length).toBeGreaterThanOrEqual(30);
+      for (const { sort, sql, params } of capturedQueries) {
+        const plan = originalPrepare<unknown[], { detail: string }>(
+          `EXPLAIN QUERY PLAN ${sql}`,
+        )
+          .all(...params)
+          .map((row) => row.detail)
+          .join("\n");
+        expect(plan, `sort=${sort}`).not.toContain("USE TEMP B-TREE");
+        const expectedIndex =
+          sort === "manual"
+            ? "idx_tasks_manual_page"
+            : sort === "priority"
+              ? "idx_tasks_priority_page"
+              : "idx_tasks_due_page";
+        expect(plan, `sort=${sort}`).toContain(expectedIndex);
+      }
     } finally {
       await harness.dispose();
     }

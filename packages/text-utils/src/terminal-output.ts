@@ -9,6 +9,24 @@ const MAX_CURSOR_COLUMN = 1024;
 
 const CONTROL_OR_ESCAPE_PATTERN = /[\u0000-\u0008\u000b-\u001f\u007f]/u;
 
+export interface TerminalStyleState {
+  readonly bold: boolean;
+  readonly italic: boolean;
+  readonly underline: boolean;
+  readonly hidden: boolean;
+  readonly strike: boolean;
+  readonly overline: boolean;
+  readonly foreground: string | null;
+  readonly background: string | null;
+}
+
+export interface SanitizeTerminalChunkResult {
+  readonly output: string;
+  readonly nextStyle: TerminalStyleState;
+  readonly requiresFullReemulation: boolean;
+  readonly atEmptyBottomLine: boolean;
+}
+
 interface TerminalStyle {
   bold: boolean;
   italic: boolean;
@@ -298,6 +316,37 @@ class TerminalScreen {
   private styleId = 0;
   private row = 0;
   private col = 0;
+  private requiresFullReemulationFlag = false;
+
+  constructor(initialStyle?: TerminalStyleState) {
+    if (initialStyle === undefined) return;
+    const sgr = styleToSgr(initialStyle);
+    if (sgr === "") return;
+    this.styleIds.set(sgr, 1);
+    this.styleSgr.push(sgr);
+    this.styles.push({ ...initialStyle });
+    this.styleId = 1;
+  }
+
+  markRequiresFullReemulation(): void {
+    this.requiresFullReemulationFlag = true;
+  }
+
+  get requiresFullReemulation(): boolean {
+    return this.requiresFullReemulationFlag;
+  }
+
+  currentStyle(): TerminalStyleState {
+    return { ...this.styles[this.styleId]! };
+  }
+
+  isAtEmptyBottomLine(): boolean {
+    return (
+      this.row === this.lines.length - 1 &&
+      this.col === 0 &&
+      this.lines[this.row]!.length === 0
+    );
+  }
 
   write(text: string): void {
     const line = this.currentLine();
@@ -335,10 +384,7 @@ class TerminalScreen {
   }
 
   moveRowBy(delta: number): void {
-    this.row = Math.min(
-      Math.max(0, this.row + delta),
-      this.lines.length - 1,
-    );
+    this.row = Math.min(Math.max(0, this.row + delta), this.lines.length - 1);
   }
 
   eraseInLine(mode: number): void {
@@ -424,6 +470,7 @@ function applyCsi(
       screen.eraseInLine(parseMode(params));
       return;
     case "J":
+      screen.markRequiresFullReemulation();
       if (parseMode(params) === 0) screen.eraseBelow();
       return;
     case "G":
@@ -437,6 +484,7 @@ function applyCsi(
       screen.moveColumnBy(-parseCount(params));
       return;
     case "A":
+      screen.markRequiresFullReemulation();
       screen.moveRowBy(-parseCount(params));
       return;
     case "B":
@@ -447,6 +495,7 @@ function applyCsi(
       screen.carriageReturn();
       return;
     case "F":
+      screen.markRequiresFullReemulation();
       screen.moveRowBy(-parseCount(params));
       screen.carriageReturn();
       return;
@@ -523,9 +572,7 @@ function consumeEscape(
   return finalCode >= 0x30 && finalCode <= 0x7e ? index + 1 : index;
 }
 
-function renderTerminalOutput(text: string, keepStyles: boolean): string {
-  if (!CONTROL_OR_ESCAPE_PATTERN.test(text)) return text;
-  const screen = new TerminalScreen();
+function processTerminalScreen(screen: TerminalScreen, text: string): void {
   let index = 0;
   let textStart = 0;
   while (index < text.length) {
@@ -548,7 +595,45 @@ function renderTerminalOutput(text: string, keepStyles: boolean): string {
     textStart = index;
   }
   if (index > textStart) screen.write(text.slice(textStart, index));
+}
+
+function renderTerminalOutput(text: string, keepStyles: boolean): string {
+  if (!CONTROL_OR_ESCAPE_PATTERN.test(text)) return text;
+  const screen = new TerminalScreen();
+  processTerminalScreen(screen, text);
   return screen.render(keepStyles);
+}
+
+export function sanitizeTerminalOutputChunk(
+  text: string,
+  initialStyle?: TerminalStyleState,
+): SanitizeTerminalChunkResult {
+  const hasInitialStyle =
+    initialStyle !== undefined && styleToSgr(initialStyle) !== "";
+  if (text.length === 0) {
+    return {
+      output: "",
+      nextStyle: hasInitialStyle ? { ...initialStyle } : defaultTerminalStyle(),
+      requiresFullReemulation: false,
+      atEmptyBottomLine: true,
+    };
+  }
+  if (!hasInitialStyle && !CONTROL_OR_ESCAPE_PATTERN.test(text)) {
+    return {
+      output: text,
+      nextStyle: defaultTerminalStyle(),
+      requiresFullReemulation: false,
+      atEmptyBottomLine: text.endsWith("\n"),
+    };
+  }
+  const screen = new TerminalScreen(initialStyle);
+  processTerminalScreen(screen, text);
+  return {
+    output: screen.render(true),
+    nextStyle: screen.currentStyle(),
+    requiresFullReemulation: screen.requiresFullReemulation,
+    atEmptyBottomLine: screen.isAtEmptyBottomLine(),
+  };
 }
 
 export function sanitizeTerminalOutput(text: string): string {

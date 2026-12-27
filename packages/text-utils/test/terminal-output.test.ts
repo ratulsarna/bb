@@ -3,6 +3,7 @@ import {
   createTerminalOutputLineReader,
   readTerminalOutputLines,
   sanitizeTerminalOutput,
+  sanitizeTerminalOutputChunk,
   terminalOutputToPlainText,
 } from "../src/index.js";
 
@@ -220,5 +221,45 @@ describe("terminal output line reader", () => {
     expect(reader.push("\nsec\u001b[3")).toEqual(["first"]);
     expect(reader.push("2mond\u001b[0m\r")).toEqual([]);
     expect(reader.push("\n")).toEqual(["second"]);
+  });
+});
+
+describe("sanitizeTerminalOutputChunk", () => {
+  it("carries SGR styles across line-aligned chunks with byte-exact parity", () => {
+    const chunks = [
+      "\u001b[1;32;44mheader line\n",
+      "still styled plain text\n\n",
+      "back to \u001b[39mdefault fg\u001b[0m plain\n",
+      "\u001b[38;2;10;200;50mtruecolor start\n",
+      "truecolor continuation\u001b[0m\n",
+    ];
+    let style = undefined;
+    let combined = "";
+    for (const chunk of chunks) {
+      const result = sanitizeTerminalOutputChunk(chunk, style);
+      expect(result.requiresFullReemulation).toBe(false);
+      expect(result.atEmptyBottomLine).toBe(true);
+      combined += result.output;
+      style = result.nextStyle;
+    }
+
+    expect(combined).toBe(sanitizeTerminalOutput(chunks.join("")));
+  });
+
+  it("flags cursor-up and screen-clear control sequences for full re-emulation", () => {
+    expect(
+      sanitizeTerminalOutputChunk("\u001b[1Aoverwritten\n")
+        .requiresFullReemulation,
+    ).toBe(true);
+    expect(
+      sanitizeTerminalOutputChunk("\u001b[2Fprevious\n")
+        .requiresFullReemulation,
+    ).toBe(true);
+    expect(
+      sanitizeTerminalOutputChunk("\u001b[2Jcleared\n").requiresFullReemulation,
+    ).toBe(true);
+    expect(
+      sanitizeTerminalOutputChunk("\u001b[0Jerased\n").requiresFullReemulation,
+    ).toBe(true);
   });
 });
