@@ -1458,6 +1458,94 @@ describe("TerminalManager", () => {
     });
   });
 
+  it("prunes scrollback at the 10,000-chunk cap with exact replay parity across compaction and exit", async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = createHarness();
+      const pty = await openTerminal(harness);
+      const totalChunks = 10_600;
+
+      for (let index = 0; index < totalChunks; index += 1) {
+        pty.emitData(`c${index}\n`);
+        await vi.advanceTimersByTimeAsync(10);
+      }
+
+      await harness.manager.handleMessage({
+        type: "terminal.attach",
+        requestId: "attach-full-cap",
+        terminalId: "term-1",
+        sinceSeq: 0,
+        tailBytes: 4 * 1024 * 1024,
+      });
+      const fullReplay = harness.messages.find(
+        (message) =>
+          message.type === "terminal.replay" &&
+          message.requestId === "attach-full-cap",
+      );
+      if (fullReplay?.type !== "terminal.replay") {
+        throw new Error("Expected full cap replay");
+      }
+      expect(fullReplay.chunks).toHaveLength(10_000);
+      expect(fullReplay.replayStartSeq).toBe(600);
+      expect(fullReplay.nextSeq).toBe(totalChunks);
+      expect(
+        Buffer.from(fullReplay.chunks[0]!.dataBase64, "base64").toString(
+          "utf8",
+        ),
+      ).toBe("c600\n");
+      expect(
+        Buffer.from(fullReplay.chunks.at(-1)!.dataBase64, "base64").toString(
+          "utf8",
+        ),
+      ).toBe(`c${totalChunks - 1}\n`);
+
+      await harness.manager.handleMessage({
+        type: "terminal.attach",
+        requestId: "attach-since-and-tail",
+        terminalId: "term-1",
+        sinceSeq: 10_595,
+        tailBytes: 16,
+      });
+      const tailReplay = harness.messages.find(
+        (message) =>
+          message.type === "terminal.replay" &&
+          message.requestId === "attach-since-and-tail",
+      );
+      if (tailReplay?.type !== "terminal.replay") {
+        throw new Error("Expected tail replay");
+      }
+      expect(tailReplay.chunks.map((chunk) => chunk.seq)).toEqual([
+        10_598, 10_599,
+      ]);
+      expect(tailReplay.replayStartSeq).toBe(10_598);
+      expect(tailReplay.nextSeq).toBe(totalChunks);
+
+      pty.emitExit(0);
+      await harness.manager.handleMessage({
+        type: "terminal.attach",
+        requestId: "attach-after-exit-compact",
+        terminalId: "term-1",
+        sinceSeq: 10_598,
+        tailBytes: 4 * 1024 * 1024,
+      });
+      const exitedReplay = harness.messages.find(
+        (message) =>
+          message.type === "terminal.replay" &&
+          message.requestId === "attach-after-exit-compact",
+      );
+      if (exitedReplay?.type !== "terminal.replay") {
+        throw new Error("Expected exited replay");
+      }
+      expect(exitedReplay.chunks.map((chunk) => chunk.seq)).toEqual([
+        10_598, 10_599,
+      ]);
+      expect(exitedReplay.replayStartSeq).toBe(10_598);
+      expect(exitedReplay.nextSeq).toBe(totalChunks);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("kills a terminal and emits exactly one user exit", async () => {
     const harness = createHarness();
     const pty = await openTerminal(harness);

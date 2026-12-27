@@ -31,6 +31,7 @@ import {
 
 const DEFAULT_SCROLLBACK_MAX_BYTES = 4 * 1024 * 1024;
 const DEFAULT_SCROLLBACK_MAX_CHUNKS = 10_000;
+const SCROLLBACK_COMPACT_MIN_HEAD = 256;
 const MAX_OUTPUT_CHUNK_BYTES = 64 * 1024;
 const DEFAULT_OUTPUT_BATCH_DELAY_MS = 4;
 const OUTPUT_STREAM_PAUSE_BYTES = 1024 * 1024;
@@ -117,10 +118,112 @@ interface ScrollbackEntry {
   >["chunk"];
 }
 
+class ScrollbackDeque {
+  private entries: Array<ScrollbackEntry | undefined> = [];
+  private head = 0;
+  private totalBytes = 0;
+
+  get byteLength(): number {
+    return this.totalBytes;
+  }
+
+  push(entry: ScrollbackEntry): void {
+    this.entries.push(entry);
+    this.totalBytes += entry.byteLength;
+  }
+
+  prune(maxBytes: number, maxChunks: number): void {
+    while (
+      this.head < this.entries.length &&
+      (this.totalBytes > maxBytes ||
+        this.entries.length - this.head > maxChunks)
+    ) {
+      const removed = this.entries[this.head];
+      this.entries[this.head] = undefined;
+      this.head += 1;
+      if (removed !== undefined) {
+        this.totalBytes -= removed.byteLength;
+      }
+    }
+    if (this.head === this.entries.length) {
+      if (this.entries.length > 0) {
+        this.entries = [];
+        this.head = 0;
+      }
+      return;
+    }
+    if (
+      this.head >= SCROLLBACK_COMPACT_MIN_HEAD &&
+      this.head * 2 >= this.entries.length
+    ) {
+      this.entries = this.entries.slice(this.head);
+      this.head = 0;
+    }
+  }
+
+  compact(): void {
+    if (this.head === 0) {
+      return;
+    }
+    if (this.head >= this.entries.length) {
+      this.entries = [];
+      this.head = 0;
+      return;
+    }
+    this.entries = this.entries.slice(this.head);
+    this.head = 0;
+  }
+
+  replayChunks(
+    sinceSeq: number,
+    tailBytes: number,
+  ): ScrollbackEntry["chunk"][] {
+    const end = this.entries.length;
+    if (this.head >= end) {
+      return [];
+    }
+    let low = this.head;
+    let high = end;
+    while (low < high) {
+      const mid = low + ((high - low) >> 1);
+      const entry = this.entries[mid];
+      if (entry !== undefined && entry.chunk.seq < sinceSeq) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    if (low >= end) {
+      return [];
+    }
+    const lastIndex = end - 1;
+    let firstIndex = lastIndex;
+    let replayBytes = this.entries[lastIndex]?.byteLength ?? 0;
+    while (firstIndex > low) {
+      const candidate = this.entries[firstIndex - 1];
+      if (candidate === undefined) {
+        break;
+      }
+      if (replayBytes + candidate.byteLength > tailBytes) {
+        break;
+      }
+      replayBytes += candidate.byteLength;
+      firstIndex -= 1;
+    }
+    const chunks = new Array<ScrollbackEntry["chunk"]>(
+      lastIndex - firstIndex + 1,
+    );
+    for (let index = firstIndex; index <= lastIndex; index += 1) {
+      chunks[index - firstIndex] = this.entries[index]!.chunk;
+    }
+    return chunks;
+  }
+}
+
 interface ExitedTerminalSession {
   expiryTimeout: ReturnType<typeof setTimeout> | null;
   nextSeq: number;
-  scrollback: ScrollbackEntry[];
+  scrollback: ScrollbackDeque;
   scrollbackBytes: number;
   terminalId: string;
 }
@@ -152,8 +255,7 @@ interface TerminalSession {
   pendingPrimaryDeviceAttributesQuery: PendingPrimaryDeviceAttributesQuery;
   pty: TerminalPtyProcess;
   rows: number;
-  scrollback: ScrollbackEntry[];
-  scrollbackBytes: number;
+  scrollback: ScrollbackDeque;
   terminalId: string;
 }
 
@@ -212,7 +314,7 @@ interface FinishTerminalSessionArgs {
 interface SendTerminalReplayArgs {
   message: TerminalAttachMessage;
   nextSeq: number;
-  scrollback: readonly ScrollbackEntry[];
+  scrollback: ScrollbackDeque;
 }
 
 type TerminalOperation = () => Promise<void> | void;
@@ -639,8 +741,7 @@ export class TerminalManager {
         pendingPrimaryDeviceAttributesQuery: "",
         pty,
         rows: message.rows,
-        scrollback: [],
-        scrollbackBytes: 0,
+        scrollback: new ScrollbackDeque(),
         terminalId: message.terminalId,
       };
       this.sessions.set(message.terminalId, session);
@@ -753,20 +854,10 @@ export class TerminalManager {
   }
 
   private sendTerminalReplay(args: SendTerminalReplayArgs): void {
-    const replayEntries = args.scrollback.filter(
-      (entry) => entry.chunk.seq >= args.message.sinceSeq,
+    const chunks = args.scrollback.replayChunks(
+      args.message.sinceSeq,
+      args.message.tailBytes,
     );
-    let replayBytes = replayEntries.reduce(
-      (total, entry) => total + entry.byteLength,
-      0,
-    );
-    while (replayEntries.length > 1 && replayBytes > args.message.tailBytes) {
-      const removed = replayEntries.shift();
-      if (removed) {
-        replayBytes -= removed.byteLength;
-      }
-    }
-    const chunks = replayEntries.map((entry) => entry.chunk);
     this.options.sendMessage({
       type: "terminal.replay",
       requestId: args.message.requestId,
@@ -976,7 +1067,6 @@ export class TerminalManager {
         chunk,
       };
       session.scrollback.push(entry);
-      session.scrollbackBytes += entry.byteLength;
       this.pruneScrollback(session);
       if (session.outputStream === null) {
         continue;
@@ -1081,16 +1171,10 @@ export class TerminalManager {
   }
 
   private pruneScrollback(session: TerminalSession): void {
-    while (
-      session.scrollbackBytes > DEFAULT_SCROLLBACK_MAX_BYTES ||
-      session.scrollback.length > DEFAULT_SCROLLBACK_MAX_CHUNKS
-    ) {
-      const removed = session.scrollback.shift();
-      if (!removed) {
-        return;
-      }
-      session.scrollbackBytes -= removed.byteLength;
-    }
+    session.scrollback.prune(
+      DEFAULT_SCROLLBACK_MAX_BYTES,
+      DEFAULT_SCROLLBACK_MAX_CHUNKS,
+    );
   }
 
   private finishTerminalSession(args: FinishTerminalSessionArgs): void {
@@ -1145,11 +1229,12 @@ export class TerminalManager {
       return;
     }
     this.forgetExitedSession(session.terminalId);
+    session.scrollback.compact();
     const exited: ExitedTerminalSession = {
       expiryTimeout: null,
       nextSeq: session.nextSeq,
       scrollback: session.scrollback,
-      scrollbackBytes: session.scrollbackBytes,
+      scrollbackBytes: session.scrollback.byteLength,
       terminalId: session.terminalId,
     };
     const expiryTimeout = setTimeout(() => {

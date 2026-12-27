@@ -1004,13 +1004,33 @@ export function lookupLatestTimelineSelection(
   if (appended === null) {
     return miss;
   }
+  const appendedHints = appended.rows
+    .filter((row) => row.type === "client/turn/requested")
+    .map((row) => ({ sequence: row.sequence }))
+    .reverse();
+  const hints =
+    appendedHints.length === 0
+      ? entry.hints
+      : [...appendedHints, ...entry.hints].slice(0, args.page.segmentLimit + 1);
+  const beforeSequence = args.maxSeq + 1;
+  const hintStart =
+    args.page.segmentLimit > 0 && hints.length > args.page.segmentLimit
+      ? hints[args.page.segmentLimit - 1]?.sequence
+      : undefined;
+  const skipBudgetFloor =
+    entry.budgetFloorSequence === undefined &&
+    ((hintStart !== undefined &&
+      beforeSequence - hintStart <= args.eventBudget) ||
+      (hints.length <= args.page.segmentLimit &&
+        beforeSequence - args.epochSequenceStart <= args.eventBudget));
   const budgetFloor: TimelineBudgetFloor = {
-    sequence:
-      entry.budgetFloorSequence === undefined
+    sequence: skipBudgetFloor
+      ? undefined
+      : entry.budgetFloorSequence === undefined
         ? findTimelineWindowBudgetFloorSequence(db, {
             threadId: args.threadId,
             sequenceStart: args.epochSequenceStart,
-            beforeSequence: args.maxSeq + 1,
+            beforeSequence,
             eventBudget: args.eventBudget,
             excludedTypes: THREAD_TIMELINE_EXCLUDED_EVENT_TYPES,
             excludeDiagnosticEvents: args.excludeDiagnosticEvents,
@@ -1023,14 +1043,6 @@ export function lookupLatestTimelineSelection(
             threadId: args.threadId,
           }),
   };
-  const appendedHints = appended.rows
-    .filter((row) => row.type === "client/turn/requested")
-    .map((row) => ({ sequence: row.sequence }))
-    .reverse();
-  const hints =
-    appendedHints.length === 0
-      ? entry.hints
-      : [...appendedHints, ...entry.hints].slice(0, args.page.segmentLimit + 1);
   const sequenceStart = selectTimelineWindowStart(db, {
     beforeSequence: args.maxSeq + 1,
     budgetFloorSequence: budgetFloor.sequence,

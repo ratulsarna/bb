@@ -77,6 +77,72 @@ it("maps wrapped links after wide and surrogate characters to terminal cells", a
   expect(first.text).toBe("/long/path/main.ts:12:3");
 });
 
+it("bounds wrapped-line scanning on 1,000-row output and resolves embedded wrapped paths", async () => {
+  const cols = 80;
+  const terminal = new Terminal({
+    cols,
+    rows: 24,
+    scrollback: 1_500,
+    allowProposedApi: true,
+  });
+  terminal.loadAddon(new Unicode11Addon());
+  terminal.unicode.activeVersion = "11";
+  disposers.push(() => terminal.dispose());
+
+  const prefix = "x".repeat(500 * cols - 10);
+  const targetPath = "src/components/wrapped/deep/path/example.ts:42:9";
+  const embedded = ` ${targetPath} `;
+  const suffix = "y".repeat(1_000 * cols - prefix.length - embedded.length);
+  await new Promise<void>((resolve) =>
+    terminal.write(`${prefix}${embedded}${suffix}`, resolve),
+  );
+
+  const openFile = vi.fn();
+  const provider = createTerminalFileLinkProvider({
+    terminal,
+    hostId: "host_remote",
+    getCwd: () => "/repo",
+    openFile,
+  });
+  const getLineSpy = vi.spyOn(terminal.buffer.active, "getLine");
+
+  const detected = await new Promise<ILink[]>((resolve) =>
+    provider.provideLinks(500, (value) => resolve(value ?? [])),
+  );
+
+  expect(getLineSpy.mock.calls.length).toBeLessThanOrEqual(30);
+  expect(detected).toHaveLength(1);
+  expect(detected[0]!.text).toBe(targetPath);
+  expect(detected[0]!.range).toEqual({
+    start: { x: 72, y: 500 },
+    end: { x: 39, y: 501 },
+  });
+  detected[0]!.activate(
+    new MouseEvent("click", { ctrlKey: true }),
+    detected[0]!.text,
+  );
+  expect(openFile).toHaveBeenCalledExactlyOnceWith({
+    target: {
+      kind: "host",
+      hostId: "host_remote",
+      path: "/repo/src/components/wrapped/deep/path/example.ts",
+    },
+    location: { kind: "line", line: 42, column: 9 },
+  });
+});
+
+it("maps wrapped links with multiple CJK and emoji prefixes across wrapped lines", async () => {
+  const { links } = await linksFor("日本語🚀界 /a/b/c/d/file.ts:7:15", 16);
+  const first = (await links(1))[0]!;
+  const second = (await links(2))[0]!;
+  expect(first.text).toBe("/a/b/c/d/file.ts:7:15");
+  expect(first.range).toEqual({
+    start: { x: 12, y: 1 },
+    end: { x: 16, y: 2 },
+  });
+  expect(second.range).toEqual(first.range);
+});
+
 it("does not reinterpret URLs, prose, or unsupported schemes as files", async () => {
   const { links } = await linksFor(
     "https://example.com/a.ts file:///tmp/a.ts hello node:internal/fs /tmp/test.ts:0 /tmp/test.ts:1:0 /tmp/test.ts:99999999999999999",
