@@ -66,6 +66,11 @@ interface DaemonSocketSessionTarget {
   sessionId: string;
 }
 
+interface DaemonSocketResumedTarget extends DaemonSocketSessionTarget {
+  kind: "resume";
+  resumeFrom: number;
+}
+
 export type DaemonSocketTarget =
   | (DaemonSocketSessionTarget & { kind: "open" })
   | (DaemonSocketSessionTarget & {
@@ -184,7 +189,12 @@ export function createDaemonSocketEvents(
       }
       channel = target.channel;
       channel.resume(socket, target.resumeFrom);
-      onDaemonSocketResumed(deps, target);
+      onDaemonSocketResumed(deps, {
+        hostId: target.hostId,
+        kind: target.kind,
+        resumeFrom: target.resumeFrom,
+        sessionId: target.sessionId,
+      });
     },
     onMessage: (socket, raw) => {
       const received = channel?.receive(socket, raw);
@@ -216,7 +226,10 @@ export function createDaemonSocketEvents(
         reason !== HOST_DAEMON_WS_SHUTDOWN_CLOSE_REASON &&
         deps.hub.getDaemonSessionSocket(target.sessionId) === channel
       ) {
-        onDaemonSocketDetached(deps, target);
+        onDaemonSocketDetached(deps, {
+          hostId: target.hostId,
+          sessionId: target.sessionId,
+        });
         return;
       }
       channel.close();
@@ -579,7 +592,11 @@ function onDaemonSocketDetached(
   target: DaemonSocketSessionTarget,
 ): void {
   deps.logger.info(
-    { ...target, reconnectGraceMs: HOST_RECONNECT_GRACE_MS },
+    {
+      hostId: target.hostId,
+      sessionId: target.sessionId,
+      reconnectGraceMs: HOST_RECONNECT_GRACE_MS,
+    },
     "Daemon WebSocket closed; holding its session for a reconnect",
   );
   deps.hub.scheduleDaemonDisconnect(
@@ -593,9 +610,17 @@ function onDaemonSocketDetached(
 
 function onDaemonSocketResumed(
   deps: Pick<AppDeps, "hub" | "logger">,
-  target: DaemonSocketSessionTarget,
+  target: DaemonSocketResumedTarget,
 ): void {
   deps.hub.cancelPendingDaemonDisconnect(target.sessionId);
   deps.hub.recordDaemonActivity(target.sessionId);
-  deps.logger.info(target, "Daemon WebSocket resumed its session");
+  deps.logger.info(
+    {
+      hostId: target.hostId,
+      kind: target.kind,
+      resumeFrom: target.resumeFrom,
+      sessionId: target.sessionId,
+    },
+    "Daemon WebSocket resumed its session",
+  );
 }

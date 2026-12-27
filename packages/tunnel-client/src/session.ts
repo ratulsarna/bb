@@ -590,9 +590,7 @@ export class TunnelSession {
         type: "ws-data",
         streamId: frame.streamId,
         isBinary,
-        data: isBinary
-          ? new Uint8Array(data)
-          : new Uint8Array(Buffer.from(data.toString())),
+        data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
       });
     });
     socket.on("close", (code: number, reason: Buffer) => {

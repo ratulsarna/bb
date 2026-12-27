@@ -1210,30 +1210,98 @@ describe("slow query index plans", () => {
     db.$client.close();
   });
 
-  it("scans background-task history once without a completed-set join", () => {
+  it("projects active background-task counts into a temp table without rescanning events", () => {
     const { db, thread } = setup();
 
-    const captured = captureStatements(db, () => {
-      listActiveBackgroundTaskCountsByThreadIds(db, {
-        threadIds: [thread.id],
-      });
+    const coldRuns: CapturedStatement[] = [];
+    const raw = db.$client;
+    const originalPrepare = raw.prepare.bind(raw);
+    Object.defineProperty(raw, "prepare", {
+      configurable: true,
+      writable: true,
+      value: (source: string) => {
+        const statement = originalPrepare(source);
+        const originalRun = statement.run.bind(statement);
+        statement.run = (...params: unknown[]) => {
+          coldRuns.push({ params: params as SqliteParameter[], sql: source });
+          return originalRun(...params);
+        };
+        return statement;
+      },
     });
-    const query = captured.find((entry) =>
+    try {
+      expect(
+        listActiveBackgroundTaskCountsByThreadIds(db, {
+          threadIds: [thread.id],
+        }),
+      ).toEqual([]);
+    } finally {
+      Object.defineProperty(raw, "prepare", {
+        configurable: true,
+        writable: true,
+        value: originalPrepare,
+      });
+    }
+
+    const backfill = coldRuns.find((entry) =>
       entry.sql.includes("latest_background_task_state"),
     );
-    if (!query) {
-      throw new Error("Expected the active background-task count SQL");
+    if (!backfill) {
+      throw new Error("Expected the active background-task backfill SQL");
     }
-    expect(query.params).toHaveLength(17);
-    const details = queryPlanDetails({
+    const backfillDetails = queryPlanDetails({
       db,
-      params: query.params,
-      sql: query.sql,
+      params: backfill.params,
+      sql: backfill.sql,
     });
     expect(
-      details.match(/events_background_task_thread_type_item_sequence_idx/gu),
+      backfillDetails.match(
+        /events_background_task_thread_type_item_sequence_idx/gu,
+      ),
     ).toHaveLength(1);
-    expect(details).not.toMatch(/CORRELATED|LEFT-JOIN|SCAN completed/u);
+    expect(backfillDetails).not.toMatch(/CORRELATED|LEFT-JOIN|SCAN completed/u);
+
+    insertEvents(db, noopNotifier, [
+      {
+        threadId: thread.id,
+        sequence: 1,
+        scope: turnScope("turn-bg-plan"),
+        type: "item/started",
+        itemId: "task:plan",
+        itemKind: "backgroundTask",
+        parentToolCallId: null,
+        data: JSON.stringify({
+          item: {
+            id: "task:plan",
+            type: "backgroundTask",
+            taskType: "local_agent",
+            description: "plan check",
+            status: "pending",
+            taskStatus: "running",
+            skipTranscript: false,
+            foreground: false,
+          },
+        }),
+      },
+    ]);
+
+    const warmCaptured = captureStatements(db, () => {
+      expect(
+        listActiveBackgroundTaskCountsByThreadIds(db, {
+          threadIds: [thread.id],
+        }),
+      ).toEqual([
+        {
+          threadId: thread.id,
+          activeWorkflowCount: 0,
+          activeBackgroundAgentCount: 1,
+          activeBackgroundCommandCount: 0,
+        },
+      ]);
+    });
+    expect(
+      warmCaptured.some((entry) => /\bFROM\s+["']?events\b/iu.test(entry.sql)),
+    ).toBe(false);
 
     db.$client.close();
   });

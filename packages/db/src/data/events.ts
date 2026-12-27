@@ -1,4 +1,5 @@
 import { THREAD_RUNTIME_STOPPED_OPERATION } from "@bb/domain";
+import { listActiveBackgroundTaskCountsFromProjection } from "./active-background-tasks-projection.js";
 import { markThreadPruningWork } from "./thread-pruning-work.js";
 import { isBeforeLatestThreadEvent } from "./event-pruning-guards.js";
 import { rewindResolvedItemPruning } from "./resolved-item-pruning.js";
@@ -3189,6 +3190,10 @@ export function listActiveBackgroundTaskCountsByThreadIds(
   db: DbQueryConnection,
   args: ListActiveBackgroundTaskCountsByThreadIdsArgs,
 ): ActiveBackgroundTaskCountRow[] {
+  const projected = listActiveBackgroundTaskCountsFromProjection(db, args);
+  if (projected !== null) {
+    return projected;
+  }
   const queryBatch = (threadIds: readonly string[] | undefined) =>
     db.all<ActiveBackgroundTaskCountRow>(
       activeBackgroundTaskCountsQuery(
@@ -3709,42 +3714,46 @@ export function getStoredConversationOutlineProjectionState(
     )
     .limit(1)
     .get();
-  const acceptedNestedRoot = db
-    .select({ found: sql<number>`1` })
-    .from(sql`${events} INDEXED BY events_thread_type_sequence_idx`)
-    .where(
-      and(
-        eq(events.threadId, args.threadId),
-        gte(events.sequence, args.classificationSequenceStart),
-        inArray(events.type, ["turn/input/accepted", "turn/started"]),
-        sql`EXISTS (
-          SELECT 1 FROM events AS nested_start
+  const acceptedNestedRoot = db.get<{ found: number }>(sql`
+    SELECT 1 AS found
+    FROM events AS nested_start
+      INDEXED BY events_parent_tool_call_thread_parent_sequence_idx
+    WHERE nested_start.thread_id = ${args.threadId}
+      AND nested_start.parent_tool_call_id IS NOT NULL
+      AND nested_start.type = 'turn/started'
+      AND (
+        nested_start.sequence >= ${args.classificationSequenceStart}
+        OR EXISTS (
+          SELECT 1
+          FROM events AS turn_event
             INDEXED BY events_thread_turn_type_item_sequence_idx
-          WHERE nested_start.thread_id = ${events.threadId}
-            AND nested_start.turn_id = ${events.turnId}
-            AND nested_start.type = 'turn/started'
-            AND nested_start.parent_tool_call_id IS NOT NULL
-        ) AND EXISTS (
-          SELECT 1 FROM events AS accepted_root
-          WHERE accepted_root.thread_id = ${events.threadId}
-            AND accepted_root.turn_id = ${events.turnId}
-            AND accepted_root.type = 'turn/input/accepted'
-            AND json_extract((
-              SELECT root_request.data
-              FROM events AS root_request
-                INDEXED BY events_thread_type_sequence_idx
-              WHERE root_request.thread_id = accepted_root.thread_id
-                AND root_request.type = 'client/turn/requested'
-                AND root_request.sequence < accepted_root.sequence
-                AND json_extract(root_request.data, '$.requestId') = json_extract(accepted_root.data, '$.clientRequestId')
-              ORDER BY root_request.sequence DESC
-              LIMIT 1
-            ), '$.target.kind') IN ('new-turn', 'thread-start')
-        )`,
-      ),
-    )
-    .limit(1)
-    .get();
+          WHERE turn_event.thread_id = nested_start.thread_id
+            AND turn_event.turn_id = nested_start.turn_id
+            AND turn_event.type IN ('turn/input/accepted', 'turn/started')
+            AND turn_event.sequence >= ${args.classificationSequenceStart}
+        )
+      )
+      AND EXISTS (
+        SELECT 1
+        FROM events AS accepted_root
+          INDEXED BY events_thread_turn_type_item_sequence_idx
+        WHERE accepted_root.thread_id = nested_start.thread_id
+          AND accepted_root.turn_id = nested_start.turn_id
+          AND accepted_root.type = 'turn/input/accepted'
+          AND json_extract((
+            SELECT root_request.data
+            FROM events AS root_request
+              INDEXED BY events_thread_type_sequence_idx
+            WHERE root_request.thread_id = accepted_root.thread_id
+              AND root_request.type = 'client/turn/requested'
+              AND root_request.sequence < accepted_root.sequence
+              AND json_extract(root_request.data, '$.requestId') = json_extract(accepted_root.data, '$.clientRequestId')
+            ORDER BY root_request.sequence DESC
+            LIMIT 1
+          ), '$.target.kind') IN ('new-turn', 'thread-start')
+      )
+    LIMIT 1
+  `);
   const compactionDelta = db
     .select({ sequence: events.sequence })
     .from(events)
