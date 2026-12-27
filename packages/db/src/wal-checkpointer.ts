@@ -9,6 +9,7 @@ const WAL_CHECKPOINT_MAX_IDLE_INTERVAL_MS = 5_000;
 const WAL_CHECKPOINT_PENDING_FRAMES = 1_000;
 const WAL_CHECKPOINT_FRAME_THRESHOLD = 4_096;
 const WAL_CHECKPOINT_STARVED_FRAMES = 16_384;
+const WAL_CHECKPOINT_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
 const SLOW_WAL_CHECKPOINT_MS = 100;
 const WAL_CHECKPOINT_WORKER_RESTART_DELAY_MS = 10_000;
 const WAL_CHECKPOINT_WORKER_STOP_TIMEOUT_MS = 5_000;
@@ -48,6 +49,15 @@ function schedulePoll(id, target, delayMs) {
   clearTimeout(target.timer);
   target.timer = setTimeout(() => poll(id, target), delayMs);
 }
+function truncateOversizedWal(target) {
+  try {
+    const row = target.database.pragma("wal_checkpoint(TRUNCATE)")[0];
+    if (row !== undefined && row.busy === 0) {
+      return { walFrames: row.log, checkpointedFrames: row.checkpointed };
+    }
+  } catch {}
+  return null;
+}
 function poll(id, target) {
   if (target.paused) return;
   const state = readWalState(target);
@@ -60,11 +70,29 @@ function poll(id, target) {
     run(id, target);
     return;
   }
-  const unchanged =
+  let observedLog = state.log;
+  let observedCheckpointed = state.checkpointed;
+  const unchangedBeforeTruncate =
     target.lastObservedLog === state.log &&
     target.lastObservedCheckpointed === state.checkpointed;
-  target.lastObservedLog = state.log;
-  target.lastObservedCheckpointed = state.checkpointed;
+  if (
+    unchangedBeforeTruncate &&
+    state.log >= workerData.frameThreshold &&
+    state.checkpointed === state.log
+  ) {
+    const truncated = truncateOversizedWal(target);
+    if (truncated !== null) {
+      observedLog = truncated.walFrames;
+      observedCheckpointed = truncated.checkpointedFrames;
+      target.previousWalFrames = observedLog;
+      target.previousCheckpointedFrames = observedCheckpointed;
+    }
+  }
+  const unchanged =
+    target.lastObservedLog === observedLog &&
+    target.lastObservedCheckpointed === observedCheckpointed;
+  target.lastObservedLog = observedLog;
+  target.lastObservedCheckpointed = observedCheckpointed;
   if (unchanged) {
     target.pollIntervalMs = Math.min(
       workerData.maxIdleIntervalMs,
@@ -75,13 +103,27 @@ function poll(id, target) {
   }
   schedulePoll(id, target, target.pollIntervalMs);
 }
-function checkpoint(id, target) {
+function checkpoint(id, target, truncateIfOversized) {
   checkpoints += 1;
   const startedAt = performance.now();
   const row = target.database.pragma("wal_checkpoint(PASSIVE)")[0];
+  let walFrames = row.log;
+  let checkpointedFrames = row.checkpointed;
+  if (
+    truncateIfOversized &&
+    row.busy === 0 &&
+    row.log >= workerData.frameThreshold &&
+    row.checkpointed === row.log
+  ) {
+    const truncated = truncateOversizedWal(target);
+    if (truncated !== null) {
+      walFrames = truncated.walFrames;
+      checkpointedFrames = truncated.checkpointedFrames;
+    }
+  }
   const result = {
-    walFrames: row.log,
-    checkpointedFrames: row.checkpointed,
+    walFrames,
+    checkpointedFrames,
     durationMs: performance.now() - startedAt,
   };
   if (result.durationMs >= workerData.slowCheckpointMs) {
@@ -92,7 +134,7 @@ function checkpoint(id, target) {
 function run(id, target) {
   let result;
   try {
-    result = checkpoint(id, target);
+    result = checkpoint(id, target, false);
   } catch (error) {
     try {
       close(id);
@@ -133,6 +175,9 @@ parentPort.on("message", (message) => {
       try {
         database = new Database(message.path, { fileMustExist: true });
         database.pragma("synchronous = NORMAL");
+        database.pragma(
+          "journal_size_limit = " + workerData.journalSizeLimitBytes,
+        );
       } catch (error) {
         parentPort.postMessage({ type: "failed", id: message.id, message: errorMessage(error) });
         return;
@@ -193,7 +238,7 @@ parentPort.on("message", (message) => {
       for (const [id, target] of targets) {
         clearTimeout(target.timer);
         try {
-          checkpoint(id, target);
+          checkpoint(id, target, true);
         } catch {}
         close(id);
       }
@@ -460,6 +505,7 @@ export function startWalCheckpointer(args: {
         driverPath,
         frameThreshold: WAL_CHECKPOINT_FRAME_THRESHOLD,
         intervalMs: WAL_CHECKPOINT_INTERVAL_MS,
+        journalSizeLimitBytes: WAL_CHECKPOINT_JOURNAL_SIZE_LIMIT_BYTES,
         maxIdleIntervalMs: WAL_CHECKPOINT_MAX_IDLE_INTERVAL_MS,
         pendingFrames: WAL_CHECKPOINT_PENDING_FRAMES,
         slowCheckpointMs: SLOW_WAL_CHECKPOINT_MS,

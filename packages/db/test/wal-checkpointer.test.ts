@@ -409,4 +409,70 @@ describe("startWalCheckpointer", () => {
       }
     });
   });
+
+  it("truncates an oversized checkpointed WAL back to zero bytes while preserving all committed rows", async () => {
+    await withDatabase(async (db, path) => {
+      const checkpointer = startWalCheckpointer({
+        logger: new CapturingLogger(),
+      });
+      try {
+        checkpointer.attach(db.$client);
+        await checkpointer.checkpoint(db.$client);
+
+        const rowCount = 5_000;
+        const insert = db.$client.prepare(
+          `INSERT INTO blobs (body) VALUES (randomblob(${PAGE_SIZE / 2}))`,
+        );
+        db.$client.transaction(() => {
+          for (let row = 0; row < rowCount; row += 1) insert.run();
+        })();
+        expect(walFileFrames(path)).toBeGreaterThanOrEqual(4_096);
+        expect(statSync(`${path}-wal`).size).toBeGreaterThan(2_000_000);
+
+        checkpointer.notifyWrite(db.$client);
+        const deadline = performance.now() + 5_000;
+        while (
+          statSync(`${path}-wal`).size > 0 &&
+          performance.now() < deadline
+        ) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 25));
+        }
+        expect(statSync(`${path}-wal`).size).toBe(0);
+
+        const countRow = db.$client
+          .prepare("SELECT count(*) AS count FROM blobs")
+          .get() as { count: number };
+        expect(countRow.count).toBe(rowCount);
+
+        await checkpointer.detach(db.$client);
+        db.$client.pragma("wal_autocheckpoint = 0");
+        db.$client.transaction(() => {
+          for (let row = 0; row < rowCount; row += 1) insert.run();
+        })();
+        const [passive] = db.$client.pragma(
+          "wal_checkpoint(PASSIVE)",
+        ) as CheckpointRow[];
+        expect(passive?.log).toBeGreaterThanOrEqual(4_096);
+        expect(passive?.checkpointed).toBe(passive?.log);
+        expect(statSync(`${path}-wal`).size).toBeGreaterThan(2_000_000);
+
+        checkpointer.attach(db.$client);
+        const attachDeadline = performance.now() + 5_000;
+        while (
+          statSync(`${path}-wal`).size > 0 &&
+          performance.now() < attachDeadline
+        ) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 25));
+        }
+        expect(statSync(`${path}-wal`).size).toBe(0);
+
+        const finalCountRow = db.$client
+          .prepare("SELECT count(*) AS count FROM blobs")
+          .get() as { count: number };
+        expect(finalCountRow.count).toBe(rowCount * 2);
+      } finally {
+        await checkpointer.stop();
+      }
+    });
+  });
 });
