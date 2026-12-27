@@ -1,5 +1,3 @@
-import { PERSONAL_PROJECT_ID } from "@bb/domain";
-import { getSkillsLibraryRoutePath, getSkillsRoutePath } from "@bb/client-core";
 import { useQuery } from "@tanstack/react-query";
 import { useSdk, type PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import {
@@ -7,7 +5,12 @@ import {
   registryEntryOptions,
   skillsQueryClient,
 } from "./detail-queries";
-import { parseSkillsPage } from "./routes";
+import {
+  PERSONAL_PROJECT_ID,
+  SKILLS_LIBRARY_ROUTE_PATH,
+  SKILLS_ROUTE_PATH,
+  parseSkillsPage,
+} from "./routes";
 
 export function useSkillsPageTitle({ subPath }: PluginNavPanelProps) {
   const page = parseSkillsPage(subPath);
@@ -42,7 +45,7 @@ export function useSkillsPageTitle({ subPath }: PluginNavPanelProps) {
     breadcrumbs: [
       {
         label: collection,
-        to: library ? getSkillsLibraryRoutePath() : getSkillsRoutePath(),
+        to: library ? SKILLS_LIBRARY_ROUTE_PATH : SKILLS_ROUTE_PATH,
       },
       { label },
     ],

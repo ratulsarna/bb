@@ -14,17 +14,18 @@ export function pluginZodRuntime(): Plugin {
     configResolved(config) {
       isolate = config.command === "build";
     },
-    async resolveId(source, importer, options) {
+    resolveId(source, importer, options) {
       const copied = importer?.startsWith(COPY_PREFIX) === true;
       if (source !== PLUGIN_ZOD_RUNTIME_ID && !copied) return null;
       const target = source === PLUGIN_ZOD_RUNTIME_ID ? "zod" : source;
-      const from = copied ? importer?.slice(COPY_PREFIX.length) : importer;
-      const resolved = await this.resolve(target, from, {
+      const from = copied ? importer.slice(COPY_PREFIX.length) : importer;
+      return this.resolve(target, from, {
         ...options,
         skipSelf: true,
+      }).then((resolved) => {
+        if (resolved === null || resolved.external || !isolate) return resolved;
+        return `${COPY_PREFIX}${resolved.id}`;
       });
-      if (resolved === null || resolved.external || !isolate) return resolved;
-      return `${COPY_PREFIX}${resolved.id}`;
     },
     async load(id) {
       if (!id.startsWith(COPY_PREFIX)) return null;
@@ -33,9 +34,14 @@ export function pluginZodRuntime(): Plugin {
         return {
           code: `export { default as en } from ${JSON.stringify(normalizePath(join(dirname(path), "en.js")))};\n`,
           moduleType: "js",
+          moduleSideEffects: false,
         };
       }
-      return { code: await readFile(path, "utf8"), moduleType: "js" };
+      return {
+        code: await readFile(path, "utf8"),
+        moduleType: "js",
+        moduleSideEffects: false,
+      };
     },
   };
 }

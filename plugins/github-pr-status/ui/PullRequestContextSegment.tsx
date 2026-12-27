@@ -6,8 +6,6 @@ import {
 } from "react";
 import {
   useBbNavigate,
-  useSettings,
-  type ExperimentalThreadContextSegmentInput,
   type ExperimentalThreadContextSegmentProps,
   type ExperimentalThreadContextSegmentReference,
 } from "@get-bb/plugin-sdk/app";
@@ -27,11 +25,7 @@ import {
   PROMPT_BANNER_ACTION_SEGMENT_CLASS,
   PromptBannerActionButton,
 } from "@bb/shared-ui/prompt-banner-actions";
-import {
-  SHOW_PULL_REQUEST_SETTING,
-  type PullRequest,
-  type PullRequestMergeMethod,
-} from "../contract";
+import type { PullRequest, PullRequestMergeMethod } from "../contract";
 import {
   describePullRequestStatus,
   getPullRequestGithubCheckStatus,
@@ -73,12 +67,7 @@ export function useOpenUrlClick(
   };
 }
 
-export function usePullRequestSegmentVisible(
-  input: ExperimentalThreadContextSegmentInput,
-): boolean {
-  const enabled = useSettings().values?.[SHOW_PULL_REQUEST_SETTING] === true;
-  return useThreadPullRequests(input, { enabled }).length > 0;
-}
+export { usePullRequestSegmentVisible } from "./segment-visibility";
 
 function shouldShowAttentionLabel(pullRequest: PullRequest): boolean {
   if (pullRequest.attention === "checks_failed") return false;

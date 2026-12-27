@@ -71,33 +71,4 @@ export type UsageProvider = z.infer<typeof usageProviderSchema>;
 export type UsageMachine = z.infer<typeof usageMachineSchema>;
 export type UsageSnapshot = z.infer<typeof usageSnapshotSchema>;
 
-export function providerUsageTone(
-  provider: UsageProvider,
-): "warning" | "critical" | null {
-  if (provider.usage?.status !== "ok") return null;
-  const usedPercent = Math.max(
-    0,
-    ...provider.usage.windows.map((window) => window.usedPercent),
-  );
-  if (usedPercent >= 95) return "critical";
-  return usedPercent >= 80 ? "warning" : null;
-}
-
-export function selectUsageMachine(
-  machines: UsageMachine[],
-  requestedId: string | null,
-  threadMachineId: string | null,
-): UsageMachine | null {
-  return (
-    machines.find((machine) => machine.id === requestedId) ??
-    machines.find(
-      (machine) =>
-        machine.id.startsWith("source:") &&
-        (machine.error === null || machine.providers.length > 0),
-    ) ??
-    machines.find((machine) => machine.id === threadMachineId) ??
-    machines.find((machine) => machine.status === "connected") ??
-    machines[0] ??
-    null
-  );
-}
+export { providerUsageTone, selectUsageMachine } from "./usage-client.js";

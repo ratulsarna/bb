@@ -20,5 +20,10 @@
       "@/*": ["./*"]
     }
   },
-  "include": ["src/**/*.ts", "app.tsx", "app.test.tsx"]
+  "include": [
+    "src/**/*.ts",
+    "app.tsx",
+    "AccountSettingsSection.tsx",
+    "app.test.tsx"
+  ]
 }

@@ -1,21 +1,50 @@
 import {
   definePluginApp,
+  experimental_lazy,
   experimental_THREAD_INFO_SECTION_GROUPS,
 } from "@get-bb/plugin-sdk/app";
-import { McpElicitationForm } from "@/components/ui/mcp-elicitation-form";
-import { ApprovalCard, SecretCard } from "./src/approval-cards.js";
 import {
   APPROVAL_RENDERER_ID,
   ELICITATION_RENDERER_ID,
   SECRET_RENDERER_ID,
   SIGN_IN_RENDERER_ID,
 } from "./src/renderer-ids.js";
-import { ConnectionsSettings } from "./src/settings.js";
-import { SignInCard } from "./src/sign-in-card-view.js";
-import {
-  ThreadConnectionsInfoSection,
-  ThreadConnectionsSection,
-} from "./src/thread-connections.js";
+
+const McpElicitationForm = experimental_lazy(() =>
+  import("@/components/ui/mcp-elicitation-form").then((module) => ({
+    default: module.McpElicitationForm,
+  })),
+);
+const SignInCard = experimental_lazy(() =>
+  import("./src/sign-in-card-view.js").then((module) => ({
+    default: module.SignInCard,
+  })),
+);
+const ApprovalCard = experimental_lazy(() =>
+  import("./src/approval-cards.js").then((module) => ({
+    default: module.ApprovalCard,
+  })),
+);
+const SecretCard = experimental_lazy(() =>
+  import("./src/approval-cards.js").then((module) => ({
+    default: module.SecretCard,
+  })),
+);
+const ConnectionsSettings = experimental_lazy(() =>
+  import("./src/settings.js").then((module) => ({
+    default: module.ConnectionsSettings,
+  })),
+);
+const ThreadConnectionsSection = experimental_lazy(() =>
+  import("./src/thread-connections.js").then((module) => ({
+    default: module.ThreadConnectionsSection,
+  })),
+);
+const ThreadConnectionsInfoSection = experimental_lazy(() =>
+  import("./src/thread-connections.js").then((module) => ({
+    default: module.ThreadConnectionsInfoSection,
+  })),
+);
 
 export default definePluginApp((app) => {
   app.slots.pendingInteraction({

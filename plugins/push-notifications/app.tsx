@@ -10,9 +10,9 @@ import {
 import {
   CLIENT_NOTIFICATION_CHANNEL,
   CLIENT_NOTIFICATION_DISMISS_CHANNEL,
-  clientNotificationSchema,
-  type pushNotificationsRpcContract,
-} from "./contract.js";
+  parseClientNotification,
+} from "./client-contract.js";
+import type { pushNotificationsRpcContract } from "./contract.js";
 import {
   clientChannel,
   createClientDelivery,
@@ -60,20 +60,20 @@ function NotificationDelivery() {
     const enabled = channel !== null && values?.[`${channel}Enabled`] === true;
     const current = delivery.current;
     if (current === null) return;
-    const parsed = clientNotificationSchema.safeParse(payload);
+    const parsed = parseClientNotification(payload);
     void current
       .deliver(payload, enabled)
       .then(() => {
         if (
           !enabled ||
           channel === null ||
-          !parsed.success ||
-          !parsed.data.channels.includes(channel) ||
+          parsed === null ||
+          !parsed.channels.includes(channel) ||
           notificationPermission() !== "granted"
         ) {
           return;
         }
-        return rpc.call("notifications.received", { id: parsed.data.id });
+        return rpc.call("notifications.received", { id: parsed.id });
       })
       .catch(() => undefined);
   });

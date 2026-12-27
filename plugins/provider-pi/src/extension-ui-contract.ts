@@ -4,7 +4,7 @@ export const PI_PLUGIN_ID = "provider-pi";
 
 export const PI_EXTENSION_UI_KIND = `${PI_PLUGIN_ID}/extension-ui`;
 
-export const PI_EXTENSION_UI_RENDERER_ID = "extension-ui";
+export { PI_EXTENSION_UI_RENDERER_ID } from "./renderer-id.js";
 
 export const PI_EXTENSION_DIALOG_METHODS = [
   "select",
