@@ -10,7 +10,6 @@ import type { FileContents } from "@pierre/diffs";
 import type { ExperimentalDiffFullFileContents } from "@get-bb/plugin-sdk";
 import { Button } from "../ui/button";
 import { DiffLoadingSkeleton } from "../ui/diff-loading-skeleton";
-import { usePointerCoarse } from "../ui/hooks/use-pointer-coarse";
 import {
   getWrappedImageIndex,
   IMAGE_TRANSPARENCY_CHECKER_STYLE,
@@ -91,7 +90,6 @@ type DiffFileEnrichmentState =
 type DiffContextExpansionStatus =
   | "unavailable"
   | "idle"
-  | "prefetching"
   | "loading"
   | "ready"
   | "error";
@@ -109,15 +107,6 @@ function canExpandContextForChangeKind(
     changeKind === "renamed" ||
     changeKind === "copied"
   );
-}
-
-function scheduleIdleWork(work: () => void): () => void {
-  if (typeof window.requestIdleCallback === "function") {
-    const handle = window.requestIdleCallback(work, { timeout: 2_000 });
-    return () => window.cancelIdleCallback(handle);
-  }
-  const handle = window.setTimeout(work, 200);
-  return () => window.clearTimeout(handle);
 }
 
 function buildDiffFileContentPlan(
@@ -329,10 +318,7 @@ export function useGitDiffCardBody({
     status: "idle",
   });
   const [hasLoadedDeletedDiff, setHasLoadedDeletedDiff] = useState(false);
-  const [contextRequestVersion, setContextRequestVersion] = useState(0);
-  const [isContextRequestedByUser, setIsContextRequestedByUser] =
-    useState(false);
-  const isPointerCoarse = usePointerCoarse();
+  const [isContextRequested, setIsContextRequested] = useState(false);
   const [resetSource, setResetSource] = useState({
     identity: fileContentPlan.identity,
     isImageCard,
@@ -350,8 +336,7 @@ export function useGitDiffCardBody({
     });
     setEnrichment({ status: "idle" });
     setHasLoadedDeletedDiff(false);
-    setContextRequestVersion(0);
-    setIsContextRequestedByUser(false);
+    setIsContextRequested(false);
   }
   const shouldGateDeletedDiff =
     isDeletedFile && !isImageCard && !isSvgCard && !hasLoadedDeletedDiff;
@@ -364,25 +349,7 @@ export function useGitDiffCardBody({
     canExpandContextForChangeKind(changeKind);
   const shouldFetchContents =
     !shouldGateDeletedDiff &&
-    (needsContentsToRender || (canExpandContext && contextRequestVersion > 0));
-  useEffect(() => {
-    if (
-      isPointerCoarse ||
-      shouldGateDeletedDiff ||
-      !canExpandContext ||
-      contextRequestVersion > 0
-    ) {
-      return;
-    }
-    return scheduleIdleWork(() => {
-      setContextRequestVersion((version) => (version === 0 ? 1 : version));
-    });
-  }, [
-    canExpandContext,
-    contextRequestVersion,
-    isPointerCoarse,
-    shouldGateDeletedDiff,
-  ]);
+    (needsContentsToRender || (canExpandContext && isContextRequested));
   const enrichmentStatus = storedEnrichment.status;
   useEffect(() => {
     if (!shouldFetchContents || enrichmentStatus !== "idle") {
@@ -396,15 +363,7 @@ export function useGitDiffCardBody({
       isSvgCard,
       onSettled: setEnrichment,
     });
-  }, [
-    contextRequestVersion,
-    enrichmentStatus,
-    fileContentPlan,
-    fileDiff,
-    isSvgCard,
-    patchText,
-    shouldFetchContents,
-  ]);
+  }, [enrichmentStatus, fileContentPlan, isSvgCard, shouldFetchContents]);
   const enrichment: DiffFileEnrichmentState =
     shouldFetchContents && storedEnrichment.status === "idle"
       ? { status: "loading" }
@@ -414,15 +373,12 @@ export function useGitDiffCardBody({
     setEnrichment((current) =>
       current.status === "error" ? { status: "idle" } : current,
     );
-    setIsContextRequestedByUser(true);
-    setContextRequestVersion((version) => version + 1);
+    setIsContextRequested(true);
   }, []);
   const contextExpansionStatus = getDiffContextExpansionStatus({
     canExpandContext,
-    contextRequested: contextRequestVersion > 0,
+    contextRequested: isContextRequested,
     enrichmentStatus: enrichment.status,
-    isPrefetchedAutomatically: !isPointerCoarse,
-    isRequestedByUser: isContextRequestedByUser,
   });
   const contextExpansion = useMemo<DiffContextExpansionState>(
     () => ({
@@ -465,23 +421,17 @@ function getDiffContextExpansionStatus({
   canExpandContext,
   contextRequested,
   enrichmentStatus,
-  isPrefetchedAutomatically,
-  isRequestedByUser,
 }: {
   canExpandContext: boolean;
   contextRequested: boolean;
   enrichmentStatus: DiffFileEnrichmentState["status"];
-  isPrefetchedAutomatically: boolean;
-  isRequestedByUser: boolean;
 }): DiffContextExpansionStatus {
   if (!canExpandContext) return "unavailable";
-  const loadingStatus = isRequestedByUser ? "loading" : "prefetching";
   switch (enrichmentStatus) {
     case "idle":
-      if (contextRequested) return loadingStatus;
-      return isPrefetchedAutomatically ? "prefetching" : "idle";
+      return contextRequested ? "loading" : "idle";
     case "loading":
-      return loadingStatus;
+      return "loading";
     case "ready":
       return "ready";
     case "error":
@@ -828,11 +778,7 @@ function GitDiffCardContextExpansionFooter({
   reservesCollapseGutter,
 }: GitDiffCardContextExpansionFooterProps) {
   const { status, request } = contextExpansion;
-  if (
-    status === "unavailable" ||
-    status === "ready" ||
-    status === "prefetching"
-  ) {
+  if (status === "unavailable" || status === "ready") {
     return null;
   }
   return (

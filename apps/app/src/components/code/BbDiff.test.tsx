@@ -132,6 +132,42 @@ describe("BbDiff", () => {
     });
   });
 
+  it("skips processFile on partial hunk renders and enriches once full file contents arrive", async () => {
+    const file = fixture();
+    const { rerender } = render(
+      <BbDiff
+        file={file}
+        patchText={PATCH}
+        view="unified"
+        overflow="scroll"
+        showLineNumbers
+        fullFileContents={null}
+      />,
+    );
+    await screen.findByTestId("pierre-file-diff");
+    expect(pierre.processFileCalls).toBe(0);
+    expect(pierre.lastFileDiff).toBe(file);
+    expect(pierre.lastOptions).not.toHaveProperty("expansionLineCount");
+
+    rerender(
+      <BbDiff
+        file={file}
+        patchText={PATCH}
+        view="unified"
+        overflow="scroll"
+        showLineNumbers
+        fullFileContents={FULL_FILE_CONTENTS}
+      />,
+    );
+
+    expect(pierre.processFileCalls).toBe(1);
+    expect(pierre.lastOptions?.expansionLineCount).toBe(30);
+    expect(pierre.lastFileDiff).toMatchObject({
+      isPartial: false,
+      additionLines: expect.arrayContaining(["const newTail = true;\n"]),
+    });
+  });
+
   it("enriches matching full contents and enables context expansion", async () => {
     render(
       <BbDiff
