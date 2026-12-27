@@ -54,7 +54,10 @@ for (const plugin of selected) {
     toolchain,
   );
   const app = manifest.bb?.app
-    ? await buildPluginApp(rootDirectory, bbPackage.version, toolchain)
+    ? await buildPluginApp(rootDirectory, bbPackage.version, toolchain, {
+        minify: true,
+        hostProvidedZod: true,
+      })
     : null;
   const host = manifest.bb?.host
     ? await buildPluginHost(rootDirectory, bbPackage.version, toolchain)

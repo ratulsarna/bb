@@ -1,4 +1,4 @@
-import * as z from "zod/mini";
+import * as z from "zod";
 import type { ComposerMention } from "@get-bb/plugin-sdk/app";
 import type { JSONContent } from "@tiptap/react";
 import {

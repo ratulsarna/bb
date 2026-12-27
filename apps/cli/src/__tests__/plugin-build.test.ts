@@ -12,6 +12,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { PLUGIN_SDK_MAJOR, PLUGIN_SDK_VERSION } from "@bb/domain";
 import { scaffoldPlugin } from "@bb/templates/plugin-scaffold";
@@ -20,6 +21,7 @@ import {
   resolvePluginBuildToolchain,
   type PluginBuildToolchain,
 } from "@bb/plugin-build";
+import { registerPluginCommands } from "../commands/plugin.js";
 function testToolchain() {
   return resolvePluginBuildToolchain(join(tmpdir(), "bb-toolchain-unused"));
 }
@@ -360,6 +362,87 @@ describe("buildPluginApp", () => {
     } finally {
       delete (globalThis as { __bbPluginRuntime?: unknown }).__bbPluginRuntime;
     }
+  });
+
+  it("defaults to hostProvidedZod and tree-shakes unused host shim exports", async () => {
+    await writeFile(join(root, "package.json"), FIXTURE_PACKAGE_JSON);
+    await writeFile(join(root, "server.ts"), "export default () => {};\n");
+    await writeFile(
+      join(root, "app.tsx"),
+      [
+        'import { definePluginApp } from "@get-bb/plugin-sdk/app";',
+        'import { z } from "zod";',
+        "export const schema = z.object({ id: z.string() });",
+        "export default definePluginApp(() => {});",
+        "",
+      ].join("\n"),
+    );
+    await linkScaffoldDeps(root, ["zod"]);
+
+    const result = await buildPluginApp(
+      root,
+      TEST_BB_VERSION,
+      await testToolchain(),
+    );
+    const js = await readFile(result.jsPath, "utf8");
+    const meta = JSON.parse(await readFile(result.metaPath, "utf8")) as {
+      runtimeSlots: string[];
+    };
+    expect(meta.runtimeSlots).toEqual(["pluginSdkApp", "zod"]);
+    expect(js).not.toContain("ZodDiscriminatedUnion");
+    expect(js).not.toContain("experimental_ThreadActionsContextMenu");
+
+    const realZod = await import("zod");
+    (globalThis as { __bbPluginRuntime?: unknown }).__bbPluginRuntime = {
+      pluginSdkApp: {
+        definePluginApp: (setup: unknown) => ({ __bbPluginApp: true, setup }),
+      },
+      zod: realZod,
+    };
+    try {
+      const mod = (await import(
+        /* @vite-ignore */ `${pathToFileURL(result.jsPath).href}?host-zod`
+      )) as { schema?: { parse: (v: unknown) => unknown } };
+      expect(mod.schema?.parse({ id: "ok" })).toEqual({ id: "ok" });
+    } finally {
+      delete (globalThis as { __bbPluginRuntime?: unknown }).__bbPluginRuntime;
+    }
+  });
+
+  it("supports --bundle-zod in `bb plugin build` to opt out of host-provided zod", async () => {
+    await writeFile(join(root, "package.json"), FIXTURE_PACKAGE_JSON);
+    await writeFile(join(root, "server.ts"), "export default () => {};\n");
+    await writeFile(
+      join(root, "app.tsx"),
+      [
+        'import { definePluginApp } from "@get-bb/plugin-sdk/app";',
+        'import { z } from "zod";',
+        "export const schema = z.object({ id: z.string() });",
+        "export default definePluginApp(() => {});",
+        "",
+      ].join("\n"),
+    );
+    await linkScaffoldDeps(root, ["zod"]);
+
+    const runBuild = async (args: string[]) => {
+      const program = new Command();
+      registerPluginCommands(program, () => "http://localhost");
+      await program.parseAsync(["node", "bb", "plugin", "build", ...args]);
+    };
+
+    await runBuild([root]);
+    const defaultMeta = JSON.parse(
+      await readFile(join(root, "dist", "app.meta.json"), "utf8"),
+    ) as { runtimeSlots: string[] };
+    expect(defaultMeta.runtimeSlots).toContain("zod");
+
+    await runBuild([root, "--bundle-zod"]);
+    const bundledMeta = JSON.parse(
+      await readFile(join(root, "dist", "app.meta.json"), "utf8"),
+    ) as { runtimeSlots: string[] };
+    const bundledJs = await readFile(join(root, "dist", "app.js"), "utf8");
+    expect(bundledMeta.runtimeSlots).not.toContain("zod");
+    expect(bundledJs).toContain("ZodError");
   });
 });
 

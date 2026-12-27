@@ -400,8 +400,10 @@ Authoring a plugin
   bb plugin install .            Register the directory in place
   bb plugin dev [path]           Watch sources, rebuild, and reload the
                                  installed plugin on every save
-  bb plugin build [path]         Compile the plugin into dist/; no server
-                                 required
+  bb plugin build [path] [--bundle-zod]
+                                 Compile the plugin into dist/; no server
+                                 required (--bundle-zod bundles the plugin's
+                                 own zod copy for pre-0.6.118 hosts)
   bb plugin types [path] [--check]  Sync the plugin's SDK and shimmed-package
                                  type pins to this bb; keep the SDK in
                                  dependencies when an entry needs its own
