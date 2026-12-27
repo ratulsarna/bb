@@ -1118,17 +1118,28 @@ function selectStandardTimelineEventRows(
       TIMELINE_CURSOR_UNAVAILABLE_MESSAGE,
     );
   }
+  const hintStart =
+    page.segmentLimit > 0 && hints.length > page.segmentLimit
+      ? hints[page.segmentLimit - 1]?.sequence
+      : undefined;
+  const skipBudgetFloor =
+    (contentCursor !== undefined && page.kind === "older") ||
+    (hintStart !== undefined && beforeSequence - hintStart <= eventBudget) ||
+    (hints.length <= page.segmentLimit &&
+      beforeSequence - epochSequenceStart <= eventBudget);
   const budgetFloor =
-    knownBudgetFloor === null
-      ? findTimelineWindowBudgetFloorSequence(db, {
-          threadId: thread.id,
-          sequenceStart: epochSequenceStart,
-          beforeSequence,
-          eventBudget,
-          excludedTypes: THREAD_TIMELINE_EXCLUDED_EVENT_TYPES,
-          excludeDiagnosticEvents,
-        })
-      : knownBudgetFloor.sequence;
+    knownBudgetFloor !== null
+      ? knownBudgetFloor.sequence
+      : skipBudgetFloor
+        ? undefined
+        : findTimelineWindowBudgetFloorSequence(db, {
+            threadId: thread.id,
+            sequenceStart: epochSequenceStart,
+            beforeSequence,
+            eventBudget,
+            excludedTypes: THREAD_TIMELINE_EXCLUDED_EVENT_TYPES,
+            excludeDiagnosticEvents,
+          });
   const groupingContext = measureThreadTimelineStage(
     profile,
     "ordering-context-query",

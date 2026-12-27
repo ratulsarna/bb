@@ -83,7 +83,7 @@ const SESSION_EXTENSION_MS = 150;
 const MOMENTUM_SESSION_MS = 3_000;
 const FREE: ReadingPosition = { kind: "free" };
 const CONTENT_MUTATIONS: MutationObserverInit = {
-  attributeFilter: ["class", "hidden", "open"],
+  attributeFilter: ["hidden", "open"],
   characterData: true,
   childList: true,
   subtree: true,
@@ -157,7 +157,10 @@ export class ScrollPositionKeeper {
   private settleTimeout: number | null = null;
   private clampFrame: number | null = null;
   private attachFrame: number | null = null;
+  private floorElement: HTMLElement | null = null;
   private floorHeight = 0;
+  private capturedAnchorElement: HTMLElement | null = null;
+  private capturedAnchorTop = 0;
   private windowFindOpen = false;
   private readonly lists = new Set<ScrollWindowList>();
   private readonly listeners = new Set<() => void>();
@@ -318,9 +321,34 @@ export class ScrollPositionKeeper {
     window.addEventListener(WINDOW_FIND_OPEN_EVENT, onWindowFindOpen);
     window.addEventListener("focus", onWindowFocus);
     const content = this.options.getContentElement();
+    let contentHeight =
+      content !== null ? content.getBoundingClientRect().height : 0;
+    let contentHeightReconciled = false;
     let observer: ResizeObserver | undefined;
     if (typeof ResizeObserver !== "undefined") {
-      observer = new ResizeObserver(() => {
+      observer = new ResizeObserver((entries) => {
+        if (content !== null && entries.length > 0) {
+          let onlyUnchangedContent = contentHeightReconciled;
+          for (const entry of entries) {
+            if (entry.target !== content) {
+              onlyUnchangedContent = false;
+              continue;
+            }
+            const blockSize = entry.borderBoxSize?.[0]?.blockSize;
+            if (blockSize === undefined) {
+              onlyUnchangedContent = false;
+              continue;
+            }
+            if (Math.abs(blockSize - contentHeight) >= MIN_WRITE_PX) {
+              onlyUnchangedContent = false;
+              contentHeight = blockSize;
+            }
+          }
+          contentHeightReconciled = false;
+          if (onlyUnchangedContent) {
+            return;
+          }
+        }
         this.remeasure();
       });
       observer.observe(scrollElement);
@@ -334,13 +362,13 @@ export class ScrollPositionKeeper {
     }
     let mutationObserver: MutationObserver | undefined;
     if (content !== null && typeof MutationObserver !== "undefined") {
-      let contentHeight = content.getBoundingClientRect().height;
       const onContentMutation = () => {
         const height = content.getBoundingClientRect().height;
         if (height === contentHeight) {
           return;
         }
         contentHeight = height;
+        contentHeightReconciled = true;
         this.remeasure();
       };
       mutationObserver = new MutationObserver(onContentMutation);
@@ -555,6 +583,9 @@ export class ScrollPositionKeeper {
     }
     if (this.deferred !== 0) this.scheduleDeferredWrite();
     if (this.attachIfAtEnd(scrollElement)) return;
+    if (this.lists.size === 0 && this.positionListeners.size === 0) {
+      return;
+    }
     if (position.kind === "bottom") {
       this.notifyLists();
       return;
@@ -565,16 +596,18 @@ export class ScrollPositionKeeper {
       beforePosition.kind === "anchor" ? beforePosition.element : null;
     const beforeTop =
       beforeElement !== null && beforeElement.isConnected
-        ? beforeElement.getBoundingClientRect().top
+        ? this.capturedAnchorElement === beforeElement
+          ? this.capturedAnchorTop
+          : beforeElement.getBoundingClientRect().top
         : null;
     this.notifyLists();
     const layoutChanged =
-      beforePosition.kind !== "anchor" ||
-      beforeElement === null ||
-      !beforeElement.isConnected ||
       scrollElement.scrollHeight !== beforeScrollHeight ||
-      (beforeTop !== null &&
-        beforeElement.getBoundingClientRect().top !== beforeTop);
+      (beforePosition.kind !== "anchor" || beforeElement === null
+        ? this.options.getTopLevelRows(scrollElement).length > 0
+        : !beforeElement.isConnected ||
+          (beforeTop !== null &&
+            beforeElement.getBoundingClientRect().top !== beforeTop));
     if (layoutChanged) {
       if (this.position.kind === "anchor") this.apply(scrollElement, false);
       this.setPosition(this.capture(scrollElement) ?? FREE);
@@ -775,24 +808,28 @@ export class ScrollPositionKeeper {
     let low = 0;
     let high = rows.length - 1;
     let straddling = -1;
+    let straddlingRect: DOMRect | undefined;
     while (low <= high) {
       const index = low + Math.floor((high - low) / 2);
       const row = rows[index];
       if (row === undefined) break;
-      if (row.getBoundingClientRect().bottom <= viewportTop + 0.5) {
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom <= viewportTop + 0.5) {
         low = index + 1;
       } else {
         straddling = index;
+        straddlingRect = rect;
         high = index - 1;
       }
     }
     const first = straddling < 0 ? undefined : rows[straddling];
-    const firstTop = first?.getBoundingClientRect().top;
+    const firstTop = straddlingRect?.top;
     if (
       first === undefined ||
       firstTop === undefined ||
       firstTop >= viewportBottom
     ) {
+      this.capturedAnchorElement = null;
       return this.captureFromLists(viewportTop);
     }
     const firstKey = first.getAttribute(ROW_ID_ATTRIBUTE);
@@ -800,28 +837,35 @@ export class ScrollPositionKeeper {
       this.topRow = { key: firstKey, element: first };
     }
     let chosen = first;
+    let chosenTop = firstTop;
+    let nextTop: number | undefined;
     if (firstTop < viewportTop - 0.5) {
       const next = rows[straddling + 1];
-      const nested =
-        next !== undefined && next.getBoundingClientRect().top < viewportBottom
-          ? null
-          : firstRowStartingInViewport(
-              first.querySelectorAll<HTMLElement>(ROW_SELECTOR),
-              viewportTop,
-              viewportBottom,
-            );
+      nextTop = next?.getBoundingClientRect().top;
+      const nextStartsInViewport =
+        next !== undefined && nextTop !== undefined && nextTop < viewportBottom;
+      const nested = nextStartsInViewport
+        ? null
+        : firstRowStartingInViewport(
+            first.querySelectorAll<HTMLElement>(ROW_SELECTOR),
+            viewportTop,
+            viewportBottom,
+          );
       if (nested !== null) {
         chosen = nested;
-      } else if (
-        next !== undefined &&
-        next.getBoundingClientRect().top < viewportBottom
-      ) {
+        chosenTop = nested.getBoundingClientRect().top;
+      } else if (nextStartsInViewport && nextTop !== undefined) {
         chosen = next;
+        chosenTop = nextTop;
       }
     }
     const key = chosen.getAttribute(ROW_ID_ATTRIBUTE);
-    if (key === null) return null;
-    const chosenTop = chosen.getBoundingClientRect().top;
+    if (key === null) {
+      this.capturedAnchorElement = null;
+      return null;
+    }
+    this.capturedAnchorElement = chosen;
+    this.capturedAnchorTop = chosenTop;
     const neighbors: AnchorNeighbor[] = [];
     for (
       let index = straddling;
@@ -830,7 +874,12 @@ export class ScrollPositionKeeper {
     ) {
       const row = rows[index];
       if (row === undefined || row === chosen) continue;
-      const top = row.getBoundingClientRect().top;
+      const top =
+        index === straddling
+          ? firstTop
+          : index === straddling + 1 && nextTop !== undefined
+            ? nextTop
+            : row.getBoundingClientRect().top;
       if (top >= viewportBottom) break;
       const rowKey = row.getAttribute(ROW_ID_ATTRIBUTE);
       if (rowKey !== null)
@@ -1043,13 +1092,27 @@ export class ScrollPositionKeeper {
     const floor = this.options.getFloorElement();
     const height = this.naturalFloorHeight();
     if (floor === null || height === null) return;
+    if (
+      this.floorElement === floor &&
+      Math.abs(height - this.floorHeight) < MIN_WRITE_PX
+    ) {
+      return;
+    }
+    this.floorElement = floor;
     this.floorHeight = height;
-    floor.style.height = `${height}px`;
-    floor.style.marginBottom = `${-height}px`;
+    const nextHeight = `${height}px`;
+    const nextMarginBottom = `${-height}px`;
+    if (floor.style.height !== nextHeight) {
+      floor.style.height = nextHeight;
+    }
+    if (floor.style.marginBottom !== nextMarginBottom) {
+      floor.style.marginBottom = nextMarginBottom;
+    }
   }
 
   private clearFloor(): void {
     const floor = this.options.getFloorElement();
+    this.floorElement = null;
     this.floorHeight = 0;
     if (floor === null) return;
     floor.style.height = "";

@@ -1734,3 +1734,65 @@ it("keeps a pending steer off every page and on the latest page until the turn a
     db.$client.close();
   }
 });
+
+it("skips the budget-floor query with exact parity when the hinted window fits in eventBudget", () => {
+  const { db, thread } = setup();
+  try {
+    insertTurns(db, thread, 30, [
+      ...Array.from({ length: 20 }, () => 25),
+      ...Array.from({ length: 10 }, () => 3),
+    ]);
+
+    const preparedOffsetQueries: string[] = [];
+    const client = db.$client;
+    const originalPrepare = client.prepare.bind(client);
+    client.prepare = ((source: string) => {
+      const statement = originalPrepare(source);
+      if (source.includes("offset")) {
+        const originalGet = statement.get.bind(statement);
+        statement.get = ((...params: unknown[]) => {
+          preparedOffsetQueries.push(JSON.stringify(params));
+          return originalGet(...params);
+        }) as typeof statement.get;
+      }
+      return statement;
+    }) as typeof client.prepare;
+
+    const options = {
+      completedTurnDisplay: "collapse" as const,
+      includeClearedContextHistory: false,
+      includeDiagnosticOperations: false,
+      compactionOfferEnabled: false,
+      summarizeShellCommands: true,
+      includeNestedRows: true,
+      maxInlineOutputChars: null,
+      maxSeq: 0,
+      page: { kind: "latest" as const, segmentLimit: 10 },
+    };
+
+    const skipped = buildThreadTimelineWithProfile(db, thread, {
+      ...options,
+      eventBudget: 200,
+    }).response;
+    const nonZeroOffsetCallsWhenSkipped = preparedOffsetQueries.filter(
+      (params) =>
+        !params.endsWith(",0]") && !params.includes('"eventBudget":0'),
+    );
+    expect(nonZeroOffsetCallsWhenSkipped).toEqual([]);
+
+    const forcedFloor = buildThreadTimelineWithProfile(db, thread, {
+      ...options,
+      eventBudget: 59,
+    }).response;
+    const reference = buildThreadTimelineWithProfile(db, thread, {
+      ...options,
+      eventBudget: LARGE_BUDGET,
+    }).response;
+
+    expect(skipped).toEqual(reference);
+    expect(forcedFloor.rows.length).toBeLessThanOrEqual(skipped.rows.length);
+    expect(skipped.timelinePage.olderCursor).not.toBeNull();
+  } finally {
+    db.$client.close();
+  }
+});

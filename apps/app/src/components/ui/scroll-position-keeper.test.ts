@@ -1221,4 +1221,75 @@ describe("ScrollPositionKeeper", () => {
 
     expect(timeline.topOf("row-3")).toBe(before);
   });
+
+  it("skips redundant floor style writes across repeated remeasures when height is unchanged and updates when it changes", () => {
+    const timeline = createTimeline(rowsOf(10), { attached: true });
+    const floor = timeline.scrollElement.firstElementChild?.firstElementChild;
+    if (!(floor instanceof HTMLElement)) {
+      throw new Error("Expected floor element");
+    }
+    const proto = Object.getPrototypeOf(floor.style) as CSSStyleDeclaration;
+    const heightDescriptor = Object.getOwnPropertyDescriptor(proto, "height");
+    const marginDescriptor = Object.getOwnPropertyDescriptor(
+      proto,
+      "marginBottom",
+    );
+    let heightWrites = 0;
+    let marginWrites = 0;
+    Object.defineProperty(floor.style, "height", {
+      configurable: true,
+      get() {
+        return heightDescriptor?.get?.call(this) ?? "";
+      },
+      set(value: string) {
+        heightWrites += 1;
+        heightDescriptor?.set?.call(this, value);
+      },
+    });
+    Object.defineProperty(floor.style, "marginBottom", {
+      configurable: true,
+      get() {
+        return marginDescriptor?.get?.call(this) ?? "";
+      },
+      set(value: string) {
+        marginWrites += 1;
+        marginDescriptor?.set?.call(this, value);
+      },
+    });
+
+    for (let index = 0; index < 10; index += 1) {
+      timeline.keeper.remeasure();
+    }
+    expect(heightWrites).toBe(0);
+    expect(marginWrites).toBe(0);
+
+    timeline.resize("row-9", 450);
+    timeline.keeper.remeasure();
+    expect(heightWrites).toBe(1);
+    expect(marginWrites).toBe(1);
+    expect(timeline.layout.scrollTop).toBe(timeline.layout.maxScrollTop());
+  });
+
+  it("ignores subtree class mutations without reading layout and still anchors on real resizes", async () => {
+    const timeline = createTimeline(rowsOf(10));
+    timeline.userScrollTo(450);
+    const before = timeline.topOf("row-3");
+    const rectReads = vi.spyOn(Element.prototype, "getBoundingClientRect");
+    rectReads.mockClear();
+    const remeasure = vi.spyOn(timeline.keeper, "remeasure");
+
+    for (let index = 0; index < 10; index += 1) {
+      timeline.element(`row-${index}`).className = "hovered active";
+    }
+    await Promise.resolve();
+
+    expect(rectReads).not.toHaveBeenCalled();
+    expect(remeasure).not.toHaveBeenCalled();
+
+    timeline.resize("row-1", 420);
+    timeline.layout.flushResizeObservers();
+
+    expect(timeline.topOf("row-3")).toBe(before);
+    expect(timeline.keeper.isAttached()).toBe(false);
+  });
 });
