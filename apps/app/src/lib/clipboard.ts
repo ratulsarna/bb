@@ -1,5 +1,4 @@
 import { useCallback } from "react";
-import { z } from "zod";
 import { useCopiedFeedback } from "@bb/shared-ui/copy-button";
 import { appToast } from "@/components/ui/app-toast";
 import { getBbDesktopInfo } from "@/lib/bb-desktop";
@@ -145,6 +144,15 @@ export async function copyToClipboard(
   );
 }
 
+function isCopiedResponse(value: unknown): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Reflect.get(value, "copied") === true
+  );
+}
+
 async function copyTextAndImageToClipboard(
   text: string,
   imageUrl: string,
@@ -163,7 +171,7 @@ async function copyTextAndImageToClipboard(
       return false;
     try {
       const result = await shell.copyRichText(text, html);
-      return z.object({ copied: z.literal(true) }).safeParse(result).success;
+      return isCopiedResponse(result);
     } catch {
       return false;
     }
@@ -171,7 +179,7 @@ async function copyTextAndImageToClipboard(
   if (shell?.copyTextAndImage) {
     try {
       const result = await shell.copyTextAndImage(text, absoluteImageUrl);
-      return z.object({ copied: z.literal(true) }).safeParse(result).success;
+      return isCopiedResponse(result);
     } catch {
       return false;
     }

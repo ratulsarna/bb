@@ -1,4 +1,3 @@
-import { z } from "zod";
 import type {
   SystemAppUpdateAvailable,
   SystemAppUpdateResult,
@@ -92,16 +91,26 @@ export function appUpdateRevisionKey(status: SystemAppUpdateStatus): string {
   return `${status.current.version}:${status.current.commit ?? ""}`;
 }
 
-const threadsRunningErrorBodySchema = z.object({
-  code: z.literal("threads_running"),
-  details: z.object({ runningThreadCount: z.number().int().positive() }),
-});
-
 export function runningThreadCountFromError(error: unknown): number | null {
   const httpError = asHttpError(error);
   if (httpError === null) return null;
-  const parsed = threadsRunningErrorBodySchema.safeParse(httpError.body);
-  return parsed.success ? parsed.data.details.runningThreadCount : null;
+  const body = httpError.body;
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return null;
+  }
+  if (Reflect.get(body, "code") !== "threads_running") return null;
+  const details = Reflect.get(body, "details");
+  if (
+    typeof details !== "object" ||
+    details === null ||
+    Array.isArray(details)
+  ) {
+    return null;
+  }
+  const count = Reflect.get(details, "runningThreadCount");
+  return typeof count === "number" && Number.isInteger(count) && count > 0
+    ? count
+    : null;
 }
 
 export function runningThreadsCaption(count: number): string {

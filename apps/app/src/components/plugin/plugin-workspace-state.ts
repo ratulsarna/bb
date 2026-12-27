@@ -1,18 +1,36 @@
-import { z } from "zod";
 import { getLocalStorage } from "@/lib/browser-storage";
 
 export const PLUGINS_BROWSE_PANEL_STATE_ID = "plugins-browse";
 
 const LEGACY_PLUGIN_WORKSPACE_STORAGE_KEY = "bb.plugins.workspace.tabs";
-
-const legacyPluginWorkspaceSchema = z.object({
-  tabs: z.array(z.string().min(1)).max(100),
-  activePluginId: z.string().nullable(),
-});
+const MAX_LEGACY_PLUGIN_TABS = 100;
 
 export interface LegacyPluginWorkspaceTabs {
   detailKeys: readonly string[];
   activeDetailKey: string | null;
+}
+
+function parseLegacyPluginWorkspace(
+  value: unknown,
+): { tabs: string[]; activePluginId: string | null } | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const rawTabs = Reflect.get(value, "tabs");
+  const activePluginId = Reflect.get(value, "activePluginId");
+  if (
+    !Array.isArray(rawTabs) ||
+    rawTabs.length > MAX_LEGACY_PLUGIN_TABS ||
+    (activePluginId !== null && typeof activePluginId !== "string")
+  ) {
+    return null;
+  }
+  const tabs: string[] = [];
+  for (const tab of rawTabs) {
+    if (typeof tab !== "string" || tab.length === 0) return null;
+    tabs.push(tab);
+  }
+  return { tabs, activePluginId };
 }
 
 export function takeLegacyPluginWorkspaceTabs(): LegacyPluginWorkspaceTabs | null {
@@ -26,10 +44,10 @@ export function takeLegacyPluginWorkspaceTabs(): LegacyPluginWorkspaceTabs | nul
   } catch {
     return null;
   }
-  const parsed = legacyPluginWorkspaceSchema.safeParse(value);
-  if (!parsed.success) return null;
-  const detailKeys = [...new Set(parsed.data.tabs)];
-  const activeDetailKey = parsed.data.activePluginId;
+  const parsed = parseLegacyPluginWorkspace(value);
+  if (parsed === null) return null;
+  const detailKeys = [...new Set(parsed.tabs)];
+  const activeDetailKey = parsed.activePluginId;
   return {
     detailKeys,
     activeDetailKey:

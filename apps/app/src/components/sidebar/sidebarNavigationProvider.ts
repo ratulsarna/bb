@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { useAtomValue } from "jotai";
-import { z } from "zod";
 import type { ExperimentalSidebarNavigationPlacement } from "@get-bb/plugin-sdk";
-import { createLastKnownCache } from "@/lib/last-known-cache";
+import {
+  createLastKnownCache,
+  type LastKnownCacheSchema,
+} from "@/lib/last-known-cache";
 import {
   usePluginFrontendLoadFailed,
   usePluginFrontendsSettled,
@@ -32,11 +34,29 @@ export type ResolvedSidebarNavigation =
   | { kind: "failed" }
   | { kind: "missing" };
 
-const lastResolvedSchema = z.object({
-  key: z.string().min(1),
-  placement: z.enum(["rail", "list"]),
-});
-export type LastResolvedSidebarNavigation = z.infer<typeof lastResolvedSchema>;
+export interface LastResolvedSidebarNavigation {
+  key: string;
+  placement: "rail" | "list";
+}
+
+const lastResolvedSchema: LastKnownCacheSchema<LastResolvedSidebarNavigation> =
+  {
+    safeParse(input) {
+      if (typeof input !== "object" || input === null || Array.isArray(input)) {
+        return { success: false };
+      }
+      const key = Reflect.get(input, "key");
+      const placement = Reflect.get(input, "placement");
+      if (
+        typeof key !== "string" ||
+        key.length === 0 ||
+        (placement !== "rail" && placement !== "list")
+      ) {
+        return { success: false };
+      }
+      return { success: true, data: { key, placement } };
+    },
+  };
 
 function resolvedPlugin(
   slot: ExperimentalSidebarNavigationSlot,

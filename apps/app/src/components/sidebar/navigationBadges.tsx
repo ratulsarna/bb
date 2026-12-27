@@ -4,7 +4,6 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { z } from "zod";
 import type { ExperimentalBadge } from "@get-bb/plugin-sdk";
 import { PluginSlotMount } from "@/components/plugin/PluginSlotMount";
 import type { PluginNavPanelSlot } from "@/lib/plugin-slots";
@@ -31,27 +30,93 @@ function graphemeCount(text: string): number {
   return count;
 }
 
-const navigationBadgeSchema = z
-  .object({
-    count: z.number().int().positive().optional(),
-    text: z
-      .string()
-      .trim()
-      .min(1)
-      .refine(
-        (text) => graphemeCount(text) <= MAX_BADGE_TEXT_GRAPHEMES,
-        `text must be at most ${MAX_BADGE_TEXT_GRAPHEMES} characters`,
-      )
-      .optional(),
-    tone: z.enum(["neutral", "warning", "critical"]).optional(),
-    label: z.string().trim().min(1),
-  })
-  .strict()
-  .refine(
-    (badge) => badge.count === undefined || badge.text === undefined,
-    "count and text cannot both be set",
-  )
-  .nullable();
+type ParsedBadgeResult =
+  | { ok: true; data: ExperimentalBadge | null }
+  | { ok: false; message: string };
+
+function isBadgeTone(
+  value: unknown,
+): value is NonNullable<ExperimentalBadge["tone"]> {
+  return value === "neutral" || value === "warning" || value === "critical";
+}
+
+function parseNavigationBadge(value: unknown): ParsedBadgeResult {
+  if (value === null) return { ok: true, data: null };
+  if (typeof value !== "object" || Array.isArray(value)) {
+    return { ok: false, message: "expected an object or null" };
+  }
+  for (const key of Object.keys(value)) {
+    if (
+      key !== "count" &&
+      key !== "text" &&
+      key !== "tone" &&
+      key !== "label"
+    ) {
+      return { ok: false, message: `unrecognized key "${key}"` };
+    }
+  }
+  const rawCount = Reflect.get(value, "count");
+  let count: number | undefined;
+  if (rawCount !== undefined) {
+    if (
+      typeof rawCount !== "number" ||
+      !Number.isInteger(rawCount) ||
+      rawCount <= 0
+    ) {
+      return { ok: false, message: "count must be a positive integer" };
+    }
+    count = rawCount;
+  }
+  const rawText = Reflect.get(value, "text");
+  let text: string | undefined;
+  if (rawText !== undefined) {
+    if (typeof rawText !== "string") {
+      return { ok: false, message: "text must be a string" };
+    }
+    const trimmed = rawText.trim();
+    if (trimmed.length === 0) {
+      return { ok: false, message: "text must not be empty" };
+    }
+    if (graphemeCount(trimmed) > MAX_BADGE_TEXT_GRAPHEMES) {
+      return {
+        ok: false,
+        message: `text must be at most ${MAX_BADGE_TEXT_GRAPHEMES} characters`,
+      };
+    }
+    text = trimmed;
+  }
+  const rawTone = Reflect.get(value, "tone");
+  let tone: ExperimentalBadge["tone"];
+  if (rawTone !== undefined) {
+    if (!isBadgeTone(rawTone)) {
+      return {
+        ok: false,
+        message: "tone must be neutral, warning, or critical",
+      };
+    }
+    tone = rawTone;
+  }
+  const rawLabel = Reflect.get(value, "label");
+  if (typeof rawLabel !== "string") {
+    return { ok: false, message: "label must be a string" };
+  }
+  const label = rawLabel.trim();
+  if (label.length === 0) {
+    return { ok: false, message: "label must not be empty" };
+  }
+  if (count !== undefined && text !== undefined) {
+    return { ok: false, message: "count and text cannot both be set" };
+  }
+  return {
+    ok: true,
+    data: {
+      ...(count === undefined ? {} : { count }),
+      ...(text === undefined ? {} : { text }),
+      ...(tone === undefined ? {} : { tone }),
+      label,
+    },
+  };
+}
 
 function sameBadge(
   left: ExperimentalBadge | undefined | null,
@@ -95,10 +160,10 @@ function navigationBadgeSource(
     itemId,
     setBadges,
   }: NavigationBadgeSourceProps) {
-    const parsed = navigationBadgeSchema.safeParse(useNavigationBadge());
-    if (!parsed.success) {
+    const parsed = parseNavigationBadge(useNavigationBadge());
+    if (!parsed.ok) {
       throw new Error(
-        `experimental_useBadge returned an invalid badge: ${parsed.error.message}`,
+        `experimental_useBadge returned an invalid badge: ${parsed.message}`,
       );
     }
     const count = parsed.data?.count;

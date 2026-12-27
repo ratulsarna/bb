@@ -1,4 +1,3 @@
-import { z } from "zod";
 import { arrayMove } from "@bb/client-core";
 import {
   MAX_PANES,
@@ -792,35 +791,84 @@ export function reconcileSidebarSplitState(
   return preserveSidebarSplitStateIdentity(state, next);
 }
 
-const paneContentSchema = z
-  .object({
-    kind: z.literal("plugin-panel"),
-    pluginId: z.literal(SIDEBAR_SPLIT_PLUGIN_ID),
-    panelPath: z.string().min(1),
-    subPath: z.literal(""),
-  })
-  .strict();
-const paneNodeSchema = z
-  .object({
-    type: z.literal("pane"),
-    paneId: z.string().min(1),
-    content: paneContentSchema,
-  })
-  .strict();
-const layoutNodeSchema: z.ZodType<LayoutNode> = z.lazy(() =>
-  z.union([
-    paneNodeSchema,
-    z
-      .object({
-        type: z.literal("split"),
-        dir: z.enum(["row", "col"]),
-        sizes: z.array(z.number().positive()).min(2),
-        children: z.array(layoutNodeSchema).min(2),
-      })
-      .strict()
-      .refine((node) => node.sizes.length === node.children.length),
-  ]),
-);
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasOnlyKeys(
+  record: Record<string, unknown>,
+  allowed: readonly string[],
+): boolean {
+  for (const key of Object.keys(record)) {
+    if (!allowed.includes(key)) return false;
+  }
+  return true;
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function parseSidebarPaneContent(value: unknown): PaneContent | null {
+  if (!isPlainRecord(value)) return null;
+  if (!hasOnlyKeys(value, ["kind", "pluginId", "panelPath", "subPath"])) {
+    return null;
+  }
+  if (
+    value.kind !== "plugin-panel" ||
+    value.pluginId !== SIDEBAR_SPLIT_PLUGIN_ID ||
+    !isNonEmptyString(value.panelPath) ||
+    value.subPath !== ""
+  ) {
+    return null;
+  }
+  return {
+    kind: "plugin-panel",
+    pluginId: SIDEBAR_SPLIT_PLUGIN_ID,
+    panelPath: value.panelPath,
+    subPath: "",
+  };
+}
+
+function parseSidebarLayoutNode(value: unknown): LayoutNode | null {
+  if (!isPlainRecord(value)) return null;
+  if (value.type === "pane") {
+    if (!hasOnlyKeys(value, ["type", "paneId", "content"])) return null;
+    if (!isNonEmptyString(value.paneId)) return null;
+    const content = parseSidebarPaneContent(value.content);
+    if (content === null) return null;
+    return { type: "pane", paneId: value.paneId, content };
+  }
+  if (value.type === "split") {
+    if (!hasOnlyKeys(value, ["type", "dir", "sizes", "children"])) return null;
+    if (value.dir !== "row" && value.dir !== "col") return null;
+    if (!Array.isArray(value.sizes) || !Array.isArray(value.children)) {
+      return null;
+    }
+    if (
+      value.sizes.length < 2 ||
+      value.children.length < 2 ||
+      value.sizes.length !== value.children.length
+    ) {
+      return null;
+    }
+    const sizes: number[] = [];
+    for (const size of value.sizes) {
+      if (typeof size !== "number" || !Number.isFinite(size) || size <= 0) {
+        return null;
+      }
+      sizes.push(size);
+    }
+    const children: LayoutNode[] = [];
+    for (const child of value.children) {
+      const parsedChild = parseSidebarLayoutNode(child);
+      if (parsedChild === null) return null;
+      children.push(parsedChild);
+    }
+    return { type: "split", dir: value.dir, sizes, children };
+  }
+  return null;
+}
 
 function hasNormalizedSplitSizes(node: LayoutNode): boolean {
   if (node.type === "pane") return true;
@@ -831,114 +879,86 @@ function hasNormalizedSplitSizes(node: LayoutNode): boolean {
   );
 }
 
-const sidebarSplitStateSchema = z
-  .object({
-    version: z.literal(SIDEBAR_SPLIT_LAYOUT_STORAGE_VERSION),
-    groups: z.record(
-      z.string(),
-      z
-        .object({
-          id: z.string().min(1),
-          tabIds: z.array(z.string().min(1)).min(1),
-          activeTabId: z.string().min(1),
-        })
-        .strict(),
-    ),
-    layout: z
-      .object({
-        root: layoutNodeSchema,
-        focusedPaneId: z.string().min(1),
-      })
-      .strict(),
-    maximizedPaneId: z.string().min(1).nullable().optional(),
-  })
-  .strict()
-  .superRefine((state, context) => {
-    const panes = listPanes(state.layout.root);
-    const paneIds = panes.map((pane) => pane.paneId);
-    const groupIds = panes.map(sidebarPaneGroupId);
-    const storedGroupIds = Object.keys(state.groups);
-
-    if (panes.length > MAX_PANES) {
-      context.addIssue({
-        code: "custom",
-        message: `A sidebar split supports at most ${MAX_PANES} panes`,
-        path: ["layout", "root"],
-      });
-    }
-    if (new Set(paneIds).size !== paneIds.length) {
-      context.addIssue({
-        code: "custom",
-        message: "Sidebar pane IDs must be unique",
-        path: ["layout", "root"],
-      });
-    }
-    if (!paneIds.includes(state.layout.focusedPaneId)) {
-      context.addIssue({
-        code: "custom",
-        message: "The focused sidebar pane must exist",
-        path: ["layout", "focusedPaneId"],
-      });
-    }
-    if (!hasNormalizedSplitSizes(state.layout.root)) {
-      context.addIssue({
-        code: "custom",
-        message: "Sidebar split sizes must be normalized",
-        path: ["layout", "root"],
-      });
-    }
-
-    const referencedGroupIds = groupIds.filter(
-      (groupId): groupId is string => groupId !== null,
-    );
+function parseStoredSidebarSplitState(
+  value: unknown,
+): SidebarSplitState | null {
+  if (!isPlainRecord(value)) return null;
+  if (!hasOnlyKeys(value, ["version", "groups", "layout", "maximizedPaneId"])) {
+    return null;
+  }
+  if (value.version !== SIDEBAR_SPLIT_LAYOUT_STORAGE_VERSION) return null;
+  if (!isPlainRecord(value.groups) || !isPlainRecord(value.layout)) return null;
+  if (!hasOnlyKeys(value.layout, ["root", "focusedPaneId"])) return null;
+  if (!isNonEmptyString(value.layout.focusedPaneId)) return null;
+  const root = parseSidebarLayoutNode(value.layout.root);
+  if (root === null) return null;
+  const rawMax = value.maximizedPaneId;
+  if (rawMax !== undefined && rawMax !== null && !isNonEmptyString(rawMax)) {
+    return null;
+  }
+  const groups: Record<string, SidebarTabGroup> = {};
+  for (const [groupKey, rawGroup] of Object.entries(value.groups)) {
+    if (!isPlainRecord(rawGroup)) return null;
+    if (!hasOnlyKeys(rawGroup, ["id", "tabIds", "activeTabId"])) return null;
     if (
-      referencedGroupIds.length !== panes.length ||
-      new Set(referencedGroupIds).size !== referencedGroupIds.length
+      !isNonEmptyString(rawGroup.id) ||
+      !isNonEmptyString(rawGroup.activeTabId) ||
+      !Array.isArray(rawGroup.tabIds) ||
+      rawGroup.tabIds.length === 0
     ) {
-      context.addIssue({
-        code: "custom",
-        message: "Each sidebar pane must reference one unique tab group",
-        path: ["layout", "root"],
-      });
+      return null;
     }
-    if (
-      referencedGroupIds.length !== storedGroupIds.length ||
-      referencedGroupIds.some((groupId) => state.groups[groupId] === undefined)
-    ) {
-      context.addIssue({
-        code: "custom",
-        message: "Sidebar tab groups must map one-to-one to panes",
-        path: ["groups"],
-      });
+    const tabIds: string[] = [];
+    for (const tabId of rawGroup.tabIds) {
+      if (!isNonEmptyString(tabId)) return null;
+      tabIds.push(tabId);
     }
-    for (const [groupKey, group] of Object.entries(state.groups)) {
-      if (group.id !== groupKey) {
-        context.addIssue({
-          code: "custom",
-          message: "Sidebar tab group keys must match their IDs",
-          path: ["groups", groupKey, "id"],
-        });
-      }
-      if (!group.tabIds.includes(group.activeTabId)) {
-        context.addIssue({
-          code: "custom",
-          message: "A sidebar group's active tab must belong to that group",
-          path: ["groups", groupKey, "activeTabId"],
-        });
-      }
+    if (rawGroup.id !== groupKey || !tabIds.includes(rawGroup.activeTabId)) {
+      return null;
     }
-  })
-  .transform((storedState): SidebarSplitState => ({
-    version: storedState.version,
-    groups: storedState.groups,
-    layout: storedState.layout,
+    groups[groupKey] = {
+      id: rawGroup.id,
+      tabIds,
+      activeTabId: rawGroup.activeTabId,
+    };
+  }
+  const layout: SplitLayout = {
+    root,
+    focusedPaneId: value.layout.focusedPaneId,
+  };
+  const panes = listPanes(root);
+  const paneIds = panes.map((pane) => pane.paneId);
+  const groupIds = panes.map(sidebarPaneGroupId);
+  const storedGroupIds = Object.keys(groups);
+  if (
+    panes.length > MAX_PANES ||
+    new Set(paneIds).size !== paneIds.length ||
+    !paneIds.includes(layout.focusedPaneId) ||
+    !hasNormalizedSplitSizes(root)
+  ) {
+    return null;
+  }
+  const referencedGroupIds = groupIds.filter(
+    (groupId): groupId is string => groupId !== null,
+  );
+  if (
+    referencedGroupIds.length !== panes.length ||
+    new Set(referencedGroupIds).size !== referencedGroupIds.length ||
+    referencedGroupIds.length !== storedGroupIds.length ||
+    referencedGroupIds.some((groupId) => groups[groupId] === undefined)
+  ) {
+    return null;
+  }
+  return {
+    version: SIDEBAR_SPLIT_LAYOUT_STORAGE_VERSION,
+    groups,
+    layout,
     maximizedPaneId:
-      storedState.maximizedPaneId !== undefined &&
-      storedState.maximizedPaneId !== null &&
-      findPane(storedState.layout.root, storedState.maximizedPaneId) !== null
-        ? storedState.maximizedPaneId
+      typeof rawMax === "string" && findPane(root, rawMax) !== null
+        ? rawMax
         : null,
-  }));
+  };
+}
 
 export function sidebarSplitStorageKey(panelStateId: string): string {
   return `${SIDEBAR_SPLIT_LAYOUT_STORAGE_PREFIX}.${panelStateId}`;
@@ -1001,13 +1021,13 @@ export function parseSidebarSplitState(
 ): SidebarSplitState {
   if (storedValue !== null) {
     try {
-      const parsed = sidebarSplitStateSchema.safeParse(JSON.parse(storedValue));
-      if (parsed.success) {
+      const parsed = parseStoredSidebarSplitState(JSON.parse(storedValue));
+      if (parsed !== null) {
         return reconcileSidebarSplitState(
           {
-            ...parsed.data,
+            ...parsed,
             groups: Object.fromEntries(
-              Object.entries(parsed.data.groups).map(([id, group]) => [
+              Object.entries(parsed.groups).map(([id, group]) => [
                 id,
                 {
                   ...group,

@@ -1,5 +1,7 @@
-import { z } from "zod";
-import { createLastKnownCache } from "@/lib/last-known-cache";
+import {
+  createLastKnownCache,
+  type LastKnownCacheSchema,
+} from "@/lib/last-known-cache";
 
 export interface MarkdownImageSize {
   width: number;
@@ -8,16 +10,39 @@ export interface MarkdownImageSize {
 
 const REMEMBERED_IMAGE_LIMIT = 500;
 
+type RememberedImageEntry = [string, number, number];
+
+const rememberedImageSizesSchema: LastKnownCacheSchema<RememberedImageEntry[]> =
+  {
+    safeParse(input) {
+      if (!Array.isArray(input)) return { success: false };
+      const entries: RememberedImageEntry[] = [];
+      for (const item of input) {
+        if (!Array.isArray(item) || item.length !== 3) {
+          return { success: false };
+        }
+        const [src, width, height] = item;
+        if (
+          typeof src !== "string" ||
+          typeof width !== "number" ||
+          !Number.isInteger(width) ||
+          width <= 0 ||
+          typeof height !== "number" ||
+          !Number.isInteger(height) ||
+          height <= 0
+        ) {
+          return { success: false };
+        }
+        entries.push([src, width, height]);
+      }
+      return { success: true, data: entries };
+    },
+  };
+
 const cache = createLastKnownCache({
   prefix: "bb.markdown-image-sizes",
   version: "1",
-  schema: z.array(
-    z.tuple([
-      z.string(),
-      z.number().int().positive(),
-      z.number().int().positive(),
-    ]),
-  ),
+  schema: rememberedImageSizesSchema,
 });
 const cacheKey = cache.key();
 
