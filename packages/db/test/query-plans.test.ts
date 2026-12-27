@@ -1,6 +1,8 @@
 import { advanceThreadPruning } from "../src/data/thread-pruning.js";
 import {
   findEnvironmentPathClaim,
+  listDueProviderLifecycleEnvironmentIds,
+  listEnvironmentListRows,
   listProviderLifecycleEnvironments,
   releaseFinishedEnvironmentPreparationOwners,
 } from "../src/data/environments.js";
@@ -1511,6 +1513,58 @@ describe("slow query index plans", () => {
     expect(details).toContain(
       "USING INDEX environments_provider_lifecycle_idx",
     );
+    expect(details).not.toContain("SCAN environments");
+    db.$client.close();
+  });
+
+  it.each([300_000, null] as const)(
+    "uses the partial provider lifecycle index and selects only id for due sweep candidates (retireGraceMs=%s)",
+    (retireGraceMs) => {
+      const { db } = setup();
+      const captured = captureStatements(db, () => {
+        expect(
+          listDueProviderLifecycleEnvironmentIds(db, "git-worktree", {
+            pluginId: "environment-git-worktree",
+            teardownMessage: "blocked",
+            now: Date.now(),
+            retireGraceMs,
+            maxTeardownAttempts: 4,
+          }),
+        ).toEqual([]);
+      });
+      expect(captured).toHaveLength(1);
+      expect(captured[0]!.sql).not.toContain("pending_log");
+      const details = queryPlanDetails({
+        db,
+        params: captured[0]!.params,
+        sql: captured[0]!.sql,
+      });
+      expect(details).toContain(
+        "USING INDEX environments_provider_lifecycle_idx",
+      );
+      expect(details).not.toContain("SCAN environments");
+      db.$client.close();
+    },
+  );
+
+  it("omits heavy columns and keeps status index usage in listEnvironmentListRows", () => {
+    const { db } = setup();
+    const captured = captureStatements(db, () => {
+      expect(
+        listEnvironmentListRows(db, {
+          statuses: ["creating", "provisioning", "ready", "error"],
+        }),
+      ).toEqual([]);
+    });
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.sql).not.toContain("pending_log");
+    expect(captured[0]!.sql).not.toContain('"resource"');
+    const details = queryPlanDetails({
+      db,
+      params: captured[0]!.params,
+      sql: captured[0]!.sql,
+    });
+    expect(details).toContain("USING INDEX environments_status_idx");
     expect(details).not.toContain("SCAN environments");
     db.$client.close();
   });

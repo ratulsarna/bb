@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createConnection } from "../src/connection.js";
 import {
+  readWalCheckpointerStats,
   startWalCheckpointer,
   type WalCheckpointLogger,
 } from "../src/wal-checkpointer.js";
@@ -322,4 +323,156 @@ describe("startWalCheckpointer", () => {
       });
     },
   );
+
+  it("exponentially backs off NOOP polling for idle databases, including ones with sub-threshold frames", async () => {
+    await withDatabase(async (db) => {
+      const checkpointer = startWalCheckpointer({
+        logger: new CapturingLogger(),
+      });
+      try {
+        checkpointer.attach(db.$client);
+        await checkpointer.checkpoint(db.$client);
+        db.$client
+          .prepare(
+            `INSERT INTO blobs (body) VALUES (randomblob(${PAGE_SIZE / 2}))`,
+          )
+          .run();
+
+        await new Promise<void>((resolve) => setTimeout(resolve, 1_800));
+        const beforeWindow = await readWalCheckpointerStats(checkpointer);
+        await new Promise<void>((resolve) => setTimeout(resolve, 3_000));
+        const afterWindow = await readWalCheckpointerStats(checkpointer);
+
+        const idleWindowPolls = afterWindow.noopPolls - beforeWindow.noopPolls;
+        expect(idleWindowPolls).toBeLessThanOrEqual(2);
+      } finally {
+        await checkpointer.stop();
+      }
+    });
+  });
+
+  it("wakes an idle-backed-off database promptly on notifyWrite and stops cleanly without waiting for idle timers", async () => {
+    await withDatabase(async (db, path) => {
+      const checkpointer = startWalCheckpointer({
+        logger: new CapturingLogger(),
+      });
+      try {
+        checkpointer.attach(db.$client);
+        await checkpointer.checkpoint(db.$client);
+        await new Promise<void>((resolve) => setTimeout(resolve, 1_800));
+
+        const insert = db.$client.prepare(
+          `INSERT INTO blobs (body) VALUES (randomblob(${PAGE_SIZE / 2}))`,
+        );
+        const writeBatch = db.$client.transaction(() => {
+          for (let row = 0; row < 1_200; row += 1) insert.run();
+        });
+        const restartsBefore = walRestartCount(path);
+        const startedAt = performance.now();
+        writeBatch();
+        checkpointer.notifyWrite(db.$client);
+
+        let checkpointed = false;
+        const deadline = performance.now() + 2_000;
+        while (performance.now() < deadline) {
+          const [state] = db.$client.pragma(
+            "wal_checkpoint(NOOP)",
+          ) as CheckpointRow[];
+          if (
+            state !== undefined &&
+            state.log >= 1_000 &&
+            state.checkpointed === state.log
+          ) {
+            checkpointed = true;
+            break;
+          }
+          await new Promise<void>((resolve) => setTimeout(resolve, 20));
+        }
+        const elapsedMs = performance.now() - startedAt;
+        expect(checkpointed).toBe(true);
+        expect(elapsedMs).toBeLessThan(1_500);
+
+        insert.run();
+        expect(walRestartCount(path)).toBeGreaterThan(restartsBefore);
+
+        insert.run();
+        await new Promise<void>((resolve) => setTimeout(resolve, 400));
+        const stopStartedAt = performance.now();
+        await checkpointer.stop();
+        expect(performance.now() - stopStartedAt).toBeLessThan(1_000);
+        const [result] = db.$client.pragma(
+          "wal_checkpoint(PASSIVE)",
+        ) as CheckpointRow[];
+        expect(result?.checkpointed).toBe(result?.log);
+      } finally {
+        await checkpointer.stop();
+      }
+    });
+  });
+
+  it("truncates an oversized checkpointed WAL back to zero bytes while preserving all committed rows", async () => {
+    await withDatabase(async (db, path) => {
+      const checkpointer = startWalCheckpointer({
+        logger: new CapturingLogger(),
+      });
+      try {
+        checkpointer.attach(db.$client);
+        await checkpointer.checkpoint(db.$client);
+
+        const rowCount = 5_000;
+        const insert = db.$client.prepare(
+          `INSERT INTO blobs (body) VALUES (randomblob(${PAGE_SIZE / 2}))`,
+        );
+        db.$client.transaction(() => {
+          for (let row = 0; row < rowCount; row += 1) insert.run();
+        })();
+        expect(walFileFrames(path)).toBeGreaterThanOrEqual(4_096);
+        expect(statSync(`${path}-wal`).size).toBeGreaterThan(2_000_000);
+
+        checkpointer.notifyWrite(db.$client);
+        const deadline = performance.now() + 5_000;
+        while (
+          statSync(`${path}-wal`).size > 0 &&
+          performance.now() < deadline
+        ) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 25));
+        }
+        expect(statSync(`${path}-wal`).size).toBe(0);
+
+        const countRow = db.$client
+          .prepare("SELECT count(*) AS count FROM blobs")
+          .get() as { count: number };
+        expect(countRow.count).toBe(rowCount);
+
+        await checkpointer.detach(db.$client);
+        db.$client.pragma("wal_autocheckpoint = 0");
+        db.$client.transaction(() => {
+          for (let row = 0; row < rowCount; row += 1) insert.run();
+        })();
+        const [passive] = db.$client.pragma(
+          "wal_checkpoint(PASSIVE)",
+        ) as CheckpointRow[];
+        expect(passive?.log).toBeGreaterThanOrEqual(4_096);
+        expect(passive?.checkpointed).toBe(passive?.log);
+        expect(statSync(`${path}-wal`).size).toBeGreaterThan(2_000_000);
+
+        checkpointer.attach(db.$client);
+        const attachDeadline = performance.now() + 5_000;
+        while (
+          statSync(`${path}-wal`).size > 0 &&
+          performance.now() < attachDeadline
+        ) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 25));
+        }
+        expect(statSync(`${path}-wal`).size).toBe(0);
+
+        const finalCountRow = db.$client
+          .prepare("SELECT count(*) AS count FROM blobs")
+          .get() as { count: number };
+        expect(finalCountRow.count).toBe(rowCount * 2);
+      } finally {
+        await checkpointer.stop();
+      }
+    });
+  });
 });

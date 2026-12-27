@@ -12,14 +12,20 @@ import {
   findForeignManagedEnvironmentAtHostPath,
   findProjectEnvironmentByHostPath,
   findProviderEnvironmentContainingPath,
+  listDueProviderLifecycleEnvironmentIds,
+  listEnvironmentListRows,
+  listEnvironments,
+  listProviderLifecycleEnvironments,
   listRetiredLoadedEnvironmentIdsOnHost,
   markHostEnvironmentsDestroyed,
   recordEnvironmentCurrentBranch,
   reserveEnvironment,
   updateEnvironmentMetadata,
 } from "../../src/data/environments.js";
-import { environments } from "../../src/schema.js";
+import { environments, threadEnvironmentLinks, threads } from "../../src/schema.js";
 import { createProject } from "../../src/data/projects.js";
+import { createThread } from "../../src/data/threads.js";
+import { getOwnerUserId } from "../../src/data/users.js";
 import { updateHost, upsertHost } from "../../src/data/hosts.js";
 import { createMigratedConnection } from "../../src/testing.js";
 
@@ -705,5 +711,388 @@ describe("environment path claims", () => {
       findProviderEnvironmentContainingPath(fixture.db, "/repos/foo_bar%/child")
         ?.id,
     ).toBe(posixOwned.id);
+  });
+});
+
+describe("provider lifecycle and list projections", () => {
+  it("returns exact due provider lifecycle environments across thread, link, hold, grace, and retry states", () => {
+    const { db, host, project } = setup();
+    const destroyedHost = upsertHost(db, noopNotifier, {
+      name: "destroyed-host",
+    });
+    updateHost(db, noopNotifier, destroyedHost.id, {
+      phase: "destroyed",
+      destroyedAt: 1_000,
+    });
+    const ownerUserId = getOwnerUserId(db);
+    const now = 100_000;
+    const blockedMessage = "provider-owner-mismatch";
+
+    const makeEnv = (
+      overrides: Partial<typeof environments.$inferInsert> = {},
+    ) => {
+      const row = createEnvironment(db, noopNotifier, {
+        projectId: project.id,
+        hostId: host.id,
+        providerOwnsPath: true,
+        status: "ready",
+        environmentProvider: {
+          environmentProviderId: "git-worktree",
+          pluginId: "plugin-a",
+          instanceKey: null,
+          selection: {
+            machine: { type: "existing", hostId: host.id },
+            inputs: null,
+          },
+        },
+      });
+      if (Object.keys(overrides).length > 0) {
+        db.update(environments)
+          .set(overrides)
+          .where(eq(environments.id, row.id))
+          .run();
+      }
+      return row.id;
+    };
+
+    const makeThread = (
+      environmentId: string | null,
+      overrides: Partial<typeof threads.$inferInsert> = {},
+    ) => {
+      const row = createThread(db, noopNotifier, {
+        createdByUserId: ownerUserId,
+        projectId: project.id,
+        providerId: "codex",
+        environmentId,
+      });
+      if (Object.keys(overrides).length > 0) {
+        db.update(threads)
+          .set(overrides)
+          .where(eq(threads.id, row.id))
+          .run();
+      }
+      return row.id;
+    };
+
+    const withLiveThread = makeEnv();
+    makeThread(withLiveThread);
+
+    const withArchivedIdleThread = makeEnv();
+    makeThread(withArchivedIdleThread, {
+      archivedAt: now - 5_000,
+      status: "idle",
+    });
+
+    const withDeletedThread = makeEnv();
+    makeThread(withDeletedThread, {
+      deletedAt: now - 5_000,
+      status: "idle",
+    });
+
+    makeEnv({ heldBy: "user" });
+    makeEnv({ heldBy: "plugin:other" });
+
+    const linkedLive = makeEnv({ heldBy: "thread:thr_maker" });
+    const liveLinker = makeThread(null);
+    db.insert(threadEnvironmentLinks)
+      .values({
+        threadId: liveLinker,
+        environmentId: linkedLive,
+        origin: "attached",
+        createdAt: now,
+      })
+      .run();
+
+    const linkedArchivedActive = makeEnv();
+    const archivedActiveLinker = makeThread(null, {
+      archivedAt: now - 1_000,
+      status: "active",
+    });
+    db.insert(threadEnvironmentLinks)
+      .values({
+        threadId: archivedActiveLinker,
+        environmentId: linkedArchivedActive,
+        origin: "attached",
+        createdAt: now,
+      })
+      .run();
+
+    const linkedArchivedIdle = makeEnv();
+    const archivedIdleLinker = makeThread(null, {
+      archivedAt: now - 1_000,
+      status: "idle",
+    });
+    db.insert(threadEnvironmentLinks)
+      .values({
+        threadId: archivedIdleLinker,
+        environmentId: linkedArchivedIdle,
+        origin: "attached",
+        createdAt: now,
+      })
+      .run();
+
+    const futureGraceIdle = makeEnv({ retireAt: now + 60_000 });
+
+    const futureGraceWithLive = makeEnv({ retireAt: now + 60_000 });
+    makeThread(futureGraceWithLive);
+
+    const futureGraceWithStopping = makeEnv({ retireAt: now + 60_000 });
+    makeThread(futureGraceWithStopping, {
+      archivedAt: now - 500,
+      status: "stopping",
+    });
+
+    const pastGrace = makeEnv({ retireAt: now - 1 });
+
+    const failedBackoffLiveHost = makeEnv({
+      status: "error",
+      teardownStatus: "failed",
+      teardownAttempt: 2,
+      retireAt: now + 30_000,
+    });
+
+    const failedNoRetireAtLiveHost = makeEnv({
+      status: "error",
+      teardownStatus: "failed",
+      teardownAttempt: 2,
+      retireAt: null,
+    });
+
+    const failedBackoffDestroyedHost = makeEnv({
+      hostId: destroyedHost.id,
+      status: "error",
+      teardownStatus: "failed",
+      teardownAttempt: 2,
+      retireAt: now + 30_000,
+    });
+
+    const failedExhaustedSettled = makeEnv({
+      status: "error",
+      teardownStatus: "failed",
+      teardownAttempt: 5,
+      retireAt: null,
+    });
+
+    const failedExhaustedStaleRetire = makeEnv({
+      status: "error",
+      teardownStatus: "failed",
+      teardownAttempt: 5,
+      retireAt: now + 30_000,
+    });
+
+    const failedExhaustedDestroyedHost = makeEnv({
+      hostId: destroyedHost.id,
+      status: "error",
+      teardownStatus: "failed",
+      teardownAttempt: 5,
+      retireAt: null,
+    });
+
+    makeEnv({
+      environmentProviderPluginId: "plugin-other",
+      teardownStatus: "failed",
+      teardownMessage: blockedMessage,
+    });
+
+    const unblockedMismatch = makeEnv({
+      environmentProviderPluginId: "plugin-other",
+      teardownStatus: null,
+    });
+
+    makeEnv({ status: "destroyed", teardownStatus: "removed", path: null });
+
+    createEnvironment(db, noopNotifier, {
+      projectId: project.id,
+      hostId: host.id,
+      providerOwnsPath: false,
+      status: "ready",
+    });
+
+    makeEnv({ ownerThreadId: "thr_preparing", teardownStatus: null });
+
+    const cancelledPrep = makeEnv({
+      ownerThreadId: "thr_cancelled",
+      teardownStatus: "running",
+    });
+
+    const baseIds = listProviderLifecycleEnvironments(db, "git-worktree", {
+      pluginId: "plugin-a",
+      teardownMessage: blockedMessage,
+    })
+      .map((row) => row.id)
+      .sort();
+    expect(baseIds).toEqual(
+      [
+        withArchivedIdleThread,
+        withDeletedThread,
+        linkedArchivedIdle,
+        futureGraceIdle,
+        futureGraceWithLive,
+        futureGraceWithStopping,
+        pastGrace,
+        failedBackoffLiveHost,
+        failedNoRetireAtLiveHost,
+        failedBackoffDestroyedHost,
+        failedExhaustedSettled,
+        failedExhaustedStaleRetire,
+        failedExhaustedDestroyedHost,
+        unblockedMismatch,
+        cancelledPrep,
+      ].sort(),
+    );
+
+    const dueWithGrace = listDueProviderLifecycleEnvironmentIds(
+      db,
+      "git-worktree",
+      {
+        pluginId: "plugin-a",
+        teardownMessage: blockedMessage,
+        now,
+        retireGraceMs: 300_000,
+        maxTeardownAttempts: 4,
+      },
+    ).sort();
+    expect(dueWithGrace).toEqual(
+      [
+        withArchivedIdleThread,
+        withDeletedThread,
+        linkedArchivedIdle,
+        futureGraceWithLive,
+        futureGraceWithStopping,
+        pastGrace,
+        failedNoRetireAtLiveHost,
+        failedBackoffDestroyedHost,
+        failedExhaustedStaleRetire,
+        failedExhaustedDestroyedHost,
+        unblockedMismatch,
+        cancelledPrep,
+      ].sort(),
+    );
+
+    const destroyedPendingTeardown = makeEnv({
+      status: "destroyed",
+      teardownStatus: null,
+      path: null,
+    });
+    const dueWithoutGrace = listDueProviderLifecycleEnvironmentIds(
+      db,
+      "git-worktree",
+      {
+        pluginId: "plugin-a",
+        teardownMessage: blockedMessage,
+        now,
+        retireGraceMs: null,
+        maxTeardownAttempts: 4,
+      },
+    ).sort();
+    expect(dueWithoutGrace).toEqual(
+      [
+        futureGraceWithLive,
+        futureGraceWithStopping,
+        pastGrace,
+        failedNoRetireAtLiveHost,
+        failedBackoffDestroyedHost,
+        failedExhaustedStaleRetire,
+        failedExhaustedDestroyedHost,
+        unblockedMismatch,
+        cancelledPrep,
+        destroyedPendingTeardown,
+      ].sort(),
+    );
+  });
+
+  it("returns identical ordering and fields from listEnvironmentListRows and listEnvironments across filters", () => {
+    const { db, host, project } = setup();
+    const otherHost = upsertHost(db, noopNotifier, { name: "other-host" });
+    const { project: otherProject } = createProject(db, noopNotifier, {
+      name: "other-project",
+      source: { type: "local_path", hostId: otherHost.id, path: "/tmp/other" },
+    });
+
+    const first = createEnvironment(db, noopNotifier, {
+      name: "First",
+      projectId: project.id,
+      hostId: host.id,
+      path: "/tmp/list-a",
+      providerOwnsPath: true,
+      status: "ready",
+      environmentProvider: {
+        environmentProviderId: "git-worktree",
+        pluginId: "plugin-a",
+        instanceKey: "inst-a",
+        selection: {
+          machine: { type: "existing", hostId: host.id },
+          inputs: { branch: "main" },
+        },
+      },
+    });
+    const second = createEnvironment(db, noopNotifier, {
+      name: "Second",
+      projectId: project.id,
+      hostId: host.id,
+      path: "C:\\Work\\ListB",
+      providerOwnsPath: false,
+      status: "error",
+    });
+    const third = createEnvironment(db, noopNotifier, {
+      name: "Third",
+      projectId: otherProject.id,
+      hostId: otherHost.id,
+      path: null,
+      providerOwnsPath: false,
+      status: "destroyed",
+    });
+
+    db.update(environments)
+      .set({
+        createdAt: 100,
+        pendingLog: "large setup log ".repeat(500),
+        resource: { worktree: true },
+        setupFolderPaths: ["/tmp/extra"],
+        heldBy: "user",
+      })
+      .where(eq(environments.id, first.id))
+      .run();
+    db.update(environments)
+      .set({ createdAt: 200, teardownStatus: "failed", teardownAttempt: 3 })
+      .where(eq(environments.id, second.id))
+      .run();
+    db.update(environments)
+      .set({ createdAt: 150 })
+      .where(eq(environments.id, third.id))
+      .run();
+
+    const filterCases = [
+      {},
+      { projectId: project.id },
+      { hostId: host.id },
+      { environmentProviderId: "git-worktree", instanceKey: "inst-a" },
+      { heldBy: "user" as const },
+      { statuses: ["ready", "error"] as const },
+      { statuses: ["destroyed"] as const },
+      { statuses: [] as const },
+      { statuses: ["ready", "error"] as const, limit: 1, offset: 1 },
+      { limit: 0 },
+      { path: "/tmp/list-a" },
+      { path: "c:\\work\\listb" },
+    ];
+
+    for (const filters of filterCases) {
+      const full = listEnvironments(db, filters);
+      const projected = listEnvironmentListRows(db, filters);
+      expect(projected.map((row) => row.id)).toEqual(
+        full.map((row) => row.id),
+      );
+      for (let index = 0; index < full.length; index += 1) {
+        const fullRow = full[index]!;
+        const listRow = projected[index]!;
+        expect(listRow).not.toHaveProperty("pendingLog");
+        expect(listRow).not.toHaveProperty("resource");
+        expect(listRow).not.toHaveProperty("setupFolderPaths");
+        for (const [key, value] of Object.entries(listRow)) {
+          expect(value).toEqual(fullRow[key as keyof typeof fullRow]);
+        }
+      }
+    }
   });
 });

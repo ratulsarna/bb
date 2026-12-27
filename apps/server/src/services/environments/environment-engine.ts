@@ -68,7 +68,7 @@ import {
   bindEnvironmentPath,
   adoptHeldEnvironment,
   releaseEnvironmentHolds,
-  listProviderLifecycleEnvironments,
+  listDueProviderLifecycleEnvironmentIds,
   updatePreparingEnvironment,
   type DbConnection,
   type DbTransaction,
@@ -1665,21 +1665,28 @@ export function providerLifecycleSweep(
   return defineItemSweep({
     name: "environment-provider-lifecycle",
     concurrency: Number.POSITIVE_INFINITY,
-    list: () =>
-      listEnvironmentProviders().flatMap((record) =>
-        listProviderLifecycleEnvironments(deps.db, record.provider.id, {
+    list: () => {
+      const now = Date.now();
+      return listEnvironmentProviders().flatMap((record) =>
+        listDueProviderLifecycleEnvironmentIds(deps.db, record.provider.id, {
           pluginId: record.pluginId,
           teardownMessage: PROVIDER_OWNER_MISMATCH_MESSAGE,
+          now,
+          retireGraceMs: record.provider.policy.retireGraceMs,
+          maxTeardownAttempts: TEARDOWN_RETRY_DELAYS_MS.length,
         }),
-      ),
-    key: (row) => row.id,
-    process: (row) => {
-      const removal = sweepProviderEnvironment(deps, row.id).catch((error) => {
-        deps.logger.warn(
-          { environmentId: row.id, error: errorMessage(error) },
-          "Environment removal will retry",
-        );
-      });
+      );
+    },
+    key: (environmentId) => environmentId,
+    process: (environmentId) => {
+      const removal = sweepProviderEnvironment(deps, environmentId).catch(
+        (error) => {
+          deps.logger.warn(
+            { environmentId, error: errorMessage(error) },
+            "Environment removal will retry",
+          );
+        },
+      );
       if (options?.background !== true) return removal;
     },
   });
