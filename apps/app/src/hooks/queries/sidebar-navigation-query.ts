@@ -1,7 +1,6 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
-import { PERSONAL_PROJECT_ID } from "@bb/domain/project-constants";
-import type { ThreadListEntry } from "@bb/domain";
+import { PERSONAL_PROJECT_ID, type ThreadListEntry } from "@bb/domain";
 import {
   DEFAULT_SIDEBAR_THREAD_PAGE_LIMIT,
   type SidebarBootstrapResponse,

@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { z } from "zod";
 import {
   isValidUiPreferencePickMap,
   isValidUiPreferenceString,
@@ -150,11 +149,26 @@ export interface RememberedAutomatic {
   write(key: string): void;
 }
 
+function plainCacheSchema<T>(
+  parse: (value: unknown) => T | null,
+): Parameters<typeof createLastKnownCache<T>>[0]["schema"] {
+  return {
+    safeParse(value: unknown) {
+      const data = parse(value);
+      return data === null
+        ? { success: false as const }
+        : { success: true as const, data };
+    },
+  } as Parameters<typeof createLastKnownCache<T>>[0]["schema"];
+}
+
 export function createRememberedAutomatic(prefix: string): RememberedAutomatic {
-  const cache = createLastKnownCache({
+  const cache = createLastKnownCache<string>({
     prefix,
     version: "1",
-    schema: z.string().min(1),
+    schema: plainCacheSchema((value) =>
+      typeof value === "string" && value.length >= 1 ? value : null,
+    ),
   });
   const key = cache.key();
   return {
@@ -168,16 +182,40 @@ export interface RememberedAutomaticMap {
   write(winners: Readonly<Record<string, ReplacementProviderIdentity>>): void;
 }
 
+function parseRememberedAutomaticMap(
+  value: unknown,
+): Record<string, ReplacementProviderIdentity> | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const out: Record<string, ReplacementProviderIdentity> = {};
+  for (const [entryKey, entry] of Object.entries(value)) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      return null;
+    }
+    const candidate = entry as Record<string, unknown>;
+    if (
+      typeof candidate.pluginId !== "string" ||
+      candidate.pluginId.length < 1 ||
+      typeof candidate.id !== "string" ||
+      candidate.id.length < 1
+    ) {
+      return null;
+    }
+    out[entryKey] = { pluginId: candidate.pluginId, id: candidate.id };
+  }
+  return out;
+}
+
 export function createRememberedAutomaticMap(
   prefix: string,
 ): RememberedAutomaticMap {
-  const cache = createLastKnownCache({
+  const cache = createLastKnownCache<
+    Record<string, ReplacementProviderIdentity>
+  >({
     prefix,
     version: "2",
-    schema: z.record(
-      z.string(),
-      z.object({ pluginId: z.string().min(1), id: z.string().min(1) }),
-    ),
+    schema: plainCacheSchema(parseRememberedAutomaticMap),
   });
   const key = cache.key();
   let written: string | null = null;
@@ -237,10 +275,14 @@ export type ExclusivePickMapKey =
   | "messageDirective.byName";
 
 function pickCacheStore<Key extends ExclusivePickKey>(prefix: string) {
-  const cache = createLastKnownCache({
+  const cache = createLastKnownCache<UiPreferenceValue<Key>>({
     prefix,
     version: "1",
-    schema: z.custom<UiPreferenceValue<Key>>(isValidUiPreferenceString),
+    schema: plainCacheSchema((value) =>
+      isValidUiPreferenceString(value)
+        ? (value as UiPreferenceValue<Key>)
+        : null,
+    ),
   });
   const key = cache.key();
   return {
@@ -250,10 +292,14 @@ function pickCacheStore<Key extends ExclusivePickKey>(prefix: string) {
 }
 
 function pickMapCacheStore<Key extends ExclusivePickMapKey>(prefix: string) {
-  const cache = createLastKnownCache({
+  const cache = createLastKnownCache<UiPreferenceValue<Key>>({
     prefix,
     version: "1",
-    schema: z.custom<UiPreferenceValue<Key>>(isValidUiPreferencePickMap),
+    schema: plainCacheSchema((value) =>
+      isValidUiPreferencePickMap(value)
+        ? (value as UiPreferenceValue<Key>)
+        : null,
+    ),
   });
   const key = cache.key();
   return {

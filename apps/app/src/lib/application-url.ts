@@ -5,7 +5,7 @@ import {
 import {
   createApplicationLinkApprovals,
   APPLICATION_LINK_APPROVALS_STORAGE_KEY,
-} from "@bb/domain/application-link-approvals";
+} from "@bb/domain/application-link-approvals-store";
 import { appQueryClient } from "./app-query-client";
 import {
   createApplicationUrlOpener,

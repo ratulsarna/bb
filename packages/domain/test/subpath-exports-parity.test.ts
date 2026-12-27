@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import * as rootDomain from "../src/index.js";
 import * as activeTurnDisplayDefaults from "../src/active-turn-display-defaults.js";
+import * as applicationLinkApprovals from "../src/application-link-approvals.js";
+import * as applicationLinkApprovalsStore from "../src/application-link-approvals-store.js";
 import * as appKeybindingsHelpers from "../src/app-keybindings-helpers.js";
 import * as appSettingsDefaults from "../src/app-settings-defaults.js";
 import * as appThemeDefaults from "../src/app-theme-defaults.js";
@@ -16,6 +18,7 @@ import * as featureFlagsDefaults from "../src/feature-flags-defaults.js";
 import * as hostListLimits from "../src/host-list-limits.js";
 import * as hostPath from "../src/host-path.js";
 import * as itemPresentationHelpers from "../src/item-presentation-helpers.js";
+import * as jsonValueGuard from "../src/json-value-guard.js";
 import * as machineKindHelpers from "../src/machine-kind-helpers.js";
 import * as mobileApp from "../src/mobile-app.js";
 import * as pendingInteractionGuards from "../src/pending-interaction-guards.js";
@@ -36,6 +39,7 @@ import * as reasoningLevel from "../src/reasoning-level.js";
 import * as serverMoveHelpers from "../src/server-move-helpers.js";
 import * as serviceTier from "../src/service-tier.js";
 import * as terminalHelpers from "../src/terminal-helpers.js";
+import * as threadFields from "../src/thread-fields.js";
 import * as threadIds from "../src/thread-ids.js";
 import * as threadSessionOptionsHelpers from "../src/thread-session-options-helpers.js";
 import * as uiPreferencesDefaults from "../src/ui-preferences-defaults.js";
@@ -47,6 +51,7 @@ const srcDir = path.resolve(
 
 const SCHEMA_FREE_SUBPATHS = [
   "active-turn-display-defaults.ts",
+  "application-link-approvals-store.ts",
   "app-keybindings-helpers.ts",
   "app-settings-defaults.ts",
   "app-theme-defaults.ts",
@@ -59,6 +64,7 @@ const SCHEMA_FREE_SUBPATHS = [
   "host-list-limits.ts",
   "host-path.ts",
   "item-presentation-helpers.ts",
+  "json-value-guard.ts",
   "machine-kind-helpers.ts",
   "mobile-app.ts",
   "pending-interaction-guards.ts",
@@ -78,6 +84,7 @@ const SCHEMA_FREE_SUBPATHS = [
   "server-move-helpers.ts",
   "service-tier.ts",
   "terminal-helpers.ts",
+  "thread-fields.ts",
   "thread-ids.ts",
   "thread-session-options-helpers.ts",
   "ui-preferences-defaults.ts",
@@ -295,5 +302,55 @@ describe("@bb/domain subpath exports parity", () => {
       path.join(srcDir, "realtime-targets.ts"),
     );
     expect(specifiers).toEqual(["zod"]);
+  });
+
+  it("matches threadWithRuntimeSchema.shape keys in thread-fields", () => {
+    expect(Object.keys(threadFields.threadWithRuntimeShape.shape)).toEqual(
+      Object.keys(rootDomain.threadWithRuntimeSchema.shape),
+    );
+    expect([...threadFields.THREAD_WITH_RUNTIME_KEYS]).toEqual(
+      Object.keys(rootDomain.threadWithRuntimeSchema.shape),
+    );
+  });
+
+  it("matches jsonValueSchema behavior in json-value-guard", () => {
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    const samples: unknown[] = [
+      null,
+      true,
+      false,
+      0,
+      42.5,
+      "hello",
+      [],
+      [1, "a", null, { nested: [true] }],
+      { a: 1, b: null },
+      Object.assign(Object.create(null), { k: "v" }),
+      undefined,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      () => {},
+      Symbol("s"),
+      1n,
+      new Date(),
+      { bad: undefined },
+      [1, Number.NaN],
+    ];
+    for (const sample of samples) {
+      expect(jsonValueGuard.isJsonValue(sample)).toBe(
+        rootDomain.jsonValueSchema.safeParse(sample).success,
+      );
+    }
+    expect(jsonValueGuard.isJsonValue(cyclic)).toBe(false);
+  });
+
+  it("keeps application-link-approvals-store aligned with application-link-approvals", () => {
+    expect(
+      applicationLinkApprovalsStore.APPLICATION_LINK_APPROVALS_STORAGE_KEY,
+    ).toBe(applicationLinkApprovals.APPLICATION_LINK_APPROVALS_STORAGE_KEY);
+    expect(applicationLinkApprovalsStore.createApplicationLinkApprovals).toBe(
+      applicationLinkApprovals.createApplicationLinkApprovals,
+    );
   });
 });

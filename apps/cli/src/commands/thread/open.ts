@@ -1,7 +1,7 @@
 import { outputJson } from "../../command-result.js";
 import path from "node:path";
 import { Command } from "commander";
-import { isRawThreadId } from "@bb/domain/thread-ids";
+import { isRawThreadId } from "@bb/domain";
 import {
   threadOpenSplitSchema,
   type PanelFileSource,

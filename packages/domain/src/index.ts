@@ -1,3 +1,11 @@
+export {
+  PERSONAL_PROJECT_ID,
+  findLocalPathProjectSourceForHost,
+  isLocalPathProjectSource,
+} from "./project-constants.js";
+export { RESTART_RESUME_RETRY_REASON } from "./queued-message-constants.js";
+export { formatServerDataSize } from "./server-move-helpers.js";
+export { promptTextMentionSchema } from "./shared-types.js";
 export * from "./context-snapshot.js";
 export * from "./active-thinking.js";
 export * from "./acp-cli.js";

@@ -14,7 +14,7 @@ import type {
   ExperimentalPanelTabs,
   JsonValue,
 } from "@get-bb/plugin-sdk";
-import { jsonValueSchema } from "@bb/domain/json-value";
+import { isJsonValue } from "@bb/domain/json-value-guard";
 import type {
   AppTabOpenIntent,
   AppFixedTabReference,
@@ -127,15 +127,12 @@ function resolveAppTabIntent(
     return null;
   if (intent.title !== undefined && typeof intent.title !== "string")
     return null;
-  const params =
-    intent.params === undefined
-      ? null
-      : jsonValueSchema.safeParse(intent.params);
-  const target =
-    intent.target === undefined
-      ? null
-      : jsonValueSchema.safeParse(intent.target);
-  if (params?.success === false || target?.success === false) return null;
+  if (
+    (intent.params !== undefined && !isJsonValue(intent.params)) ||
+    (intent.target !== undefined && !isJsonValue(intent.target))
+  ) {
+    return null;
+  }
   const destination = destinations.find(
     (candidate) =>
       candidate.tab.ownerId === intent.tab.ownerId &&
@@ -145,8 +142,8 @@ function resolveAppTabIntent(
   if (destination === undefined) return null;
   return {
     destination,
-    params: params?.success ? params.data : undefined,
-    target: target?.success ? target.data : undefined,
+    params: intent.params,
+    target: intent.target,
     title: intent.title,
   };
 }
@@ -237,16 +234,15 @@ export function useSetFixedTabTarget() {
         contract: ExperimentalFixedTabTargetContract<JsonValue> | undefined,
         target: JsonValue,
       ): boolean => {
-        const result = jsonValueSchema.safeParse(target);
-        if (!result.success || contract === undefined) return false;
+        if (!isJsonValue(target) || contract === undefined) return false;
         try {
-          if (!contract.validate(result.data)) return false;
+          if (!contract.validate(target)) return false;
         } catch {
           return false;
         }
         store.set(fixedTabTargetAtomFamily(targetKey), (current) => ({
           sequence: (current?.sequence ?? 0) + 1,
-          target: result.data,
+          target,
         }));
         return true;
       },

@@ -124,6 +124,11 @@
       "types": "./src/application-link-approvals.ts",
       "default": "./src/application-link-approvals.ts"
     },
+    "./application-link-approvals-store": {
+      "source": "./src/application-link-approvals-store.ts",
+      "types": "./src/application-link-approvals-store.ts",
+      "default": "./src/application-link-approvals-store.ts"
+    },
     "./active-turn-display-defaults": {
       "source": "./src/active-turn-display-defaults.ts",
       "types": "./src/active-turn-display-defaults.ts",
@@ -218,6 +223,11 @@
       "source": "./src/json-value.ts",
       "types": "./src/json-value.ts",
       "default": "./src/json-value.ts"
+    },
+    "./json-value-guard": {
+      "source": "./src/json-value-guard.ts",
+      "types": "./src/json-value-guard.ts",
+      "default": "./src/json-value-guard.ts"
     },
     "./machine-kind-helpers": {
       "source": "./src/machine-kind-helpers.ts",
@@ -333,6 +343,11 @@
       "source": "./src/thread.ts",
       "types": "./src/thread.ts",
       "default": "./src/thread.ts"
+    },
+    "./thread-fields": {
+      "source": "./src/thread-fields.ts",
+      "types": "./src/thread-fields.ts",
+      "default": "./src/thread-fields.ts"
     },
     "./thread-git-diff": {
       "source": "./src/thread-git-diff.ts",

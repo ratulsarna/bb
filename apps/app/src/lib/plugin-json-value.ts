@@ -1,15 +1,14 @@
-import { jsonValueSchema } from "@bb/domain/json-value";
+import { isJsonValue } from "@bb/domain/json-value-guard";
 import type { JsonValue } from "@get-bb/plugin-sdk";
 
 export function serializePluginPanelParams(
   params: JsonValue | undefined,
 ): string | null {
   if (params === undefined) return null;
-  const result = jsonValueSchema.safeParse(params);
-  if (!result.success) {
+  if (!isJsonValue(params)) {
     throw new Error('"params" must be a JSON value');
   }
-  const serialized = JSON.stringify(result.data);
+  const serialized = JSON.stringify(params);
   if (serialized === undefined) {
     throw new Error('"params" must be a JSON value');
   }
@@ -22,8 +21,7 @@ export function parsePersistedPluginPanelParams(
   if (paramsJson === null) return null;
   try {
     const parsed: unknown = JSON.parse(paramsJson);
-    const result = jsonValueSchema.safeParse(parsed);
-    return result.success ? result.data : null;
+    return isJsonValue(parsed) ? parsed : null;
   } catch {
     return null;
   }

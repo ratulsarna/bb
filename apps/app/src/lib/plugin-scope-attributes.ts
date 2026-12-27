@@ -1,4 +1,4 @@
-import { isPluginId } from "@bb/domain/plugin-ids";
+import { pluginIdSchema } from "@bb/domain";
 import { pluginScopeAttribute } from "./portal-scope";
 
 const PLUGIN_NAME_ATTRIBUTE = "data-bb-plugin";
@@ -6,7 +6,7 @@ const PLUGIN_NAME_ATTRIBUTE = "data-bb-plugin";
 let observer: MutationObserver | null = null;
 
 function scopeAttributeFor(pluginId: string | null): string | null {
-  return pluginId !== null && isPluginId(pluginId)
+  return pluginId !== null && pluginIdSchema.safeParse(pluginId).success
     ? pluginScopeAttribute(pluginId)
     : null;
 }
