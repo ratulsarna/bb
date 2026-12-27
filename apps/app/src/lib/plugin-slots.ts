@@ -592,9 +592,88 @@ let openBatchDepth = 0;
 let batchMaxHoldMs = 0;
 let snapshotStale = false;
 let notifyPending = false;
+let registrationsChanged = false;
 let batchFlushTimer: ReturnType<typeof setTimeout> | null = null;
 let stagedLoadingPluginIds: ReadonlySet<string> | null = null;
 let loadingPluginIds: ReadonlySet<string> | null = null;
+let publishedRegisteredPluginIds = new Set<string>();
+const loadingSetListeners = new Set<() => void>();
+const loadingListenersByPluginId = new Map<string, Set<() => void>>();
+const registeredListenersByPluginId = new Map<string, Set<() => void>>();
+
+function noopUnsubscribe(): void {}
+
+function isPluginIdSettledInLoadingSet(
+  loading: ReadonlySet<string> | null,
+  pluginId: string,
+): boolean {
+  return loading !== null && !loading.has(pluginId);
+}
+
+function subscribeByPluginId(
+  map: Map<string, Set<() => void>>,
+  pluginId: string,
+  listener: () => void,
+): () => void {
+  let pluginListeners = map.get(pluginId);
+  if (pluginListeners === undefined) {
+    pluginListeners = new Set();
+    map.set(pluginId, pluginListeners);
+  }
+  pluginListeners.add(listener);
+  return () => {
+    pluginListeners.delete(listener);
+    if (pluginListeners.size === 0) {
+      map.delete(pluginId);
+    }
+  };
+}
+
+function subscribeLoadingPluginIds(listener: () => void): () => void {
+  loadingSetListeners.add(listener);
+  return () => {
+    loadingSetListeners.delete(listener);
+  };
+}
+
+function settledMaskForIds(
+  loading: ReadonlySet<string> | null,
+  ids: readonly string[],
+): string {
+  if (ids.length === 0) return "";
+  if (loading === null) return "0".repeat(ids.length);
+  let mask = "";
+  for (const id of ids) {
+    mask += loading.has(id) ? "0" : "1";
+  }
+  return mask;
+}
+
+function buildSettledPredicate(
+  allSettled: boolean,
+  idsKey: string,
+  settledMask: string,
+): (pluginId: string) => boolean {
+  if (allSettled) {
+    return () => true;
+  }
+  if (idsKey.length === 0) {
+    const currentLoading = loadingPluginIds;
+    return (pluginId: string) =>
+      isPluginIdSettledInLoadingSet(currentLoading, pluginId);
+  }
+  const ids = idsKey.split("\0");
+  const settledById = new Map<string, boolean>();
+  for (let i = 0; i < ids.length; i += 1) {
+    const id = ids[i];
+    if (id !== undefined) {
+      settledById.set(id, settledMask[i] === "1");
+    }
+  }
+  return (pluginId: string) =>
+    settledById.get(pluginId) ??
+    isPluginIdSettledInLoadingSet(loadingPluginIds, pluginId);
+}
 
 function rebuildIfStale(): void {
   if (!snapshotStale) return;
@@ -610,9 +689,26 @@ function flushChange(): void {
     batchFlushTimer = null;
   }
   rebuildIfStale();
-  if (loadingPluginIds !== stagedLoadingPluginIds) {
+  const previousLoading = loadingPluginIds;
+  const loadingChanged = previousLoading !== stagedLoadingPluginIds;
+  if (loadingChanged) {
     loadingPluginIds = stagedLoadingPluginIds;
-    notifyPending = true;
+  }
+  let changedRegisteredIds: string[] | null = null;
+  if (registrationsChanged) {
+    registrationsChanged = false;
+    if (registeredListenersByPluginId.size > 0) {
+      for (const pluginId of registeredListenersByPluginId.keys()) {
+        if (
+          publishedRegisteredPluginIds.has(pluginId) !==
+          registrationsByPluginId.has(pluginId)
+        ) {
+          changedRegisteredIds ??= [];
+          changedRegisteredIds.push(pluginId);
+        }
+      }
+    }
+    publishedRegisteredPluginIds = new Set(registrationsByPluginId.keys());
   }
   if (snapshot.icons !== appliedIcons) {
     appliedIcons = snapshot.icons;
@@ -639,9 +735,30 @@ function flushChange(): void {
       ),
     );
   }
-  if (!notifyPending) return;
-  notifyPending = false;
-  for (const listener of listeners) listener();
+  if (notifyPending) {
+    notifyPending = false;
+    for (const listener of listeners) listener();
+  }
+  if (loadingChanged) {
+    for (const listener of loadingSetListeners) listener();
+    if (loadingListenersByPluginId.size > 0) {
+      for (const [pluginId, pluginListeners] of loadingListenersByPluginId) {
+        if (
+          isPluginIdSettledInLoadingSet(previousLoading, pluginId) !==
+          isPluginIdSettledInLoadingSet(loadingPluginIds, pluginId)
+        ) {
+          for (const listener of pluginListeners) listener();
+        }
+      }
+    }
+  }
+  if (changedRegisteredIds !== null) {
+    for (const pluginId of changedRegisteredIds) {
+      const pluginListeners = registeredListenersByPluginId.get(pluginId);
+      if (pluginListeners === undefined) continue;
+      for (const listener of pluginListeners) listener();
+    }
+  }
 }
 
 function emitChange(): void {
@@ -686,6 +803,9 @@ export function setPluginSlotRegistrations(
   pluginId: string,
   registrations: PluginRegistrationSet,
 ): void {
+  if (!registrationsByPluginId.has(pluginId)) {
+    registrationsChanged = true;
+  }
   registrationsByPluginId.set(pluginId, registrations);
   const generation = (generationByPluginId.get(pluginId) ?? 0) + 1;
   generationByPluginId.set(pluginId, generation);
@@ -698,6 +818,7 @@ export function setPluginSlotRegistrations(
 
 export function removePluginSlotRegistrations(pluginId: string): void {
   if (!registrationsByPluginId.delete(pluginId)) return;
+  registrationsChanged = true;
   flattenedByPluginId.delete(pluginId);
   emitChange();
 }
@@ -730,19 +851,104 @@ function getLoadingPluginIds(): ReadonlySet<string> | null {
 export function useIsPluginFrontendSettled(): (pluginId: string) => boolean {
   const allSettled = usePluginFrontendsSettled();
   const loading = useSyncExternalStore(
-    subscribePluginSlots,
+    subscribeLoadingPluginIds,
     getLoadingPluginIds,
     getLoadingPluginIds,
   );
   return useMemo(
     () => (pluginId: string) =>
-      allSettled || (loading !== null && !loading.has(pluginId)),
+      allSettled || isPluginIdSettledInLoadingSet(loading, pluginId),
     [allSettled, loading],
   );
 }
 
 export function usePluginFrontendSettled(pluginId: string): boolean {
-  return useIsPluginFrontendSettled()(pluginId);
+  const allSettled = usePluginFrontendsSettled();
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      subscribeByPluginId(loadingListenersByPluginId, pluginId, listener),
+    [pluginId],
+  );
+  const getSnapshot = useCallback(
+    () => isPluginIdSettledInLoadingSet(loadingPluginIds, pluginId),
+    [pluginId],
+  );
+  const pluginSettled = useSyncExternalStore(
+    subscribe,
+    getSnapshot,
+    getSnapshot,
+  );
+  return allSettled || pluginSettled;
+}
+
+export function useArePluginFrontendsSettled(
+  pluginIds: readonly string[] | null,
+): boolean {
+  const allSettled = usePluginFrontendsSettled();
+  const idsKey = pluginIds === null ? null : pluginIds.join("\0");
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (idsKey === null || idsKey.length === 0) return noopUnsubscribe;
+      const uniqueIds = new Set(idsKey.split("\0"));
+      const unsubscribes: (() => void)[] = [];
+      for (const id of uniqueIds) {
+        unsubscribes.push(
+          subscribeByPluginId(loadingListenersByPluginId, id, listener),
+        );
+      }
+      return () => {
+        for (const unsubscribe of unsubscribes) unsubscribe();
+      };
+    },
+    [idsKey],
+  );
+  const getSnapshot = useCallback(() => {
+    if (idsKey === null) return false;
+    if (idsKey.length === 0) return true;
+    if (loadingPluginIds === null) return false;
+    for (const id of idsKey.split("\0")) {
+      if (loadingPluginIds.has(id)) return false;
+    }
+    return true;
+  }, [idsKey]);
+  const idsSettled = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return idsKey !== null && (allSettled || idsSettled);
+}
+
+export function usePluginFrontendsSettledPredicate(
+  pluginIds: readonly string[],
+): (pluginId: string) => boolean {
+  const allSettled = usePluginFrontendsSettled();
+  const idsKey = pluginIds.join("\0");
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (idsKey.length === 0) return noopUnsubscribe;
+      const uniqueIds = new Set(idsKey.split("\0"));
+      const unsubscribes: (() => void)[] = [];
+      for (const id of uniqueIds) {
+        unsubscribes.push(
+          subscribeByPluginId(loadingListenersByPluginId, id, listener),
+        );
+      }
+      return () => {
+        for (const unsubscribe of unsubscribes) unsubscribe();
+      };
+    },
+    [idsKey],
+  );
+  const getSnapshot = useCallback(
+    () =>
+      settledMaskForIds(
+        loadingPluginIds,
+        idsKey.length === 0 ? [] : idsKey.split("\0"),
+      ),
+    [idsKey],
+  );
+  const settledMask = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return useMemo(
+    () => buildSettledPredicate(allSettled, idsKey, settledMask),
+    [allSettled, idsKey, settledMask],
+  );
 }
 
 export function subscribePluginSlots(listener: () => void): () => void {
@@ -769,9 +975,16 @@ export function usePluginSlotKind<K extends PluginSlotKind>(
 }
 
 export function usePluginFrontendRegistered(pluginId: string): boolean {
-  return useSyncExternalStore(subscribePluginSlots, () =>
-    registrationsByPluginId.has(pluginId),
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      subscribeByPluginId(registeredListenersByPluginId, pluginId, listener),
+    [pluginId],
   );
+  const getSnapshot = useCallback(
+    () => registrationsByPluginId.has(pluginId),
+    [pluginId],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 let builtinPluginIds: ReadonlySet<string> = new Set();
@@ -831,6 +1044,9 @@ export function useBuiltinPluginIds(): ReadonlySet<string> {
 export function resetPluginSlotStoreForTest(): void {
   setBuiltinPluginIds([]);
   setOfficialMarketplacePluginIds([]);
+  if (registrationsByPluginId.size > 0) {
+    registrationsChanged = true;
+  }
   registrationsByPluginId.clear();
   generationByPluginId.clear();
   flattenedByPluginId.clear();

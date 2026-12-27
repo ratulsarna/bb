@@ -72,56 +72,58 @@ export function ResourceOverflowMenu({
         className="w-max min-w-32 max-w-72"
         mobileTitle={label}
       >
-        {items.map((item, index) => {
-          if (item.kind === "separator") {
-            return <DropdownMenuSeparator key={`separator-${index}`} />;
-          }
-          const menuItem = (
-            <DropdownMenuItem
-              key={item.label}
-              variant={item.tone === "destructive" ? "destructive" : "default"}
-              disabled={item.disabled && item.disabledReason === undefined}
-              aria-disabled={item.disabled || undefined}
-              className={cn(
-                item.disabled && "text-muted-foreground",
-                item.disabledReason !== undefined &&
-                  "cursor-not-allowed focus:bg-transparent",
-              )}
-              onSelect={(event) => {
-                if (item.disabled) {
-                  event.preventDefault();
-                  return;
+        <TooltipProvider delayDuration={250}>
+          {items.map((item, index) => {
+            if (item.kind === "separator") {
+              return <DropdownMenuSeparator key={`separator-${index}`} />;
+            }
+            const menuItem = (
+              <DropdownMenuItem
+                key={item.label}
+                variant={
+                  item.tone === "destructive" ? "destructive" : "default"
                 }
-                item.onSelect();
-              }}
-            >
-              {item.icon ? (
-                <Icon
-                  name={item.icon}
-                  className={cn(
-                    "size-4 shrink-0",
-                    item.disabled && "opacity-50",
-                  )}
-                  aria-hidden
-                />
-              ) : null}
-              <span className="min-w-0 truncate">{item.label}</span>
-            </DropdownMenuItem>
-          );
-          if (!item.disabled || item.disabledReason === undefined) {
-            return menuItem;
-          }
-          return (
-            <TooltipProvider key={item.label} delayDuration={250}>
-              <Tooltip>
+                disabled={item.disabled && item.disabledReason === undefined}
+                aria-disabled={item.disabled || undefined}
+                className={cn(
+                  item.disabled && "text-muted-foreground",
+                  item.disabledReason !== undefined &&
+                    "cursor-not-allowed focus:bg-transparent",
+                )}
+                onSelect={(event) => {
+                  if (item.disabled) {
+                    event.preventDefault();
+                    return;
+                  }
+                  item.onSelect();
+                }}
+              >
+                {item.icon ? (
+                  <Icon
+                    name={item.icon}
+                    className={cn(
+                      "size-4 shrink-0",
+                      item.disabled && "opacity-50",
+                    )}
+                    aria-hidden
+                  />
+                ) : null}
+                <span className="min-w-0 truncate">{item.label}</span>
+              </DropdownMenuItem>
+            );
+            if (!item.disabled || item.disabledReason === undefined) {
+              return menuItem;
+            }
+            return (
+              <Tooltip key={item.label}>
                 <TooltipTrigger asChild>{menuItem}</TooltipTrigger>
                 <TooltipContent side="left">
                   {item.disabledReason}
                 </TooltipContent>
               </Tooltip>
-            </TooltipProvider>
-          );
-        })}
+            );
+          })}
+        </TooltipProvider>
       </DropdownMenuContent>
     </DropdownMenu>
   );
