@@ -230,7 +230,7 @@ function getLazySdkMemberForwarder(name: string): unknown {
     }
     requestFullRuntime();
     throw new Error(
-      `@get-bb/plugin-sdk/app: ${name} requires the full plugin runtime, which is still loading.`,
+      `@get-bb/plugin-sdk/app: ${name} needs the full plugin runtime.`,
     );
   };
   lazyForwarders.set(name, forwarder);
@@ -536,7 +536,7 @@ async function applyCssWithTimeout(
   const timedOut = new Promise<void>((resolve) => {
     timeoutId = setTimeout(() => {
       console.warn(
-        `[plugin:${pluginId}] stylesheet ${url} did not load within ${DEFAULT_CSS_READY_TIMEOUT_MS}ms; publishing the frontend without it`,
+        `[plugin:${pluginId}] stylesheet ${url} timed out after ${DEFAULT_CSS_READY_TIMEOUT_MS}ms`,
       );
       resolve();
     }, DEFAULT_CSS_READY_TIMEOUT_MS);
@@ -551,6 +551,7 @@ async function applyCssWithTimeout(
 export async function bootPrioritySidebarPlugins(options?: {
   requestFullRuntime?: () => Promise<void>;
   importModule?: (url: string) => Promise<unknown>;
+  onPrimarySidebarModuleImported?: () => void;
 }): Promise<BootPrioritySidebarPluginsResult> {
   installBootPluginRuntime(options?.requestFullRuntime);
   let plugins;
@@ -626,6 +627,10 @@ export async function bootPrioritySidebarPlugins(options?: {
 
   const importModule =
     options?.importModule ?? ((url: string) => import(/* @vite-ignore */ url));
+  const hasThreadList = bootCandidates.some(
+    (c) => c.pluginId === "thread-list",
+  );
+  let primaryNotified = false;
   const adopted: PrebootedPluginFrontendEntry[] = [];
   const closeSlotBatch = beginPluginSlotBatch({
     maxHoldMs: PLUGIN_SLOT_BATCH_MAX_HOLD_MS,
@@ -649,6 +654,13 @@ export async function bootPrioritySidebarPlugins(options?: {
             await slotsProvided;
           }
           const mod = await importModule(bundle.jsUrl);
+          if (
+            !primaryNotified &&
+            (!hasThreadList || pluginId === "thread-list")
+          ) {
+            primaryNotified = true;
+            options?.onPrimarySidebarModuleImported?.();
+          }
           if (typeof mod !== "object" || mod === null) return;
           const record = mod as Record<string, unknown>;
           const definition = record.default;
@@ -679,7 +691,7 @@ export async function bootPrioritySidebarPlugins(options?: {
           }
         } catch (error) {
           console.warn(
-            `[plugin:${pluginId}] boot frontend load deferred to full runtime: ${error instanceof Error ? error.message : String(error)}`,
+            `[plugin:${pluginId}] boot load deferred: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
       }),

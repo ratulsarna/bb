@@ -13,7 +13,7 @@ type PluginFrontendBootModule = typeof import("./plugin-frontend-boot");
 
 export const PLUGIN_FRONTEND_LOADING_DEADLINE_MS = 3_000;
 const PLUGIN_FRONTEND_BOOT_YIELD_MAX_MS = 3_500;
-const SLOW_BOOT_SCRIPT_MS = 250;
+const SLOW_BOOT_SCRIPT_MS = 700;
 
 export function createRetryingModuleLoader<T>(
   load: () => Promise<T>,
@@ -42,8 +42,8 @@ export function shouldEagerlyLoadFullPluginFrontend(pathname: string): boolean {
   return (
     pathname === "/plugins" ||
     pathname.startsWith("/plugins/") ||
-    pathname === "/settings/plugins" ||
-    pathname.startsWith("/settings/plugins/") ||
+    pathname === "/settings" ||
+    pathname.startsWith("/settings/") ||
     pathname === "/tools" ||
     pathname.startsWith("/tools/")
   );
@@ -74,7 +74,9 @@ export function isSlowBootNetwork(): boolean {
     if (entry.transferSize === 0 && entry.decodedBodySize > 0) {
       continue;
     }
-    const duration = Math.max(0, entry.responseEnd - entry.fetchStart);
+    const start =
+      entry.requestStart > 0 ? entry.requestStart : entry.fetchStart;
+    const duration = Math.max(0, entry.responseEnd - start);
     if (duration > maxBootScriptMs) maxBootScriptMs = duration;
   }
   cachedSlowBootNetwork =
@@ -108,6 +110,10 @@ function markSidebarBootReady(): void {
   resolveBootReady = null;
   bootReadyPromise = null;
   resolve?.();
+}
+
+export function isPluginFrontendBootReady(): boolean {
+  return bootReadySettled || bootReadyPromise === null;
 }
 
 export function waitForPluginFrontendBootReady(): Promise<void> {
@@ -203,6 +209,9 @@ export async function bootPluginFrontends(): Promise<void> {
       bootResult = await bootModule.bootPrioritySidebarPlugins({
         requestFullRuntime: async () => {
           await ensureFullPluginFrontend(bootModule, []);
+        },
+        onPrimarySidebarModuleImported: () => {
+          void loadPluginFrontend().catch(() => {});
         },
       });
     } finally {

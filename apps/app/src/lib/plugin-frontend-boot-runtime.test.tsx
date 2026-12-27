@@ -267,7 +267,9 @@ describe("plugin-frontend-boot runtime", () => {
     appQueryClient.setQueryData(pluginShellSummaryQueryKey(), plugins);
 
     const importedUrls: string[] = [];
+    const onPrimarySidebarModuleImported = vi.fn();
     const result = await bootPrioritySidebarPlugins({
+      onPrimarySidebarModuleImported,
       importModule: async (url) => {
         importedUrls.push(url);
         const definePluginApp = (
@@ -319,6 +321,7 @@ describe("plugin-frontend-boot runtime", () => {
     });
 
     expect(result.fetchFailed).toBe(false);
+    expect(onPrimarySidebarModuleImported).toHaveBeenCalledTimes(1);
     expect(result.adopted.map((entry) => entry.pluginId).sort()).toEqual([
       "navigation",
       "thread-list",
@@ -334,7 +337,7 @@ describe("plugin-frontend-boot runtime", () => {
     expect(snapshot.experimentalSidebarNavigations[0]?.generation).toBe(1);
   });
 
-  it("routes /plugins/* and /settings/plugins/* directly to eager full plugin runtime", () => {
+  it("routes /plugins/*, /settings*, and /tools/* directly to eager full plugin runtime", () => {
     expect(shouldEagerlyLoadFullPluginFrontend("/")).toBe(false);
     expect(shouldEagerlyLoadFullPluginFrontend("/threads/thr_1")).toBe(false);
     expect(shouldEagerlyLoadFullPluginFrontend("/plugins/automations")).toBe(
@@ -343,20 +346,23 @@ describe("plugin-frontend-boot runtime", () => {
     expect(shouldEagerlyLoadFullPluginFrontend("/plugins/tasks/board")).toBe(
       true,
     );
+    expect(shouldEagerlyLoadFullPluginFrontend("/settings")).toBe(true);
+    expect(shouldEagerlyLoadFullPluginFrontend("/settings/general")).toBe(true);
     expect(
       shouldEagerlyLoadFullPluginFrontend("/settings/plugins/automations"),
     ).toBe(true);
     expect(shouldEagerlyLoadFullPluginFrontend("/tools/plugins")).toBe(true);
   });
 
-  it("detects slow boot scripts via PerformanceResourceTiming while ignoring cached or loopback scripts", () => {
+  it("detects slow boot scripts via requestStart-to-responseEnd while ignoring localhost queue jitter and cached scripts", () => {
     const spy = vi.spyOn(performance, "getEntriesByType");
     spy.mockReturnValue([
       {
         initiatorType: "script",
         name: "http://127.0.0.1/assets/boot-vendor.js",
         fetchStart: 10,
-        responseEnd: 25,
+        requestStart: 280,
+        responseEnd: 320,
         transferSize: 160_000,
         decodedBodySize: 600_000,
       } as PerformanceResourceTiming,
@@ -369,7 +375,8 @@ describe("plugin-frontend-boot runtime", () => {
         initiatorType: "script",
         name: "http://127.0.0.1/assets/boot-vendor.js",
         fetchStart: 10,
-        responseEnd: 400,
+        requestStart: 20,
+        responseEnd: 900,
         transferSize: 0,
         decodedBodySize: 600_000,
       } as PerformanceResourceTiming,
@@ -382,6 +389,7 @@ describe("plugin-frontend-boot runtime", () => {
         initiatorType: "script",
         name: "http://127.0.0.1/assets/boot-vendor.js",
         fetchStart: 170,
+        requestStart: 200,
         responseEnd: 2_600,
         transferSize: 160_000,
         decodedBodySize: 600_000,
