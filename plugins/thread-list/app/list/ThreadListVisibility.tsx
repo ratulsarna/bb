@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentType,
   type ReactNode,
 } from "react";
 import { useAtom } from "jotai";
@@ -30,17 +31,61 @@ import {
   SidebarVisibilityActionContent,
   SidebarCustomizeActionContent,
 } from "./SidebarVisibilityControls.js";
-import {
-  SidebarVisibilityCustomize,
-  type SidebarVisibilityItem,
-} from "@/components/ui/sidebar-visibility-customize";
-import { SidebarTouchSensor } from "../dnd/sidebarTouchSensor.js";
+import type { SidebarVisibilityItem } from "@/components/ui/sidebar-visibility-customize";
+import type { LazySidebarVisibilityCustomizeProps } from "./LazySidebarVisibilityCustomize.js";
 import {
   CustomizeRowActionsContext,
   ThreadRowActionsCustomizingContext,
   type ThreadRowActionsCustomizing,
 } from "./customizeRowActionsContext.js";
 import { useFinishRowActionsOnOutsideClick } from "./ThreadRowActionsCustomize.js";
+
+type VisibilityCustomizeComponent =
+  ComponentType<LazySidebarVisibilityCustomizeProps>;
+
+let loadedVisibilityCustomize: VisibilityCustomizeComponent | null = null;
+let loadVisibilityCustomizePromise: Promise<VisibilityCustomizeComponent> | null =
+  null;
+
+function loadVisibilityCustomize(): Promise<VisibilityCustomizeComponent> {
+  if (loadedVisibilityCustomize !== null) {
+    return Promise.resolve(loadedVisibilityCustomize);
+  }
+  loadVisibilityCustomizePromise ??=
+    import("./LazySidebarVisibilityCustomize.js")
+      .then((mod) => {
+        loadedVisibilityCustomize = mod.default;
+        return mod.default;
+      })
+      .catch((error: unknown) => {
+        loadVisibilityCustomizePromise = null;
+        throw error;
+      });
+  return loadVisibilityCustomizePromise;
+}
+
+function DeferredSidebarVisibilityCustomize(
+  props: LazySidebarVisibilityCustomizeProps,
+) {
+  const [Customize, setCustomize] =
+    useState<VisibilityCustomizeComponent | null>(
+      () => loadedVisibilityCustomize,
+    );
+
+  useEffect(() => {
+    if (Customize !== null) return;
+    let active = true;
+    void loadVisibilityCustomize().then((resolved) => {
+      if (active) setCustomize(() => resolved);
+    });
+    return () => {
+      active = false;
+    };
+  }, [Customize]);
+
+  if (Customize === null) return null;
+  return <Customize {...props} />;
+}
 
 export interface ThreadListVisibilityGroup extends SidebarVisibilityItem {
   id: SidebarSectionId;
@@ -194,9 +239,8 @@ export function ThreadListVisibility({
         >
           <div ref={container} tabIndex={-1} className="min-w-0 outline-none">
             {customizing === "list" ? (
-              <SidebarVisibilityCustomize
+              <DeferredSidebarVisibilityCustomize
                 items={orderedGroups}
-                touchSensor={SidebarTouchSensor}
                 visibleIds={orderedGroups
                   .filter((group) => !hiddenIds.has(group.id))
                   .map((group) => group.id)}

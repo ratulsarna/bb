@@ -1,114 +1,43 @@
-import { useId, useState, type FormEvent, type RefObject } from "react";
-import { Button } from "@/components/ui/button";
-import {
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { RenameDialog, useNameValidation } from "@/components/ui/rename-dialog";
+import { useEffect, useState, type ComponentType } from "react";
+import type { ThreadSectionCreateDialogProps } from "./ThreadSectionCreateDialogImpl.js";
 
-interface ThreadSectionCreateDialogProps {
-  errorMessage?: string | null;
-  open: boolean;
-  pending?: boolean;
-  onOpenChange: (open: boolean) => void;
-  onCreate: (name: string) => void;
+type DialogComponent = ComponentType<ThreadSectionCreateDialogProps>;
+
+let loadedDialog: DialogComponent | null = null;
+let loadDialogPromise: Promise<DialogComponent> | null = null;
+
+function loadDialog(): Promise<DialogComponent> {
+  if (loadedDialog !== null) return Promise.resolve(loadedDialog);
+  loadDialogPromise ??= import("./ThreadSectionCreateDialogImpl.js")
+    .then((mod) => {
+      loadedDialog = mod.default;
+      return mod.default;
+    })
+    .catch((error: unknown) => {
+      loadDialogPromise = null;
+      throw error;
+    });
+  return loadDialogPromise;
 }
 
-interface ThreadSectionDialogContentProps {
-  errorMessage?: string | null;
-  pending: boolean;
-  onSubmit: (name: string) => void;
-  inputRef: RefObject<HTMLInputElement | null>;
-}
-
-export function ThreadSectionCreateDialog({
-  errorMessage,
-  open,
-  pending = false,
-  onOpenChange,
-  onCreate,
-}: ThreadSectionCreateDialogProps) {
-  return (
-    <RenameDialog open={open} onOpenChange={onOpenChange}>
-      {(inputRef) =>
-        open ? (
-          <ThreadSectionDialogContent
-            errorMessage={errorMessage}
-            pending={pending}
-            onSubmit={onCreate}
-            inputRef={inputRef}
-          />
-        ) : null
-      }
-    </RenameDialog>
+export function ThreadSectionCreateDialog(
+  props: ThreadSectionCreateDialogProps,
+) {
+  const [Dialog, setDialog] = useState<DialogComponent | null>(
+    () => loadedDialog,
   );
-}
 
-function ThreadSectionDialogContent({
-  errorMessage,
-  pending,
-  onSubmit,
-  inputRef,
-}: ThreadSectionDialogContentProps) {
-  const inputId = useId();
-  const [name, setName] = useState("");
-  const [hiddenErrorMessage, setHiddenErrorMessage] = useState<string | null>(
-    null,
-  );
-  const { validationMessage, validate, clearMessage } = useNameValidation({
-    emptyMessage: "Section name cannot be empty.",
-  });
+  useEffect(() => {
+    if (!props.open || Dialog !== null) return;
+    let active = true;
+    void loadDialog().then((resolved) => {
+      if (active) setDialog(() => resolved);
+    });
+    return () => {
+      active = false;
+    };
+  }, [Dialog, props.open]);
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (pending) return;
-
-    const trimmedName = validate(name);
-    if (trimmedName === null) return;
-
-    setHiddenErrorMessage(null);
-    onSubmit(trimmedName);
-  };
-  const displayedServerMessage =
-    errorMessage && hiddenErrorMessage !== errorMessage ? errorMessage : null;
-  const displayedMessage = validationMessage ?? displayedServerMessage;
-
-  return (
-    <>
-      <DialogHeader>
-        <DialogTitle>New section</DialogTitle>
-        <DialogDescription>Create a section for threads.</DialogDescription>
-      </DialogHeader>
-      <form className="space-y-4" onSubmit={handleSubmit}>
-        <div className="space-y-2">
-          <Input
-            ref={inputRef}
-            id={inputId}
-            aria-label="Section name"
-            value={name}
-            autoCapitalize="sentences"
-            autoCorrect="off"
-            spellCheck={false}
-            disabled={pending}
-            onChange={(event) => {
-              setName(event.target.value);
-              setHiddenErrorMessage(errorMessage ?? null);
-              clearMessage();
-            }}
-          />
-          {displayedMessage ? (
-            <p className="text-sm text-destructive">{displayedMessage}</p>
-          ) : null}
-        </div>
-        <DialogFooter>
-          <Button type="submit" disabled={pending}>
-            Create section
-          </Button>
-        </DialogFooter>
-      </form>
-    </>
-  );
+  if (Dialog === null) return null;
+  return <Dialog {...props} />;
 }

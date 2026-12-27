@@ -1,37 +1,31 @@
-import { z } from "zod";
-
 const STRING_MAX_LENGTH = 1_024;
 const LIST_MAX_LENGTH = 10_000;
 
-const listItemSchema = z.string().min(1).max(STRING_MAX_LENGTH);
-const stringListSchema = z.array(listItemSchema).max(LIST_MAX_LENGTH);
-
-export const organizationModeSchema = z.enum([
+export const ORGANIZATION_MODES = [
   "project",
   "chronological",
   "machine",
-]);
-export type OrganizationMode = z.infer<typeof organizationModeSchema>;
+] as const;
+export type OrganizationMode = (typeof ORGANIZATION_MODES)[number];
 
-export const chronologicalSortSchema = z.enum([
+export const CHRONOLOGICAL_SORTS = [
   "updated",
   "created",
   "alpha",
   "none",
-]);
-export type ChronologicalSort = z.infer<typeof chronologicalSortSchema>;
+] as const;
+export type ChronologicalSort = (typeof CHRONOLOGICAL_SORTS)[number];
 
-export const sortDirectionSchema = z.enum([
-  "default",
-  "ascending",
-  "descending",
-]);
-export type SortDirection = z.infer<typeof sortDirectionSchema>;
+export const SORT_DIRECTIONS = ["default", "ascending", "descending"] as const;
+export type SortDirection = (typeof SORT_DIRECTIONS)[number];
 
-export const environmentGroupingSchema = z.union([
-  z.literal("auto"),
-  z.boolean(),
-]);
+export type EnvironmentGrouping = "auto" | boolean;
+
+export const THREAD_LIFECYCLES = ["active", "archived"] as const;
+export type ThreadLifecycle = (typeof THREAD_LIFECYCLES)[number];
+
+export const COLLAPSIBLE_SECTION_IDS = ["pinned", "threads"] as const;
+export type CollapsibleSectionId = (typeof COLLAPSIBLE_SECTION_IDS)[number];
 
 export const THREAD_ROW_ACTION_LIMIT = 3;
 const LEGACY_THREAD_ROW_ACTION_KEYS = {
@@ -45,6 +39,8 @@ const LEGACY_THREAD_ROW_ACTION_KEYS = {
 } as const;
 type LegacyThreadRowActionId = keyof typeof LEGACY_THREAD_ROW_ACTION_KEYS;
 const LEGACY_CORE_KEY_PREFIX = "core/";
+const THREAD_ROW_ACTION_KEY_PATTERN = /^[^/\s]+\/[^/\s]+$/;
+const HIDDEN_GROUP_ENTITY_PATTERN = /^(project|section|machine):\S+$/;
 
 function isLegacyThreadRowActionId(
   value: string,
@@ -59,167 +55,250 @@ function migrateThreadRowActionKey(value: string): string {
   return value.startsWith(LEGACY_CORE_KEY_PREFIX) ? `bb--${value}` : value;
 }
 
-export const threadRowActionKeySchema = z
-  .string()
-  .transform(migrateThreadRowActionKey)
-  .pipe(
-    z.string().regex(/^[^/\s]+\/[^/\s]+$/, {
-      message: "Row actions are thread action keys: <owner>/<id>",
-    }),
+type ValidationResult<T> =
+  | { success: true; value: T }
+  | { success: false; message: string };
+
+type Validator<T> = (value: unknown) => ValidationResult<T>;
+
+function validateBoolean(value: unknown): ValidationResult<boolean> {
+  if (typeof value === "boolean") return { success: true, value };
+  return { success: false, message: "Expected boolean" };
+}
+
+function validateEnum<T extends string>(allowed: readonly T[]): Validator<T> {
+  return (value: unknown) => {
+    if (
+      typeof value === "string" &&
+      (allowed as readonly string[]).includes(value)
+    ) {
+      return { success: true, value: value as T };
+    }
+    return {
+      success: false,
+      message: `Expected one of: ${allowed.join(", ")}`,
+    };
+  };
+}
+
+function isNonEmptyBoundedString(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length >= 1 &&
+    value.length <= STRING_MAX_LENGTH
   );
+}
 
-const collapsibleSectionIdSchema = z.enum(["pinned", "threads"]);
+function validateStringList(value: unknown): ValidationResult<string[]> {
+  if (!Array.isArray(value)) {
+    return { success: false, message: "Expected array" };
+  }
+  if (value.length > LIST_MAX_LENGTH) {
+    return {
+      success: false,
+      message: `Expected at most ${LIST_MAX_LENGTH} items`,
+    };
+  }
+  for (const item of value) {
+    if (!isNonEmptyBoundedString(item)) {
+      return {
+        success: false,
+        message: `Expected non-empty string up to ${STRING_MAX_LENGTH} characters`,
+      };
+    }
+  }
+  return { success: true, value: [...(value as string[])] };
+}
 
-const hiddenGroupsSchema = z
-  .array(
-    z.union([
-      z.literal("threads"),
-      listItemSchema.regex(/^(project|section|machine):\S+$/),
-    ]),
-  )
-  .max(LIST_MAX_LENGTH)
-  .transform((value) => [...new Set(value)]);
+function validateEnvironmentGrouping(
+  value: unknown,
+): ValidationResult<EnvironmentGrouping> {
+  if (value === "auto" || typeof value === "boolean") {
+    return { success: true, value };
+  }
+  return { success: false, message: 'Expected "auto" or boolean' };
+}
 
-function definePreference<Schema extends z.ZodTypeAny>(
-  schema: Schema,
-  defaultValue: z.infer<Schema>,
-  description: string,
+function validateThreadLifecycles(
+  value: unknown,
+): ValidationResult<ThreadLifecycle[]> {
+  if (!Array.isArray(value)) {
+    return { success: false, message: "Expected array" };
+  }
+  if (value.length < 1 || value.length > 2) {
+    return { success: false, message: "Expected 1 or 2 lifecycles" };
+  }
+  const seen = new Set<ThreadLifecycle>();
+  for (const item of value) {
+    if (item !== "active" && item !== "archived") {
+      return {
+        success: false,
+        message: 'Expected "active" or "archived"',
+      };
+    }
+    if (seen.has(item)) {
+      return { success: false, message: "Duplicate lifecycle value" };
+    }
+    seen.add(item);
+  }
+  return { success: true, value: [...seen] };
+}
+
+function validateHiddenGroups(value: unknown): ValidationResult<string[]> {
+  if (!Array.isArray(value)) {
+    return { success: false, message: "Expected array" };
+  }
+  if (value.length > LIST_MAX_LENGTH) {
+    return {
+      success: false,
+      message: `Expected at most ${LIST_MAX_LENGTH} items`,
+    };
+  }
+  const deduped = new Set<string>();
+  for (const item of value) {
+    if (
+      item !== "threads" &&
+      (!isNonEmptyBoundedString(item) ||
+        !HIDDEN_GROUP_ENTITY_PATTERN.test(item))
+    ) {
+      return { success: false, message: "Invalid hidden group id" };
+    }
+    deduped.add(item);
+  }
+  return { success: true, value: [...deduped] };
+}
+
+function parseThreadRowActionKey(value: unknown): ValidationResult<string> {
+  if (typeof value !== "string") {
+    return { success: false, message: "Expected string" };
+  }
+  const migrated = migrateThreadRowActionKey(value);
+  if (!THREAD_ROW_ACTION_KEY_PATTERN.test(migrated)) {
+    return {
+      success: false,
+      message: "Row actions are thread action keys: <owner>/<id>",
+    };
+  }
+  return { success: true, value: migrated };
+}
+
+function validateRowActions(value: unknown): ValidationResult<string[]> {
+  if (!Array.isArray(value)) {
+    return { success: false, message: "Expected array" };
+  }
+  if (value.length > LIST_MAX_LENGTH) {
+    return {
+      success: false,
+      message: `Expected at most ${LIST_MAX_LENGTH} items`,
+    };
+  }
+  const deduped = new Set<string>();
+  for (const item of value) {
+    const parsed = parseThreadRowActionKey(item);
+    if (!parsed.success) return parsed;
+    deduped.add(parsed.value);
+  }
+  const result = [...deduped];
+  if (result.length > THREAD_ROW_ACTION_LIMIT) {
+    return {
+      success: false,
+      message: `Choose at most ${THREAD_ROW_ACTION_LIMIT} row actions`,
+    };
+  }
+  return { success: true, value: result };
+}
+
+function validateCollapsibleSections(
+  value: unknown,
+): ValidationResult<CollapsibleSectionId[]> {
+  if (!Array.isArray(value)) {
+    return { success: false, message: "Expected array" };
+  }
+  if (value.length > LIST_MAX_LENGTH) {
+    return {
+      success: false,
+      message: `Expected at most ${LIST_MAX_LENGTH} items`,
+    };
+  }
+  const result: CollapsibleSectionId[] = [];
+  for (const item of value) {
+    if (item !== "pinned" && item !== "threads") {
+      return { success: false, message: 'Expected "pinned" or "threads"' };
+    }
+    result.push(item);
+  }
+  return { success: true, value: result };
+}
+
+function definePreference<T>(
+  validate: Validator<T>,
+  defaultValue: T,
   legacyKey: string | null,
 ) {
-  return { schema, defaultValue, description, legacyKey };
+  return { validate, defaultValue, legacyKey };
 }
 
 export const preferenceDefinitions = {
-  showProviderIcons: definePreference(
-    z.boolean(),
-    true,
-    "Show each thread's agent provider icon before its title.",
-    null,
-  ),
-  showRowMetadata: definePreference(
-    z.boolean(),
-    false,
-    "Show plugin metadata, such as pull request status, on each thread row.",
-    null,
-  ),
-  showEmptyProjects: definePreference(
-    z.boolean(),
-    true,
-    "Show project groups that have no visible threads when organized by project.",
-    null,
-  ),
+  showProviderIcons: definePreference(validateBoolean, true, null),
+  showRowMetadata: definePreference(validateBoolean, false, null),
+  showEmptyProjects: definePreference(validateBoolean, true, null),
   threadLifecycles: definePreference(
-    z
-      .array(z.enum(["active", "archived"]))
-      .min(1)
-      .max(2)
-      .refine((value) => new Set(value).size === value.length),
-    ["active"],
-    "Thread lifecycles shown in the list: active, archived, or both. At least one is required.",
+    validateThreadLifecycles,
+    ["active"] as ThreadLifecycle[],
     null,
   ),
   organizationMode: definePreference(
-    organizationModeSchema,
-    "chronological",
-    "How the list groups threads: by project, chronologically with custom sections, or by machine.",
+    validateEnum(ORGANIZATION_MODES),
+    "chronological" as OrganizationMode,
     "sidebar.organizationMode",
   ),
   environmentGrouping: definePreference(
-    environmentGroupingSchema,
-    "auto",
-    "Whether sibling threads sharing a worktree collapse into one row. auto groups them in every organization except chronological.",
+    validateEnvironmentGrouping,
+    "auto" as EnvironmentGrouping,
     "sidebar.threadGrouping.environment",
   ),
-  groupByReadStatus: definePreference(
-    z.boolean(),
-    false,
-    "List threads that show an unread dot above the rest, keeping the selected sort within each group. The open thread keeps its place until another thread is opened.",
-    null,
-  ),
+  groupByReadStatus: definePreference(validateBoolean, false, null),
   chronologicalSort: definePreference(
-    chronologicalSortSchema,
-    "updated",
-    "Sort field for the chronological organization.",
+    validateEnum(CHRONOLOGICAL_SORTS),
+    "updated" as ChronologicalSort,
     "sidebar.chronologicalSort",
   ),
   sortDirection: definePreference(
-    sortDirectionSchema,
-    "default",
-    "Sort direction; default keeps the field's natural direction.",
+    validateEnum(SORT_DIRECTIONS),
+    "default" as SortDirection,
     "sidebar.sortDirection",
   ),
   sectionOrder: definePreference(
-    stringListSchema,
+    validateStringList,
     ["pinned", "projects", "threads"],
-    "Top-level order when organized by project.",
     "sidebar.sectionOrder",
   ),
   manualSectionOrder: definePreference(
-    stringListSchema,
+    validateStringList,
     ["pinned", "sections", "threads"],
-    "Top-level order when organized chronologically.",
     "sidebar.manualSectionOrder",
   ),
   machineSectionOrder: definePreference(
-    stringListSchema,
+    validateStringList,
     ["pinned", "machines", "threads"],
-    "Top-level order when organized by machine.",
     "sidebar.machineSectionOrder",
   ),
   hiddenGroups: definePreference(
-    hiddenGroupsSchema,
+    validateHiddenGroups,
     [],
-    "Groups moved into More: threads, project:<id>, section:<id>, or machine:<id>.",
     "sidebar.hiddenGroups",
   ),
-  rowActions: definePreference(
-    z
-      .array(threadRowActionKeySchema)
-      .max(LIST_MAX_LENGTH)
-      .transform((value) => [...new Set(value)])
-      .refine((value) => value.length <= THREAD_ROW_ACTION_LIMIT, {
-        message: `Choose at most ${THREAD_ROW_ACTION_LIMIT} row actions`,
-      }),
-    ["bb--core/archive"],
-    `Up to ${THREAD_ROW_ACTION_LIMIT} quick actions shown on a thread row's hover, left to right before its actions menu, as thread action keys: bb--core/split, bb--core/copyLink, bb--core/read, bb--core/pin, thread-list/move, bb--core/rename, bb--core/archive, or a plugin's <pluginId>/<actionId>. Bare legacy ids such as archive and core/<id> keys are accepted. An empty list shows only the menu.`,
-    null,
-  ),
+  rowActions: definePreference(validateRowActions, ["bb--core/archive"], null),
   collapsedSections: definePreference(
-    z.array(collapsibleSectionIdSchema).max(LIST_MAX_LENGTH),
-    [],
-    "Built-in sections (pinned, threads) that are collapsed.",
+    validateCollapsibleSections,
+    [] as CollapsibleSectionId[],
     null,
   ),
-  collapsedProjects: definePreference(
-    stringListSchema,
-    [],
-    "Project ids whose rows are collapsed.",
-    null,
-  ),
-  collapsedThreads: definePreference(
-    stringListSchema,
-    [],
-    "Thread ids whose child threads are collapsed.",
-    null,
-  ),
-  collapsedEnvironments: definePreference(
-    stringListSchema,
-    [],
-    "Environment ids whose rows are collapsed.",
-    null,
-  ),
-  collapsedThreadSections: definePreference(
-    stringListSchema,
-    [],
-    "Custom section ids that are collapsed.",
-    null,
-  ),
-  collapsedMachines: definePreference(
-    stringListSchema,
-    [],
-    "Machine ids whose rows are collapsed.",
-    null,
-  ),
+  collapsedProjects: definePreference(validateStringList, [], null),
+  collapsedThreads: definePreference(validateStringList, [], null),
+  collapsedEnvironments: definePreference(validateStringList, [], null),
+  collapsedThreadSections: definePreference(validateStringList, [], null),
+  collapsedMachines: definePreference(validateStringList, [], null),
 } as const;
 
 export type PreferenceKey = keyof typeof preferenceDefinitions;
@@ -227,9 +306,8 @@ export const PREFERENCE_KEYS = Object.keys(
   preferenceDefinitions,
 ) as PreferenceKey[];
 
-export type PreferenceValue<Key extends PreferenceKey> = z.infer<
-  (typeof preferenceDefinitions)[Key]["schema"]
->;
+export type PreferenceValue<Key extends PreferenceKey> =
+  (typeof preferenceDefinitions)[Key]["defaultValue"];
 export type PreferenceValues = {
   [Key in PreferenceKey]: PreferenceValue<Key>;
 };
@@ -258,15 +336,10 @@ export function parsePreferenceValue<Key extends PreferenceKey>(
   key: Key,
   value: unknown,
 ): PreferenceParseResult<Key> {
-  const schema: z.ZodTypeAny = preferenceDefinitions[key].schema;
-  const parsed = schema.safeParse(value);
-  if (parsed.success) {
-    return { success: true, value: parsed.data as PreferenceValue<Key> };
-  }
-  return {
-    success: false,
-    message: parsed.error.issues.map((issue) => issue.message).join("; "),
-  };
+  const validate = preferenceDefinitions[key].validate as Validator<
+    PreferenceValue<Key>
+  >;
+  return validate(value);
 }
 
 export function parseStoredPreferenceValue<Key extends PreferenceKey>(
@@ -282,22 +355,48 @@ export function parseStoredPreferenceValue<Key extends PreferenceKey>(
 function knownRowActions(value: unknown): unknown {
   if (!Array.isArray(value)) return value;
   const known = value.flatMap((id) => {
-    const parsed = threadRowActionKeySchema.safeParse(id);
-    return parsed.success ? [parsed.data] : [];
+    const parsed = parseThreadRowActionKey(id);
+    return parsed.success ? [parsed.value] : [];
   });
   return [...new Set(known)].slice(0, THREAD_ROW_ACTION_LIMIT);
 }
 
-export function describePreference(key: PreferenceKey): string {
-  return preferenceDefinitions[key].description;
-}
-
 export const PREFERENCES_CHANGED_CHANNEL = "preferences";
 
-export const preferencesChangedSignalSchema = z
-  .object({
-    key: z.enum(PREFERENCE_KEYS as [PreferenceKey, ...PreferenceKey[]]),
-    value: z.unknown(),
-    origin: z.string().nullable(),
-  })
-  .strict();
+export const preferencesChangedSignalSchema = {
+  safeParse(payload: unknown):
+    | {
+        success: true;
+        data: { key: PreferenceKey; value: unknown; origin: string | null };
+      }
+    | { success: false } {
+    if (
+      typeof payload !== "object" ||
+      payload === null ||
+      Array.isArray(payload)
+    ) {
+      return { success: false };
+    }
+    const record = payload as Record<string, unknown>;
+    for (const prop of Object.keys(record)) {
+      if (prop !== "key" && prop !== "value" && prop !== "origin") {
+        return { success: false };
+      }
+    }
+    if (!Object.hasOwn(record, "key") || !Object.hasOwn(record, "origin")) {
+      return { success: false };
+    }
+    const key = record.key;
+    const origin = record.origin;
+    if (typeof key !== "string" || !isPreferenceKey(key)) {
+      return { success: false };
+    }
+    if (origin !== null && typeof origin !== "string") {
+      return { success: false };
+    }
+    return {
+      success: true,
+      data: { key, value: record.value, origin },
+    };
+  },
+};

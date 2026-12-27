@@ -7,19 +7,58 @@ import {
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
+  CHRONOLOGICAL_SORTS,
+  COLLAPSIBLE_SECTION_IDS,
   defaultPreferences,
-  describePreference,
   getPreferenceDefault,
   isPreferenceKey,
+  ORGANIZATION_MODES,
   parsePreferenceValue,
   parseStoredPreferenceValue,
   PREFERENCE_KEYS,
   PREFERENCES_CHANGED_CHANNEL,
   preferenceDefinitions,
+  SORT_DIRECTIONS,
+  THREAD_LIFECYCLES,
+  THREAD_ROW_ACTION_LIMIT,
   type PreferenceKey,
   type PreferenceValue,
   type PreferenceValues,
 } from "./shared/preferences.js";
+
+const PREFERENCE_DESCRIPTIONS: Record<PreferenceKey, string> = {
+  showProviderIcons: "Show each thread's agent provider icon before its title.",
+  showRowMetadata:
+    "Show plugin metadata, such as pull request status, on each thread row.",
+  showEmptyProjects:
+    "Show project groups that have no visible threads when organized by project.",
+  threadLifecycles:
+    "Thread lifecycles shown in the list: active, archived, or both. At least one is required.",
+  organizationMode:
+    "How the list groups threads: by project, chronologically with custom sections, or by machine.",
+  environmentGrouping:
+    "Whether sibling threads sharing a worktree collapse into one row. auto groups them in every organization except chronological.",
+  groupByReadStatus:
+    "List threads that show an unread dot above the rest, keeping the selected sort within each group. The open thread keeps its place until another thread is opened.",
+  chronologicalSort: "Sort field for the chronological organization.",
+  sortDirection: "Sort direction; default keeps the field's natural direction.",
+  sectionOrder: "Top-level order when organized by project.",
+  manualSectionOrder: "Top-level order when organized chronologically.",
+  machineSectionOrder: "Top-level order when organized by machine.",
+  hiddenGroups:
+    "Groups moved into More: threads, project:<id>, section:<id>, or machine:<id>.",
+  rowActions: `Up to ${THREAD_ROW_ACTION_LIMIT} quick actions shown on a thread row's hover, left to right before its actions menu, as thread action keys: bb--core/split, bb--core/copyLink, bb--core/read, bb--core/pin, thread-list/move, bb--core/rename, bb--core/archive, or a plugin's <pluginId>/<actionId>. Bare legacy ids such as archive and core/<id> keys are accepted. An empty list shows only the menu.`,
+  collapsedSections: "Built-in sections (pinned, threads) that are collapsed.",
+  collapsedProjects: "Project ids whose rows are collapsed.",
+  collapsedThreads: "Thread ids whose child threads are collapsed.",
+  collapsedEnvironments: "Environment ids whose rows are collapsed.",
+  collapsedThreadSections: "Custom section ids that are collapsed.",
+  collapsedMachines: "Machine ids whose rows are collapsed.",
+};
+
+function describePreference(key: PreferenceKey): string {
+  return PREFERENCE_DESCRIPTIONS[key];
+}
 
 const PREFERENCE_KV_PREFIX = "preference:";
 const MIGRATION_KV_KEY = "migration:ui-preferences:v1";
@@ -28,13 +67,31 @@ const preferenceKeySchema = z.enum(
   PREFERENCE_KEYS as [PreferenceKey, ...PreferenceKey[]],
 );
 
-const preferenceValuesSchema = z.object(
-  Object.fromEntries(
-    PREFERENCE_KEYS.map((key) => [key, preferenceDefinitions[key].schema]),
-  ) as {
-    [Key in PreferenceKey]: (typeof preferenceDefinitions)[Key]["schema"];
-  },
-);
+const listItemSchema = z.string().min(1).max(1_024);
+const stringListSchema = z.array(listItemSchema).max(10_000);
+
+const preferenceValuesSchema = z.object({
+  showProviderIcons: z.boolean(),
+  showRowMetadata: z.boolean(),
+  showEmptyProjects: z.boolean(),
+  threadLifecycles: z.array(z.enum(THREAD_LIFECYCLES)).min(1).max(2),
+  organizationMode: z.enum(ORGANIZATION_MODES),
+  environmentGrouping: z.union([z.literal("auto"), z.boolean()]),
+  groupByReadStatus: z.boolean(),
+  chronologicalSort: z.enum(CHRONOLOGICAL_SORTS),
+  sortDirection: z.enum(SORT_DIRECTIONS),
+  sectionOrder: stringListSchema,
+  manualSectionOrder: stringListSchema,
+  machineSectionOrder: stringListSchema,
+  hiddenGroups: z.array(z.string()).max(10_000),
+  rowActions: z.array(z.string()).max(THREAD_ROW_ACTION_LIMIT),
+  collapsedSections: z.array(z.enum(COLLAPSIBLE_SECTION_IDS)).max(10_000),
+  collapsedProjects: stringListSchema,
+  collapsedThreads: stringListSchema,
+  collapsedEnvironments: stringListSchema,
+  collapsedThreadSections: stringListSchema,
+  collapsedMachines: stringListSchema,
+}) satisfies z.ZodType<PreferenceValues>;
 
 export const threadListRpcContract = defineRpcContract({
   listPreferences: {
