@@ -1,8 +1,11 @@
 import { assertNever } from "@bb/core-ui";
+import type { EnvironmentStatus, ThreadStatus } from "@bb/domain";
 import { BbHttpError } from "@bb/sdk/browser";
-import {
-  lifecycleApiErrorSchema,
-  type LifecycleApiError,
+import type {
+  LifecycleApiError,
+  ParentThreadInvalidReason,
+  ParentThreadInvalidSubject,
+  ThreadNotWritableReason,
 } from "@bb/server-contract/errors";
 import { HttpError } from "./api";
 
@@ -427,13 +430,265 @@ function describeDispatchHookFailed({
   });
 }
 
+const ENVIRONMENT_STATUSES: ReadonlySet<string> = new Set<EnvironmentStatus>([
+  "creating",
+  "provisioning",
+  "ready",
+  "error",
+  "destroyed",
+]);
+
+type HostStatus = "connected" | "disconnected";
+
+const HOST_STATUSES: ReadonlySet<string> = new Set<HostStatus>([
+  "connected",
+  "disconnected",
+]);
+
+const THREAD_STATUSES: ReadonlySet<string> = new Set<ThreadStatus>([
+  "pending",
+  "idle",
+  "starting",
+  "active",
+  "stopping",
+  "error",
+]);
+
+const THREAD_NOT_WRITABLE_REASONS: ReadonlySet<string> =
+  new Set<ThreadNotWritableReason>([
+    "archived",
+    "stopping",
+    "deleted",
+    "not_started",
+    "not_active",
+    "errored",
+    "already_active",
+    "still_starting",
+  ]);
+
+const THREAD_ENVIRONMENT_UNAVAILABLE_REASONS = new Set([
+  "never_attached",
+  "destroyed",
+  "provisioning",
+  "errored",
+]);
+
+const HOST_UNAVAILABLE_REASONS = new Set([
+  "suspended",
+  "disconnected",
+  "destroyed",
+]);
+
+const PROJECT_UNAVAILABLE_REASONS = new Set(["deleted", "pending_deletion"]);
+
+const PARENT_THREAD_INVALID_REASONS: ReadonlySet<string> =
+  new Set<ParentThreadInvalidReason>([
+    "not_found",
+    "archived",
+    "deleted",
+    "self",
+    "cycle",
+    "too_deep",
+  ]);
+
+const PARENT_THREAD_INVALID_SUBJECTS: ReadonlySet<string> =
+  new Set<ParentThreadInvalidSubject>(["parent", "sender"]);
+
+const PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/u;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isNullableNonNegativeSafeInteger(
+  value: unknown,
+): value is number | null {
+  return value === null || isNonNegativeSafeInteger(value);
+}
+
+export function parseLifecycleApiError(
+  value: unknown,
+): LifecycleApiError | null {
+  if (
+    !isPlainObject(value) ||
+    typeof value.code !== "string" ||
+    typeof value.message !== "string" ||
+    (value.retryable !== undefined && typeof value.retryable !== "boolean") ||
+    !isPlainObject(value.details)
+  ) {
+    return null;
+  }
+  const base = {
+    message: value.message,
+    ...(value.retryable !== undefined ? { retryable: value.retryable } : {}),
+  };
+  const details = value.details;
+  switch (value.code) {
+    case "environment_not_ready":
+      if (
+        typeof details.environmentStatus !== "string" ||
+        !ENVIRONMENT_STATUSES.has(details.environmentStatus) ||
+        typeof details.hasPath !== "boolean"
+      ) {
+        return null;
+      }
+      return {
+        ...base,
+        code: "environment_not_ready",
+        details: {
+          environmentStatus: details.environmentStatus as EnvironmentStatus,
+          hasPath: details.hasPath,
+        },
+      };
+    case "thread_not_writable":
+      if (
+        typeof details.reason !== "string" ||
+        !THREAD_NOT_WRITABLE_REASONS.has(details.reason) ||
+        !isNullableNonNegativeSafeInteger(details.archivedAt) ||
+        typeof details.threadStatus !== "string" ||
+        !THREAD_STATUSES.has(details.threadStatus)
+      ) {
+        return null;
+      }
+      return {
+        ...base,
+        code: "thread_not_writable",
+        details: {
+          reason: details.reason as ThreadNotWritableReason,
+          archivedAt: details.archivedAt,
+          threadStatus: details.threadStatus as ThreadStatus,
+        },
+      };
+    case "thread_environment_unavailable":
+      if (
+        typeof details.reason !== "string" ||
+        !THREAD_ENVIRONMENT_UNAVAILABLE_REASONS.has(details.reason) ||
+        !(
+          details.environmentStatus === null ||
+          (typeof details.environmentStatus === "string" &&
+            ENVIRONMENT_STATUSES.has(details.environmentStatus))
+        )
+      ) {
+        return null;
+      }
+      return {
+        ...base,
+        code: "thread_environment_unavailable",
+        details: {
+          reason: details.reason as Extract<
+            LifecycleApiError,
+            { code: "thread_environment_unavailable" }
+          >["details"]["reason"],
+          environmentStatus:
+            details.environmentStatus as EnvironmentStatus | null,
+        },
+      };
+    case "host_unavailable":
+      if (
+        typeof details.reason !== "string" ||
+        !HOST_UNAVAILABLE_REASONS.has(details.reason) ||
+        !(
+          details.hostStatus === null ||
+          (typeof details.hostStatus === "string" &&
+            HOST_STATUSES.has(details.hostStatus))
+        ) ||
+        !isNullableNonNegativeSafeInteger(details.suspendedAt) ||
+        !isNullableNonNegativeSafeInteger(details.destroyedAt)
+      ) {
+        return null;
+      }
+      return {
+        ...base,
+        code: "host_unavailable",
+        details: {
+          reason: details.reason as Extract<
+            LifecycleApiError,
+            { code: "host_unavailable" }
+          >["details"]["reason"],
+          hostStatus: details.hostStatus as HostStatus | null,
+          suspendedAt: details.suspendedAt,
+          destroyedAt: details.destroyedAt,
+        },
+      };
+    case "project_unavailable":
+      if (
+        typeof details.reason !== "string" ||
+        !PROJECT_UNAVAILABLE_REASONS.has(details.reason) ||
+        !isNullableNonNegativeSafeInteger(details.deletedAt)
+      ) {
+        return null;
+      }
+      return {
+        ...base,
+        code: "project_unavailable",
+        details: {
+          reason: details.reason as Extract<
+            LifecycleApiError,
+            { code: "project_unavailable" }
+          >["details"]["reason"],
+          deletedAt: details.deletedAt,
+        },
+      };
+    case "parent_thread_invalid":
+      if (
+        typeof details.reason !== "string" ||
+        !PARENT_THREAD_INVALID_REASONS.has(details.reason) ||
+        typeof details.subject !== "string" ||
+        !PARENT_THREAD_INVALID_SUBJECTS.has(details.subject)
+      ) {
+        return null;
+      }
+      return {
+        ...base,
+        code: "parent_thread_invalid",
+        details: {
+          reason: details.reason as ParentThreadInvalidReason,
+          subject: details.subject as ParentThreadInvalidSubject,
+        },
+      };
+    case "dispatch_rejected":
+      if (
+        typeof details.pluginId !== "string" ||
+        !PLUGIN_ID_PATTERN.test(details.pluginId)
+      ) {
+        return null;
+      }
+      return {
+        ...base,
+        code: "dispatch_rejected",
+        details: { pluginId: details.pluginId },
+      };
+    case "dispatch_hook_failed":
+      if (
+        typeof details.pluginId !== "string" ||
+        !PLUGIN_ID_PATTERN.test(details.pluginId)
+      ) {
+        return null;
+      }
+      return {
+        ...base,
+        code: "dispatch_hook_failed",
+        details: { pluginId: details.pluginId },
+      };
+    default:
+      return null;
+  }
+}
+
 function parseLifecycleError(error: unknown): LifecycleApiError | null {
   if (!(error instanceof HttpError) && !(error instanceof BbHttpError)) {
     return null;
   }
 
-  const result = lifecycleApiErrorSchema.safeParse(error.body);
-  return result.success ? result.data : null;
+  return parseLifecycleApiError(error.body);
 }
 
 export function isHostDisconnectedError(error: unknown): boolean {

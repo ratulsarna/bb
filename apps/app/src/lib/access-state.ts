@@ -1,12 +1,31 @@
-import {
-  ACCESS_CREDENTIAL_REQUIRES_HTTPS_ERROR_CODE,
-  ACCESS_UNAUTHENTICATED_ERROR_CODE,
-  APP_SHELL_ACCESS_ELEMENT_ID,
-  appShellAccessStateSchema,
-} from "@bb/server-contract/access-shell";
+import type { AppShellAccessState } from "@bb/server-contract/access-shell";
 import type { AccessSessionResponse } from "@bb/server-contract/access";
 import { useSyncExternalStore } from "react";
 import { asHttpError } from "./http-error";
+
+const APP_SHELL_ACCESS_ELEMENT_ID = "bb-access";
+const ACCESS_UNAUTHENTICATED_ERROR_CODE = "unauthenticated";
+const ACCESS_CREDENTIAL_REQUIRES_HTTPS_ERROR_CODE = "credential_requires_https";
+
+export function parseAppShellAccessState(
+  value: unknown,
+): AppShellAccessState | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  if (
+    Object.keys(record).length !== 1 ||
+    typeof record.authenticated !== "boolean"
+  ) {
+    return null;
+  }
+  return { authenticated: record.authenticated };
+}
 
 export const PAIR_ROUTE_PATH = "/pair";
 
@@ -52,17 +71,15 @@ export function readAccessStateFromAppShell(doc: Document): AppShellAccess {
   const element = doc.getElementById(APP_SHELL_ACCESS_ELEMENT_ID);
   if (element === null) return "unknown";
   element.remove();
-  let parsed: ReturnType<typeof appShellAccessStateSchema.safeParse>;
+  let parsed: AppShellAccessState | null;
   try {
-    parsed = appShellAccessStateSchema.safeParse(
-      JSON.parse(element.textContent ?? ""),
-    );
+    parsed = parseAppShellAccessState(JSON.parse(element.textContent ?? ""));
   } catch {
     console.warn("bb: ignoring an unreadable access state in the app shell");
     return "unknown";
   }
-  if (!parsed.success) return "unknown";
-  if (parsed.data.authenticated) return "signed-in";
+  if (parsed === null) return "unknown";
+  if (parsed.authenticated) return "signed-in";
   setAccessState({
     signedIn: false,
     reason: ACCESS_UNAUTHENTICATED_ERROR_CODE,

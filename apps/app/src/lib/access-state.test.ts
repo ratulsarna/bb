@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
 
+import {
+  APP_SHELL_ACCESS_ELEMENT_ID,
+  appShellAccessStateSchema,
+} from "@bb/server-contract/access-shell";
 import type { AccessSessionResponse } from "@bb/server-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   getAccessState,
   onSignedOut,
+  parseAppShellAccessState,
+  readAccessStateFromAppShell,
   reportAccessError,
   resetAccessStateForTest,
   showPairingScreen,
@@ -121,5 +127,51 @@ describe("onSignedOut", () => {
     resetAccessStateForTest();
     showPairingScreen();
     expect(signedOut).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("parseAppShellAccessState parity", () => {
+  it("matches appShellAccessStateSchema across valid and invalid shapes", () => {
+    const cases: unknown[] = [
+      { authenticated: true },
+      { authenticated: false },
+      { authenticated: true, extra: 1 },
+      { authenticated: "true" },
+      {},
+      null,
+      [],
+      "true",
+    ];
+    for (const candidate of cases) {
+      const expected = appShellAccessStateSchema.safeParse(candidate);
+      const actual = parseAppShellAccessState(candidate);
+      if (expected.success) {
+        expect(actual).toEqual(expected.data);
+      } else {
+        expect(actual).toBeNull();
+      }
+    }
+  });
+
+  it("reads signed-in and signed-out states from the app shell script element", () => {
+    const signedOutEl = document.createElement("script");
+    signedOutEl.id = APP_SHELL_ACCESS_ELEMENT_ID;
+    signedOutEl.type = "application/json";
+    signedOutEl.textContent = JSON.stringify({ authenticated: false });
+    document.body.appendChild(signedOutEl);
+    expect(readAccessStateFromAppShell(document)).toBe("signed-out");
+    expect(getAccessState()).toEqual({
+      signedIn: false,
+      reason: "unauthenticated",
+    });
+
+    resetAccessStateForTest();
+    const signedInEl = document.createElement("script");
+    signedInEl.id = APP_SHELL_ACCESS_ELEMENT_ID;
+    signedInEl.type = "application/json";
+    signedInEl.textContent = JSON.stringify({ authenticated: true });
+    document.body.appendChild(signedInEl);
+    expect(readAccessStateFromAppShell(document)).toBe("signed-in");
+    expect(getAccessState()).toEqual({ signedIn: true });
   });
 });
