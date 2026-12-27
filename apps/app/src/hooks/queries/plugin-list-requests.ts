@@ -29,7 +29,7 @@ export async function fetchPluginShellSummary(
       fetchImpl.call(
         globalThis,
         PLUGIN_SHELL_SUMMARY_PATH,
-        appSurfaceRequestInit({ signal }),
+        appSurfaceRequestInit({ signal }, PLUGIN_SHELL_SUMMARY_PATH),
       ),
     );
     return pluginShellSummaryResponseSchema.parse(body).plugins;

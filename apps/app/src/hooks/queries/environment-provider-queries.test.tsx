@@ -75,4 +75,17 @@ describe("useSystemEnvironmentProviders", () => {
     );
     expect(second.result.current.providers).toEqual([WORKTREE_PROVIDER]);
   });
+
+  it("skips fetching when disabled", () => {
+    const { result } = renderHook(
+      () =>
+        useSystemEnvironmentProviders(
+          { projectId: "proj_personal" },
+          { enabled: false },
+        ),
+      { wrapper: createQueryClientTestHarness().wrapper },
+    );
+    expect(result.current.providers).toBeUndefined();
+    expect(sdk.environments.listProviders).not.toHaveBeenCalled();
+  });
 });

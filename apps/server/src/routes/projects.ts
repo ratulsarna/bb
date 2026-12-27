@@ -121,6 +121,7 @@ import {
   listProviderNativeCommands,
 } from "../services/providers/native-roots.js";
 import { assertUsableHostId } from "../services/hosts/primary-host.js";
+import { conditionalJsonResponse } from "../http-etag.js";
 import { listProviderLiveCommands } from "../services/providers/provider-live-commands.js";
 import {
   resolveProjectCommandWorkspace,
@@ -490,7 +491,10 @@ export function registerProjectRoutes(app: Hono, deps: AppDeps): void {
   });
 
   get(routes.sidebarBootstrap, (context, query) =>
-    context.json(buildSidebarBootstrapResponse(deps, query)),
+    conditionalJsonResponse(
+      context,
+      buildSidebarBootstrapResponse(deps, query),
+    ),
   );
 
   post(routes.create, async (context, payload) => {

@@ -19,6 +19,7 @@ import { isSignInRequired } from "../services/access/require-sign-in.js";
 import { turnSignInOffIfServerRoutesFlips } from "./access.js";
 import {
   getAppSettings,
+  getPersonalProject,
   listRunningThreads,
   getAppKeybindingOverrides,
   getExperiments,
@@ -105,6 +106,7 @@ import {
 import { environmentProviderMachineAvailability } from "../services/environments/provider-machine-availability.js";
 import { machineProviderAcceptsEmptyInputs } from "../services/machines/provider-availability.js";
 import { requirePublicProject } from "../services/lib/entity-lookup.js";
+import { conditionalJsonResponse } from "../http-etag.js";
 
 const LEADING_ENVIRONMENT_PROVIDER_IDS: readonly string[] = [
   "project-checkout",
@@ -480,6 +482,8 @@ export function registerSystemRoutes(
       query.projectId === undefined
         ? null
         : requirePublicProject(deps.db, query.projectId);
+    const hasPersonalProject =
+      query.projectId === undefined && getPersonalProject(deps.db) !== null;
     return context.json({
       providers: (
         await Promise.all(
@@ -522,7 +526,14 @@ export function registerSystemRoutes(
               }
               const machineAvailability =
                 query.projectId === undefined
-                  ? {}
+                  ? hasPersonalProject && record.provider.requires.projectless
+                    ? environmentProviderMachineAvailability(deps, record, {
+                        projectId: PERSONAL_PROJECT_ID,
+                        ...(query.hostId === undefined
+                          ? {}
+                          : { hostId: query.hostId }),
+                      })
+                    : {}
                   : environmentProviderMachineAvailability(deps, record, {
                       projectId: query.projectId,
                       ...(query.hostId === undefined
@@ -652,7 +663,10 @@ export function registerSystemRoutes(
 
   get(routes.providerCatalog, async (context) => {
     await deps.providerRegistry.whenRegistrationsSettled();
-    return context.json(providerManagementCatalog(deps, pluginService));
+    return conditionalJsonResponse(
+      context,
+      providerManagementCatalog(deps, pluginService),
+    );
   });
   put(routes.providerEnabled, async (context, payload) =>
     context.json(

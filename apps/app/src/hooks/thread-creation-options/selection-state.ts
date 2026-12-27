@@ -41,6 +41,7 @@ export interface ExecutionOptionsRouting {
 export interface ProviderRouting {
   query: ExecutionOptionsRouting;
   newMachine: boolean;
+  pending?: boolean;
 }
 
 export interface UsePromptModelReasoningOptions {

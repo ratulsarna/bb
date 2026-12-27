@@ -5,6 +5,6 @@ type FetchLike = typeof fetch;
 
 export function createPluginsClient(fetchImpl: FetchLike) {
   const fetchWithAppSurface: FetchLike = (input, init) =>
-    fetchImpl.call(globalThis, input, appSurfaceRequestInit(init));
+    fetchImpl.call(globalThis, input, appSurfaceRequestInit(init, input));
   return createBrowserBbSdk({ fetch: fetchWithAppSurface }).plugins;
 }

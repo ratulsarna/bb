@@ -41,4 +41,41 @@ describe("app surface request metadata", () => {
       "mobile",
     );
   });
+
+  it("defaults to no-store and switches to no-cache only for revalidated GET API endpoints", () => {
+    expect(appSurfaceRequestInit().cache).toBe("no-store");
+    expect(
+      appSurfaceRequestInit(undefined, "/api/v1/system/providers").cache,
+    ).toBe("no-store");
+    expect(
+      appSurfaceRequestInit(undefined, "/api/v1/sidebar-bootstrap?limit=50")
+        .cache,
+    ).toBe("no-cache");
+    expect(
+      appSurfaceRequestInit(
+        undefined,
+        "http://localhost:3000/api/v1/plugins/contributions",
+      ).cache,
+    ).toBe("no-cache");
+    expect(
+      appSurfaceRequestInit(
+        undefined,
+        new URL("http://localhost:3000/api/v1/plugins/shell-summary"),
+      ).cache,
+    ).toBe("no-cache");
+    expect(
+      appSurfaceRequestInit(
+        undefined,
+        new Request("http://localhost:3000/api/v1/system/providers/catalog"),
+      ).cache,
+    ).toBe("no-cache");
+    expect(
+      appSurfaceRequestInit({ method: "POST" }, "/api/v1/sidebar-bootstrap")
+        .cache,
+    ).toBe("no-store");
+    expect(
+      appSurfaceRequestInit({ cache: "no-store" }, "/api/v1/sidebar-bootstrap")
+        .cache,
+    ).toBe("no-store");
+  });
 });
