@@ -506,6 +506,11 @@ interface CodexBridgeSession {
   rebuildBeforeNextTurnReason: string | null;
   daybreakEnabled: boolean | null;
   modelCatalog: Promise<CodexModelCatalog | null> | null;
+  cachedSkills: {
+    cwd: string;
+    skills: ReadonlyArray<{ name: string; path: string }>;
+  } | null;
+  skillsForceReloadPending: boolean;
   publishedSessionOptions: string | null;
   closing: boolean;
   previousChildExit: Promise<void> | null;
@@ -517,6 +522,20 @@ interface CodexBridgeSession {
 
 const sessionsByBbThreadId = new Map<string, CodexBridgeSession>();
 const maintenanceConnections = new Set<CodexAppServerConnection>();
+const MAX_WARM_MAINTENANCE_CHILDREN = 4;
+const DEFAULT_MAINTENANCE_CHILD_IDLE_MS = 5 * 60_000;
+
+interface WarmMaintenanceChild {
+  key: string;
+  connection: CodexAppServerConnection;
+  ready: Promise<void>;
+  inFlight: number;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+  closing: boolean;
+}
+
+const warmMaintenanceChildren = new Map<string, WarmMaintenanceChild>();
+const maintenanceChainsByKey = new Map<string, Promise<void>>();
 let sessionSerialCounter = 0;
 let configuredSkillExtraRoots: string[] | null = null;
 
@@ -766,6 +785,10 @@ async function handleChildNotification(
   }
   if (method === "thread/status/changed") {
     settleCompactionDispatchesWhenCodexIsNotRunning(session, params);
+  }
+  if (method === "skills/changed") {
+    session.cachedSkills = null;
+    session.skillsForceReloadPending = true;
   }
   if (method === "serverRequest/resolved") {
     const parsed = codexServerRequestResolvedSchema.safeParse(params);
@@ -1443,6 +1466,8 @@ async function constructThreadSession(
     rebuildBeforeNextTurnReason: null,
     daybreakEnabled: null,
     modelCatalog: null,
+    cachedSkills: null,
+    skillsForceReloadPending: false,
     publishedSessionOptions: existing?.publishedSessionOptions ?? null,
     closing: false,
     previousChildExit: null,
@@ -1723,6 +1748,8 @@ function registerResumableSession(session: CodexBridgeSession): void {
     rebuildBeforeNextTurnReason: null,
     daybreakEnabled: session.daybreakEnabled,
     modelCatalog: null,
+    cachedSkills: null,
+    skillsForceReloadPending: false,
     publishedSessionOptions: session.publishedSessionOptions,
     closing: false,
     previousChildExit: null,
@@ -1778,10 +1805,93 @@ async function rebuildThreadSession(
   return replacement.session;
 }
 
-async function withMaintenanceChild<T>(
-  fn: (connection: CodexAppServerConnection) => Promise<T>,
+function maintenanceChildIdleMs(): number {
+  const configured = Number(process.env.BB_CODEX_MAINTENANCE_IDLE_MS);
+  return Number.isFinite(configured) && configured > 0
+    ? configured
+    : DEFAULT_MAINTENANCE_CHILD_IDLE_MS;
+}
+
+function maintenanceChildKey(
   envVars?: Readonly<Record<string, string>>,
-): Promise<T> {
+): string {
+  const env = buildProviderCliEnv(envVars);
+  const launch = resolveAppServerLaunch(env);
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        command: launch.command,
+        args: launch.args,
+        envHash: environmentHash(envVars),
+      }),
+    )
+    .digest("hex");
+}
+
+function clearMaintenanceIdleTimer(entry: WarmMaintenanceChild): void {
+  if (entry.idleTimer !== null) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = null;
+  }
+}
+
+function evictMaintenanceChild(entry: WarmMaintenanceChild): Promise<void> {
+  clearMaintenanceIdleTimer(entry);
+  entry.closing = true;
+  if (warmMaintenanceChildren.get(entry.key) === entry) {
+    warmMaintenanceChildren.delete(entry.key);
+  }
+  return entry.connection.kill().finally(() => {
+    maintenanceConnections.delete(entry.connection);
+  });
+}
+
+function scheduleMaintenanceIdleEviction(entry: WarmMaintenanceChild): void {
+  clearMaintenanceIdleTimer(entry);
+  if (
+    entry.closing ||
+    entry.connection.exited ||
+    entry.inFlight > 0 ||
+    warmMaintenanceChildren.get(entry.key) !== entry
+  ) {
+    return;
+  }
+  const timer = setTimeout(() => {
+    entry.idleTimer = null;
+    if (
+      entry.inFlight === 0 &&
+      warmMaintenanceChildren.get(entry.key) === entry
+    ) {
+      void evictMaintenanceChild(entry);
+    }
+  }, maintenanceChildIdleMs());
+  timer.unref?.();
+  entry.idleTimer = timer;
+}
+
+function evictExcessMaintenanceChildren(): void {
+  while (warmMaintenanceChildren.size >= MAX_WARM_MAINTENANCE_CHILDREN) {
+    let victim: WarmMaintenanceChild | undefined;
+    for (const candidate of warmMaintenanceChildren.values()) {
+      if (candidate.inFlight === 0) {
+        victim = candidate;
+        break;
+      }
+    }
+    victim ??= warmMaintenanceChildren.values().next().value;
+    if (victim === undefined) {
+      return;
+    }
+    void evictMaintenanceChild(victim);
+  }
+}
+
+function spawnWarmMaintenanceChild(
+  key: string,
+  envVars?: Readonly<Record<string, string>>,
+): WarmMaintenanceChild {
+  evictExcessMaintenanceChildren();
+  let entry: WarmMaintenanceChild | undefined;
   const connection = spawnChildConnection({
     envVars,
     recordThreadId: null,
@@ -1792,16 +1902,107 @@ async function withMaintenanceChild<T>(
         "maintenance codex app-server does not serve requests",
       );
     },
-    onExit: () => {},
+    onExit: () => {
+      if (entry !== undefined) {
+        clearMaintenanceIdleTimer(entry);
+        entry.closing = true;
+        if (warmMaintenanceChildren.get(key) === entry) {
+          warmMaintenanceChildren.delete(key);
+        }
+      }
+      maintenanceConnections.delete(connection);
+    },
   });
-  maintenanceConnections.add(connection);
-  try {
-    await initializeChild(connection);
-    return await fn(connection);
-  } finally {
-    maintenanceConnections.delete(connection);
-    await connection.kill();
+  if (!connection.exited) {
+    maintenanceConnections.add(connection);
   }
+  const ready = initializeChild(connection).then(() => undefined);
+  ready.catch(() => undefined);
+  entry = {
+    key,
+    connection,
+    ready,
+    inFlight: 0,
+    idleTimer: null,
+    closing: connection.exited,
+  };
+  if (!connection.exited) {
+    warmMaintenanceChildren.set(key, entry);
+  }
+  return entry;
+}
+
+function runSerializedForMaintenanceKey<T>(
+  key: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  const prev = maintenanceChainsByKey.get(key) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(task);
+  const tail = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  maintenanceChainsByKey.set(key, tail);
+  void tail.finally(() => {
+    if (maintenanceChainsByKey.get(key) === tail) {
+      maintenanceChainsByKey.delete(key);
+    }
+  });
+  return next;
+}
+
+async function withMaintenanceChild<T>(
+  fn: (connection: CodexAppServerConnection) => Promise<T>,
+  envVars?: Readonly<Record<string, string>>,
+): Promise<T> {
+  const key = maintenanceChildKey(envVars);
+  return runSerializedForMaintenanceKey(key, async () => {
+    const attempt = async (allowRetry: boolean): Promise<T> => {
+      const existing = warmMaintenanceChildren.get(key);
+      const reusable =
+        existing !== undefined &&
+        !existing.closing &&
+        !existing.connection.exited;
+      if (existing !== undefined && !reusable) {
+        await evictMaintenanceChild(existing);
+      }
+      const entry = reusable
+        ? existing
+        : spawnWarmMaintenanceChild(key, envVars);
+      if (!entry.closing && !entry.connection.exited) {
+        warmMaintenanceChildren.delete(key);
+        warmMaintenanceChildren.set(key, entry);
+      }
+      clearMaintenanceIdleTimer(entry);
+      entry.inFlight += 1;
+      try {
+        await entry.ready;
+        return await fn(entry.connection);
+      } catch (error) {
+        await evictMaintenanceChild(entry);
+        if (
+          allowRetry &&
+          reusable &&
+          error instanceof CodexAppServerExitedError &&
+          !error.spawnFailed
+        ) {
+          return await attempt(false);
+        }
+        throw error;
+      } finally {
+        entry.inFlight -= 1;
+        if (
+          entry.inFlight === 0 &&
+          !entry.closing &&
+          !entry.connection.exited &&
+          warmMaintenanceChildren.get(key) === entry
+        ) {
+          scheduleMaintenanceIdleEviction(entry);
+        }
+      }
+    };
+    return attempt(true);
+  });
 }
 
 async function withChildForThread<T>(
@@ -2235,6 +2436,53 @@ const skillListSchema = z.object({
   ),
 });
 
+function allSkillMentionsResolved(
+  input: PromptInput[],
+  skills: ReadonlyArray<{ name: string; path: string }>,
+): boolean {
+  for (const chunk of input) {
+    if (chunk.type !== "text") continue;
+    for (const mention of selectedSkillMentions(chunk)) {
+      const matchedMentions = (chunk.mentions ?? []).filter(
+        (candidate) =>
+          candidate.start === mention.start && candidate.end === mention.end,
+      );
+      const resolved = toCodexUserInput(
+        [{ ...chunk, mentions: matchedMentions }],
+        skills,
+      );
+      if (!resolved.some((item) => item.type === "skill")) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+async function fetchCodexSessionSkills(
+  session: CodexBridgeSession,
+  cwd: string,
+  forceReload: boolean,
+): Promise<ReadonlyArray<{ name: string; path: string }>> {
+  if (session.connection === null) {
+    throw new Error("Codex session is disconnected");
+  }
+  const result = await session.connection.request({
+    method: "skills/list",
+    params: { cwds: [cwd], forceReload },
+    resultSchema: skillListSchema,
+    timeoutMs: CHILD_REQUEST_TIMEOUT_MS,
+  });
+  const skills = result.data.flatMap((entry) =>
+    entry.skills
+      .filter((skill) => skill.enabled)
+      .map(({ name, path }) => ({ name, path })),
+  );
+  session.cachedSkills = { cwd, skills };
+  session.skillsForceReloadPending = false;
+  return skills;
+}
+
 async function resolveCodexSkillInput(
   session: CodexBridgeSession,
   input: PromptInput[],
@@ -2244,22 +2492,29 @@ async function resolveCodexSkillInput(
       (chunk) =>
         chunk.type === "text" && selectedSkillMentions(chunk).length > 0,
     )
-  )
+  ) {
     return toCodexUserInput(input);
-  if (session.connection === null)
+  }
+  if (session.connection === null) {
     throw new Error("Codex session is disconnected");
-  const result = await session.connection.request({
-    method: "skills/list",
-    params: { cwds: [session.construction.cwd], forceReload: true },
-    resultSchema: skillListSchema,
-    timeoutMs: CHILD_REQUEST_TIMEOUT_MS,
-  });
-  return toCodexUserInput(
-    input,
-    result.data.flatMap((entry) =>
-      entry.skills.filter((skill) => skill.enabled),
-    ),
-  );
+  }
+  const cwd = session.construction.cwd;
+  let skills =
+    !session.skillsForceReloadPending &&
+    session.cachedSkills !== null &&
+    session.cachedSkills.cwd === cwd
+      ? session.cachedSkills.skills
+      : null;
+  let alreadyForcedReload = false;
+  if (skills === null) {
+    const forceReload = session.skillsForceReloadPending;
+    alreadyForcedReload = forceReload;
+    skills = await fetchCodexSessionSkills(session, cwd, forceReload);
+  }
+  if (!alreadyForcedReload && !allSkillMentionsResolved(input, skills)) {
+    skills = await fetchCodexSessionSkills(session, cwd, true);
+  }
+  return toCodexUserInput(input, skills);
 }
 
 function childReportToolOutput(
@@ -2994,6 +3249,8 @@ async function handleSkillsConfigure(
   configuredSkillExtraRoots = params.roots.map((root) => root.path);
   try {
     for (const session of sessionsByBbThreadId.values()) {
+      session.cachedSkills = null;
+      session.skillsForceReloadPending = true;
       if (
         session.closing ||
         session.connection === null ||
@@ -3195,6 +3452,11 @@ function killAllChildren(): void {
     session.connection = null;
   }
   sessionsByBbThreadId.clear();
+  for (const entry of warmMaintenanceChildren.values()) {
+    clearMaintenanceIdleTimer(entry);
+    entry.closing = true;
+  }
+  warmMaintenanceChildren.clear();
   for (const connection of maintenanceConnections) {
     void connection.kill();
   }

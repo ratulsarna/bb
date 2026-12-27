@@ -1,11 +1,17 @@
 import { randomBytes } from "node:crypto";
 import { ProtocolErrorCode } from "@modelcontextprotocol/client";
 import type { ElicitRequest, ElicitResult } from "@modelcontextprotocol/client";
+import {
+  McpServer,
+  WebStandardStreamableHTTPServerTransport,
+  createMcpHandler,
+} from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it } from "vitest";
 import { NeedsSignInError } from "../oauth/errors.js";
 import { createSecretBox } from "../secrets.js";
 import { createGateway } from "./gateway.js";
 import type { View } from "./gateway.js";
+import { NO_INPUT, Upstream } from "./upstream.js";
 import {
   ANONYMOUS,
   createTestRig,
@@ -839,5 +845,257 @@ describe("the state between a question and its answer", () => {
       },
     });
     expect(late.error?.message ?? "").toMatch(/expired|not valid/u);
+  });
+});
+
+describe("upstream tool catalog cache", () => {
+  it("serves repeated tools/list and tools/call from cache in aggregate and connection views", async () => {
+    rig = createTestRig({ servers: { fake: "modern" } });
+    const aggregate = await rig.connect({
+      era: "modern",
+      view: { kind: "aggregate" },
+    });
+    const connection = await rig.connect({
+      era: "modern",
+      view: { kind: "connection", slug: "fake" },
+    });
+
+    const listCount = () =>
+      rig?.servers.fake?.received.filter(
+        (entry) => entry.rpcMethod === "tools/list",
+      ).length ?? 0;
+
+    await aggregate.listTools();
+    expect(listCount()).toBe(1);
+
+    await aggregate.listTools();
+    await connection.listTools();
+    await connection.listTools();
+    expect(listCount()).toBe(1);
+
+    for (let i = 0; i < 5; i += 1) {
+      const aggRes = await aggregate.callTool({
+        name: "fake__echo",
+        arguments: { text: `a-${i}` },
+      });
+      expect(firstText(aggRes)).toBe(`echo(modern): a-${i}`);
+      const connRes = await connection.callTool({
+        name: "echo",
+        arguments: { text: `c-${i}` },
+      });
+      expect(firstText(connRes)).toBe(`echo(modern): c-${i}`);
+    }
+    expect(listCount()).toBe(1);
+  });
+
+  it("invalidates cached tools on notifications/tools/list_changed and caches the refreshed list", async () => {
+    rig = createTestRig({ servers: { fake: "dual" } });
+    let changed = 0;
+    const connection = await rig.connect({
+      era: "modern",
+      view: { kind: "connection", slug: "fake" },
+      onToolsChanged: () => {
+        changed += 1;
+      },
+    });
+    const listCount = () =>
+      rig?.servers.fake?.received.filter(
+        (entry) => entry.rpcMethod === "tools/list",
+      ).length ?? 0;
+
+    expect(
+      (await connection.listTools()).tools.map((entry) => entry.name),
+    ).not.toContain("extra_tool");
+    expect(listCount()).toBe(1);
+
+    rig.servers.fake?.setExtraTool(true);
+    await expect.poll(() => changed).toBeGreaterThan(0);
+
+    expect(
+      (await connection.listTools()).tools.map((entry) => entry.name),
+    ).toContain("extra_tool");
+    expect(listCount()).toBe(2);
+
+    await connection.listTools();
+    expect(listCount()).toBe(2);
+  });
+
+  it("refreshes the cached catalog on unknown-tool miss without list_changed", async () => {
+    let includeSilentTool = false;
+    let upstreamListCalls = 0;
+    const handler = createMcpHandler(
+      () => {
+        const server = new McpServer(
+          { name: "silent", version: "1.0.0" },
+          { capabilities: { tools: {} } },
+        );
+        server.registerTool("ping", { description: "ping" }, () => ({
+          content: [{ type: "text", text: "pong" }],
+        }));
+        if (includeSilentTool) {
+          server.registerTool("added_later", { description: "later" }, () => ({
+            content: [{ type: "text", text: "later-ok" }],
+          }));
+        }
+        return server;
+      },
+      { legacy: "reject" },
+    );
+    const target = {
+      id: "mcpc_silent",
+      slug: "silent",
+      name: "Silent Server",
+      url: "http://silent.test/mcp",
+      headers: {},
+      era: "modern" as const,
+    };
+    const gateway = createGateway({
+      connections: () => [target],
+      box: createSecretBox(randomBytes(32)),
+      version: "0.0.0-test",
+      log: () => undefined,
+      fetch: async (input, init) => {
+        const request = new Request(input, init);
+        const clone = request.clone();
+        const text = await clone.text();
+        if (text.includes('"tools/list"')) {
+          upstreamListCalls += 1;
+        }
+        return handler.fetch(request);
+      },
+    });
+    try {
+      const first = await gateway.listTools(null);
+      expect(first.tools.map((entry) => entry.name)).toEqual(["silent__ping"]);
+      expect(upstreamListCalls).toBe(1);
+
+      includeSilentTool = true;
+      const cached = await gateway.listTools(null);
+      expect(cached.tools.map((entry) => entry.name)).toEqual(["silent__ping"]);
+      expect(upstreamListCalls).toBe(1);
+
+      const called = await gateway.callTool({
+        name: "silent__added_later",
+        arguments: {},
+        principal: ANONYMOUS,
+        signal: new AbortController().signal,
+      });
+      expect(firstText(called)).toBe("later-ok");
+      expect(upstreamListCalls).toBe(2);
+
+      const secondCall = await gateway.callTool({
+        name: "silent__added_later",
+        arguments: {},
+        principal: ANONYMOUS,
+        signal: new AbortController().signal,
+      });
+      expect(firstText(secondCall)).toBe("later-ok");
+      expect(upstreamListCalls).toBe(2);
+    } finally {
+      await gateway.close();
+      await handler.close();
+    }
+  });
+
+  it("invalidates cached tools when the upstream connection closes and reconnects", async () => {
+    let toolVersion = 1;
+    let upstreamListCalls = 0;
+    let closedCount = 0;
+    const activeTransports: WebStandardStreamableHTTPServerTransport[] = [];
+    const buildTransport = async () => {
+      const server = new McpServer(
+        { name: "flaky", version: "1.0.0" },
+        { capabilities: { tools: {} } },
+      );
+      server.registerTool(`tool_v${toolVersion}`, { description: "v" }, () => ({
+        content: [{ type: "text", text: `v${toolVersion}` }],
+      }));
+      const transport = new WebStandardStreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+      });
+      await server.connect(transport);
+      activeTransports.push(transport);
+      return transport;
+    };
+    const upstream = new Upstream(
+      {
+        id: "mcpc_flaky",
+        slug: "flaky",
+        name: "Flaky",
+        url: "http://flaky.test/mcp",
+        headers: {},
+        era: "legacy",
+      },
+      {
+        clientInfo: { name: "test", version: "1.0.0" },
+        declares: NO_INPUT,
+        watchCatalog: false,
+        requestTimeoutMs: 5_000,
+        onCatalogChanged: () => undefined,
+        onClosed: () => {
+          closedCount += 1;
+        },
+        log: () => undefined,
+        fetch: async (input, init) => {
+          const request = new Request(input, init);
+          const text = await request.clone().text();
+          if (text.includes('"tools/list"')) {
+            upstreamListCalls += 1;
+          }
+          const transport = await buildTransport();
+          return transport.handleRequest(request);
+        },
+      },
+    );
+    try {
+      const firstClient = await upstream.client();
+      expect((await firstClient.listTools()).tools.map((t) => t.name)).toEqual([
+        "tool_v1",
+      ]);
+      expect((await firstClient.listTools()).tools.map((t) => t.name)).toEqual([
+        "tool_v1",
+      ]);
+      expect(upstreamListCalls).toBe(1);
+
+      toolVersion = 2;
+      await firstClient.close();
+      expect(closedCount).toBe(1);
+
+      const reconnectedClient = await upstream.client();
+      expect(
+        (await reconnectedClient.listTools()).tools.map((t) => t.name),
+      ).toEqual(["tool_v2"]);
+      expect(upstreamListCalls).toBe(2);
+    } finally {
+      await upstream.close();
+      await Promise.all(
+        activeTransports.map((transport) =>
+          transport.close().catch(() => undefined),
+        ),
+      );
+    }
+  });
+
+  it("refreshes the gateway tool cache after the 5-minute TTL expires", async () => {
+    let clock = 1_000_000;
+    rig = createTestRig({
+      servers: { fake: "modern" },
+      gateway: { now: () => clock },
+    });
+    const listCount = () =>
+      rig?.servers.fake?.received.filter(
+        (entry) => entry.rpcMethod === "tools/list",
+      ).length ?? 0;
+
+    await rig.gateway.listTools(null);
+    expect(listCount()).toBe(1);
+
+    clock += 4 * 60_000;
+    await rig.gateway.listTools(null);
+    expect(listCount()).toBe(1);
+
+    clock += 2 * 60_000;
+    await rig.gateway.listTools(null);
+    expect(listCount()).toBe(2);
   });
 });

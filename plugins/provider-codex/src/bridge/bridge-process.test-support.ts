@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import type { experimental_createBridgeJsonRpcTestHarness as createBridgeJsonRpcTestHarness } from "@get-bb/plugin-sdk/provider-bridge/testing";
 import type { ExperimentalChildProcessTracker } from "@get-bb/plugin-sdk/testing";
+import { experimental_killAllChildrenForTests } from "./bridge.js";
 
 type BridgeJsonRpcTestHarness = ReturnType<
   typeof createBridgeJsonRpcTestHarness
@@ -70,6 +71,7 @@ export async function cleanupBridgeProcessTest(args: {
       errors.push(error);
     }
   }
+  experimental_killAllChildrenForTests();
   try {
     await args.children?.waitForExit();
   } catch (error) {

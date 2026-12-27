@@ -1836,8 +1836,9 @@ describe("acp bridge", () => {
             [
               "const fs = require('node:fs');",
               `const readyFile = ${JSON.stringify(readyFile)};`,
-              "fs.writeFileSync(readyFile + '.tmp', String(process.pid));",
-              "fs.renameSync(readyFile + '.tmp', readyFile);",
+              "const tmpFile = readyFile + '.' + process.pid + '.tmp';",
+              "fs.writeFileSync(tmpFile, String(process.pid));",
+              "fs.renameSync(tmpFile, readyFile);",
               "setInterval(() => {}, 1000);",
             ].join(" "),
           ],
@@ -1880,6 +1881,255 @@ describe("acp bridge", () => {
     expect(second.error).toBeUndefined();
     expect(second.result).toEqual(first.result);
   });
+
+  it("caches CLI model catalogs and declared session options per workspace in bounded maps with TTL and forceRefresh", async () => {
+    const workspaceA = mkdtempSync(join(tmpdir(), "bb-acp-cache-a-"));
+    const workspaceB = mkdtempSync(join(tmpdir(), "bb-acp-cache-b-"));
+    const countLogA = join(workspaceDir, "cli-count-a.log");
+    const countLogB = join(workspaceDir, "cli-count-b.log");
+    const scriptPath = join(workspaceDir, "counting-model-list.cjs");
+    writeFileSync(
+      scriptPath,
+      [
+        "const fs = require('node:fs');",
+        "if (process.argv.includes('--list-models')) {",
+        "  fs.appendFileSync(process.env.COUNT_LOG, 'list\\n');",
+        "  process.stdout.write(process.env.MODEL_LINE + '\\n');",
+        "  process.exit(0);",
+        "}",
+        "const readline = require('node:readline');",
+        "fs.appendFileSync(process.env.COUNT_LOG, 'options\\n');",
+        "const rl = readline.createInterface({ input: process.stdin });",
+        "rl.on('line', (line) => {",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') {",
+        "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } }) + '\\n');",
+        "  } else if (msg.method === 'session/new') {",
+        "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's1', configOptions: [{ id: 'web', name: 'Web search', type: 'boolean', currentValue: false }] } }) + '\\n');",
+        "  }",
+        "});",
+      ].join("\n"),
+    );
+    const counts = (logPath: string) => {
+      if (!existsSync(logPath)) return { list: 0, options: 0 };
+      const lines = readFileSync(logPath, "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean);
+      return {
+        list: lines.filter((line) => line === "list").length,
+        options: lines.filter((line) => line === "options").length,
+      };
+    };
+    const sendFor = (
+      cwd: string,
+      logPath: string,
+      modelLine: string,
+      forceRefresh?: boolean,
+    ) =>
+      sendRequest("model/list", {
+        envVars: {},
+        cwd,
+        ...(forceRefresh === true ? { forceRefresh: true } : {}),
+        providerOptions: {
+          acpLaunchSpec: acpLaunchSpec({
+            agent: { command: process.execPath, args: [scriptPath] },
+            modelListArgs: ["--list-models"],
+            envVars: { COUNT_LOG: logPath, MODEL_LINE: modelLine },
+          }),
+        },
+      });
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(2_000_000);
+      const resA1 = await waitForResponse(
+        sendFor(workspaceA, countLogA, "model-a - Model A"),
+      );
+      expect(resA1.result).toMatchObject({
+        models: [
+          {
+            id: "model-a",
+            sessionOptions: [{ id: "web", type: "boolean", value: false }],
+          },
+        ],
+      });
+      expect(counts(countLogA)).toEqual({ list: 1, options: 1 });
+
+      const resB1 = await waitForResponse(
+        sendFor(workspaceB, countLogB, "model-b - Model B"),
+      );
+      expect(resB1.result).toMatchObject({
+        models: [{ id: "model-b" }],
+      });
+      expect(counts(countLogB)).toEqual({ list: 1, options: 1 });
+
+      vi.setSystemTime(2_030_000);
+      const resA2 = await waitForResponse(
+        sendFor(workspaceA, countLogA, "model-a - Model A"),
+      );
+      const resB2 = await waitForResponse(
+        sendFor(workspaceB, countLogB, "model-b - Model B"),
+      );
+      expect(resA2.result).toEqual(resA1.result);
+      expect(resB2.result).toEqual(resB1.result);
+      expect(counts(countLogA)).toEqual({ list: 1, options: 1 });
+      expect(counts(countLogB)).toEqual({ list: 1, options: 1 });
+
+      await waitForResponse(
+        sendFor(workspaceA, countLogA, "model-a - Model A", true),
+      );
+      expect(counts(countLogA)).toEqual({ list: 2, options: 2 });
+      expect(counts(countLogB)).toEqual({ list: 1, options: 1 });
+
+      vi.setSystemTime(2_061_000);
+      await waitForResponse(
+        sendFor(workspaceB, countLogB, "model-b - Model B"),
+      );
+      expect(counts(countLogB)).toEqual({ list: 2, options: 2 });
+    } finally {
+      vi.useRealTimers();
+      rmSync(workspaceA, { recursive: true, force: true });
+      rmSync(workspaceB, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("caches ACP-native session-discovered models across multiple workspaces without mutual eviction", async () => {
+    const workspaceA = mkdtempSync(join(tmpdir(), "bb-acp-session-a-"));
+    const workspaceB = mkdtempSync(join(tmpdir(), "bb-acp-session-b-"));
+    const launchLogA = join(workspaceDir, "session-launch-a.log");
+    const launchLogB = join(workspaceDir, "session-launch-b.log");
+    const launchCount = (path: string) =>
+      existsSync(path)
+        ? readFileSync(path, "utf8").trim().split("\n").filter(Boolean).length
+        : 0;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(3_000_000);
+      await waitForResponse(
+        sendModelList({
+          cwd: workspaceA,
+          envVars: {
+            FAKE_ACP_MODEL_CONFIG: "1",
+            FAKE_ACP_LAUNCH_LOG: launchLogA,
+          },
+        }),
+      );
+      await waitForResponse(
+        sendModelList({
+          cwd: workspaceB,
+          envVars: {
+            FAKE_ACP_MODEL_CONFIG: "1",
+            FAKE_ACP_LAUNCH_LOG: launchLogB,
+          },
+        }),
+      );
+      expect(launchCount(launchLogA)).toBe(1);
+      expect(launchCount(launchLogB)).toBe(1);
+
+      vi.setSystemTime(3_020_000);
+      await waitForResponse(
+        sendModelList({
+          cwd: workspaceA,
+          envVars: {
+            FAKE_ACP_MODEL_CONFIG: "1",
+            FAKE_ACP_LAUNCH_LOG: launchLogA,
+          },
+        }),
+      );
+      await waitForResponse(
+        sendModelList({
+          cwd: workspaceB,
+          envVars: {
+            FAKE_ACP_MODEL_CONFIG: "1",
+            FAKE_ACP_LAUNCH_LOG: launchLogB,
+          },
+        }),
+      );
+      expect(launchCount(launchLogA)).toBe(1);
+      expect(launchCount(launchLogB)).toBe(1);
+    } finally {
+      vi.useRealTimers();
+      rmSync(workspaceA, { recursive: true, force: true });
+      rmSync(workspaceB, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("loads CLI model catalog and declared session options in parallel", async () => {
+    const timelineLog = join(workspaceDir, "parallel-timeline.jsonl");
+    const scriptPath = join(workspaceDir, "parallel-agent.cjs");
+    writeFileSync(
+      scriptPath,
+      [
+        "const fs = require('node:fs');",
+        "const log = (phase, edge) => fs.appendFileSync(process.env.TIMELINE_LOG, JSON.stringify({ phase, edge, at: Date.now() }) + '\\n');",
+        "if (process.argv.includes('--list-models')) {",
+        "  log('list', 'start');",
+        "  setTimeout(() => {",
+        "    log('list', 'end');",
+        "    process.stdout.write('par-model - Parallel Model\\n');",
+        "    process.exit(0);",
+        "  }, 150);",
+        "} else {",
+        "  const readline = require('node:readline');",
+        "  log('options', 'start');",
+        "  const rl = readline.createInterface({ input: process.stdin });",
+        "  rl.on('line', (line) => {",
+        "    const msg = JSON.parse(line);",
+        "    if (msg.method === 'initialize') {",
+        "      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } }) + '\\n');",
+        "    } else if (msg.method === 'session/new') {",
+        "      setTimeout(() => {",
+        "        log('options', 'end');",
+        "        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's-par', configOptions: [{ id: 'web', name: 'Web search', type: 'boolean', currentValue: true }] } }) + '\\n');",
+        "      }, 150);",
+        "    }",
+        "  });",
+        "}",
+      ].join("\n"),
+    );
+
+    const response = await waitForResponse(
+      sendModelList({
+        agent: { command: process.execPath, args: [scriptPath] },
+        modelListArgs: ["--list-models"],
+        envVars: { TIMELINE_LOG: timelineLog },
+      }),
+    );
+    expect(response.result).toMatchObject({
+      models: [
+        {
+          id: "par-model",
+          sessionOptions: [{ id: "web", type: "boolean", value: true }],
+        },
+      ],
+    });
+    const events = readFileSync(timelineLog, "utf8")
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as { phase: string; edge: string; at: number },
+      );
+    const listStart = events.find(
+      (event) => event.phase === "list" && event.edge === "start",
+    )?.at;
+    const listEnd = events.find(
+      (event) => event.phase === "list" && event.edge === "end",
+    )?.at;
+    const optionsStart = events.find(
+      (event) => event.phase === "options" && event.edge === "start",
+    )?.at;
+    const optionsEnd = events.find(
+      (event) => event.phase === "options" && event.edge === "end",
+    )?.at;
+    expect(listStart).toBeDefined();
+    expect(listEnd).toBeDefined();
+    expect(optionsStart).toBeDefined();
+    expect(optionsEnd).toBeDefined();
+    expect(listStart!).toBeLessThan(optionsEnd!);
+    expect(optionsStart!).toBeLessThan(listEnd!);
+  }, 20_000);
 
   it("keeps CLI reasoning on the resolved model variant instead of ACP config", async () => {
     chmodSync(FAKE_AGENT_PATH, 0o755);

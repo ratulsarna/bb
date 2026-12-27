@@ -91,7 +91,7 @@ function holdWriterRelease() {
   const released = deferred();
   releaseHeldWriter = released.resolve;
   const exited = deferred();
-  const maintenanceExited = deferred();
+  const maintenanceSettled = deferred();
   const createConnection = appServer.createCodexAppServerConnection;
   let first = true;
   vi.spyOn(appServer, "createCodexAppServerConnection").mockImplementation(
@@ -105,16 +105,24 @@ function holdWriterRelease() {
         if (isWriter) {
           exited.resolve();
           await released.promise;
-        } else if (options.recordThreadId === null) {
-          maintenanceExited.resolve();
         }
       };
+      if (!isWriter && options.recordThreadId === null) {
+        const request = connection.request;
+        connection.request = async (args) => {
+          const result = await request(args);
+          if (args.method === "thread/archive") {
+            maintenanceSettled.resolve();
+          }
+          return result;
+        };
+      }
       return connection;
     },
   );
   return {
     exited: exited.promise,
-    maintenanceExited: maintenanceExited.promise,
+    maintenanceSettled: maintenanceSettled.promise,
     release: () => released.resolve(),
   };
 }
@@ -218,7 +226,7 @@ it("does not install a replacement after concurrent discard maintenance settles"
       threadId: THREAD_ID,
       providerThreadId: PROVIDER_THREAD_ID,
     });
-    await writer.maintenanceExited;
+    await writer.maintenanceSettled;
     await harness.flushWork();
     expect(harness.hasResponse(3)).toBe(false);
     writer.release();

@@ -942,14 +942,80 @@ interface AcpDynamicToolBridge {
   token: string;
 }
 
-let cachedModelCatalog: { key: string; catalog: AgentModelCatalog } | null =
-  null;
+const MODEL_DISCOVERY_CACHE_MAX_ENTRIES = 64;
+const MODEL_CATALOG_TTL_MS = 60_000;
 const SESSION_MODEL_DISCOVERY_TTL_MS = 60_000;
-let cachedSessionDiscoveredModels: {
-  key: string;
-  models: AvailableModel[];
-  fetchedAt: number;
-} | null = null;
+
+interface TimedCacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+const cachedModelCatalogs = new Map<
+  string,
+  TimedCacheEntry<AgentModelCatalog>
+>();
+const cachedSessionDiscoveredModels = new Map<
+  string,
+  TimedCacheEntry<AvailableModel[]>
+>();
+const cachedDeclaredSessionOptions = new Map<
+  string,
+  TimedCacheEntry<ThreadSessionOption[]>
+>();
+
+function canonicalAgentCommandKey(command: AcpAgentCommandParam): string {
+  const sortedEnv =
+    command.envVars === undefined
+      ? null
+      : Object.entries(command.envVars).sort(([left], [right]) =>
+          left.localeCompare(right),
+        );
+  return JSON.stringify({
+    command: command.command,
+    args: command.args,
+    cwd: command.cwd ?? null,
+    envVars: sortedEnv,
+  });
+}
+
+function setBoundedCacheEntry<T>(
+  cache: Map<string, TimedCacheEntry<T>>,
+  key: string,
+  value: T,
+  ttlMs: number,
+  nowMs = Date.now(),
+): void {
+  cache.delete(key);
+  cache.set(key, { value, expiresAt: nowMs + ttlMs });
+  while (cache.size > MODEL_DISCOVERY_CACHE_MAX_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) {
+      break;
+    }
+    cache.delete(oldestKey);
+  }
+}
+
+function getFreshCacheEntry<T>(
+  cache: Map<string, TimedCacheEntry<T>>,
+  key: string,
+  nowMs = Date.now(),
+): T | null {
+  const entry = cache.get(key);
+  if (entry === undefined || nowMs >= entry.expiresAt) {
+    return null;
+  }
+  cache.delete(key);
+  cache.set(key, entry);
+  return entry.value;
+}
+
+function clearModelDiscoveryCaches(): void {
+  cachedModelCatalogs.clear();
+  cachedDeclaredSessionOptions.clear();
+  cachedSessionDiscoveredModels.clear();
+}
 
 function resolveAcpAuthMethodId(
   authMethods: readonly { id: string }[],
@@ -996,7 +1062,15 @@ async function authenticateAcpAgent(args: {
 
 async function loadAgentModelCatalog(
   listCommand: AcpAgentCommandParam,
+  options?: { forceRefresh?: boolean },
 ): Promise<AgentModelCatalog | null> {
+  const key = canonicalAgentCommandKey(listCommand);
+  if (options?.forceRefresh !== true) {
+    const fresh = getFreshCacheEntry(cachedModelCatalogs, key);
+    if (fresh !== null) {
+      return fresh;
+    }
+  }
   const stdout = await execPortableFile(listCommand.command, listCommand.args, {
     cwd: listCommand.cwd ?? process.cwd(),
     env: buildProviderCliEnv(listCommand.envVars),
@@ -1021,32 +1095,25 @@ async function loadAgentModelCatalog(
       return null;
     },
   );
-  const key = JSON.stringify(listCommand);
   if (stdout === null) {
     process.stderr.write(
       `acp bridge: model list command "${listCommand.command}" failed\n`,
     );
-    return cachedModelCatalog?.key === key ? cachedModelCatalog.catalog : null;
+    return cachedModelCatalogs.get(key)?.value ?? null;
   }
   const catalog = buildAgentModelCatalog(parseAgentModelLines(stdout));
   if (!catalog) {
     process.stderr.write(
       `acp bridge: model list command "${listCommand.command}" printed no models\n`,
     );
-    return cachedModelCatalog?.key === key ? cachedModelCatalog.catalog : null;
+    return cachedModelCatalogs.get(key)?.value ?? null;
   }
-  cachedModelCatalog = { key, catalog };
+  setBoundedCacheEntry(cachedModelCatalogs, key, catalog, MODEL_CATALOG_TTL_MS);
   return catalog;
 }
 
-let cachedDeclaredSessionOptions: {
-  key: string;
-  options: ThreadSessionOption[];
-  fetchedAt: number;
-} | null = null;
-
 function declaredSessionOptionsKey(agent: AcpAgentCommandParam): string {
-  return JSON.stringify({ agent });
+  return canonicalAgentCommandKey(agent);
 }
 
 function rememberDeclaredSessionOptions(
@@ -1057,22 +1124,18 @@ function rememberDeclaredSessionOptions(
   if (isJsonObject(sessionSetup)) {
     model.applySessionSetup(sessionSetup);
   }
-  cachedDeclaredSessionOptions = {
+  setBoundedCacheEntry(
+    cachedDeclaredSessionOptions,
     key,
-    options: toThreadSessionOptionsState(model.snapshot().configOptions)
-      .options,
-    fetchedAt: Date.now(),
-  };
+    toThreadSessionOptionsState(model.snapshot().configOptions).options,
+    SESSION_MODEL_DISCOVERY_TTL_MS,
+  );
 }
 
 function freshDeclaredSessionOptions(
   key: string,
 ): ThreadSessionOption[] | null {
-  return cachedDeclaredSessionOptions?.key === key &&
-    Date.now() - cachedDeclaredSessionOptions.fetchedAt <
-      SESSION_MODEL_DISCOVERY_TTL_MS
-    ? cachedDeclaredSessionOptions.options
-    : null;
+  return getFreshCacheEntry(cachedDeclaredSessionOptions, key);
 }
 
 const ACP_DISCOVERY_SESSION_DELETE_TIMEOUT_MS = 2_000;
@@ -1172,11 +1235,18 @@ function inModelListWorkspace(
 async function loadDeclaredSessionOptions(
   agent: AcpAgentCommandParam,
   dialectId: string,
+  options?: { forceRefresh?: boolean; signal?: AbortSignal },
 ): Promise<ThreadSessionOption[]> {
   const key = declaredSessionOptionsKey(agent);
-  const cached = freshDeclaredSessionOptions(key);
-  if (cached !== null) {
-    return cached;
+  if (options?.forceRefresh !== true) {
+    const cached = freshDeclaredSessionOptions(key);
+    if (cached !== null) {
+      return cached;
+    }
+  }
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    return [];
   }
   const childEnv = buildProviderCliEnv(agent.envVars);
   const connection = createBridgeAgentConnection({
@@ -1197,6 +1267,21 @@ async function loadDeclaredSessionOptions(
     onExit: () => {},
   });
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const aborted =
+    signal === undefined
+      ? null
+      : new Promise<never>((_, reject) => {
+          onAbort = () => {
+            void connection.kill();
+            reject(new Error("ACP option discovery aborted"));
+          };
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          signal.addEventListener("abort", onAbort, { once: true });
+        });
   const timeoutReached = new Promise<never>((_, reject) => {
     timeout = setTimeout(() => {
       void connection.kill();
@@ -1209,7 +1294,7 @@ async function loadDeclaredSessionOptions(
   });
   let discoverySession: AcpDiscoverySession | null = null;
   try {
-    await Promise.race([
+    const competitors: Promise<unknown>[] = [
       (async () => {
         const capabilities = await requestAcpInitialize(connection, {
           fsAccess: false,
@@ -1232,16 +1317,25 @@ async function loadDeclaredSessionOptions(
         }
       })(),
       timeoutReached,
-    ]);
+    ];
+    if (aborted !== null) {
+      competitors.push(aborted);
+    }
+    await Promise.race(competitors);
   } catch (error) {
-    process.stderr.write(
-      `acp bridge: ACP option discovery for "${agent.command}" failed: ${
-        error instanceof Error ? error.message : String(error)
-      }\n`,
-    );
+    if (!signal?.aborted) {
+      process.stderr.write(
+        `acp bridge: ACP option discovery for "${agent.command}" failed: ${
+          error instanceof Error ? error.message : String(error)
+        }\n`,
+      );
+    }
   } finally {
     if (timeout !== undefined) {
       clearTimeout(timeout);
+    }
+    if (signal !== undefined && onAbort !== undefined) {
+      signal.removeEventListener("abort", onAbort);
     }
     await endDiscoveryConnection({
       connection,
@@ -1251,6 +1345,9 @@ async function loadDeclaredSessionOptions(
       session: discoverySession,
     });
   }
+  if (signal?.aborted) {
+    return [];
+  }
   return settleDeclaredSessionOptions(key);
 }
 
@@ -1259,7 +1356,12 @@ function settleDeclaredSessionOptions(key: string): ThreadSessionOption[] {
   if (discovered !== null) {
     return discovered;
   }
-  cachedDeclaredSessionOptions = { key, options: [], fetchedAt: Date.now() };
+  setBoundedCacheEntry(
+    cachedDeclaredSessionOptions,
+    key,
+    [],
+    SESSION_MODEL_DISCOVERY_TTL_MS,
+  );
   return [];
 }
 
@@ -1329,15 +1431,14 @@ async function loadSessionDiscoveredModels(
   agent: AcpAgentCommandParam,
   dialectId: string,
   selectedModel: string | undefined,
+  options?: { forceRefresh?: boolean },
 ): Promise<AvailableModel[] | null> {
   const key = declaredSessionOptionsKey(agent);
-  if (
-    selectedModel === undefined &&
-    cachedSessionDiscoveredModels?.key === key &&
-    Date.now() - cachedSessionDiscoveredModels.fetchedAt <
-      SESSION_MODEL_DISCOVERY_TTL_MS
-  ) {
-    return cachedSessionDiscoveredModels.models;
+  if (selectedModel === undefined && options?.forceRefresh !== true) {
+    const cached = getFreshCacheEntry(cachedSessionDiscoveredModels, key);
+    if (cached !== null) {
+      return cached;
+    }
   }
 
   const dialect = resolveAcpDialect({ dialectId, command: agent.command });
@@ -1428,11 +1529,12 @@ async function loadSessionDiscoveredModels(
 
     if (configOptionModels.length === 0) {
       if (selectedModel === undefined) {
-        cachedSessionDiscoveredModels = {
+        setBoundedCacheEntry(
+          cachedSessionDiscoveredModels,
           key,
-          models: sessionModels,
-          fetchedAt: Date.now(),
-        };
+          sessionModels,
+          SESSION_MODEL_DISCOVERY_TTL_MS,
+        );
       }
       return sessionModels;
     }
@@ -1462,7 +1564,12 @@ async function loadSessionDiscoveredModels(
         : model,
     );
     if (selectedModel === undefined) {
-      cachedSessionDiscoveredModels = { key, models, fetchedAt: Date.now() };
+      setBoundedCacheEntry(
+        cachedSessionDiscoveredModels,
+        key,
+        models,
+        SESSION_MODEL_DISCOVERY_TTL_MS,
+      );
     }
     return models;
   } catch (error) {
@@ -1740,11 +1847,7 @@ async function resolveAgentLaunchArgs(
       variantReasoningLevel !== undefined ||
       selection.serviceTier === "fast"
     ) {
-      const key = JSON.stringify(selection.listCommand);
-      const catalog =
-        cachedModelCatalog?.key === key
-          ? cachedModelCatalog.catalog
-          : await loadAgentModelCatalog(selection.listCommand);
+      const catalog = await loadAgentModelCatalog(selection.listCommand);
       resolved = catalog?.resolveVariant({
         model: selection.model,
         reasoningLevel: variantReasoningLevel,
@@ -4406,25 +4509,38 @@ async function handleModelList(
   params: AcpModelListParams,
   dialectId: string | undefined,
   selectedModel: string | undefined,
+  options?: { forceRefresh?: boolean },
 ): Promise<void> {
+  const forceRefresh = options?.forceRefresh === true;
   const dialect = resolveAcpDialect({
     dialectId,
     command: params.optionsAgent?.command ?? params.agent?.command ?? "",
   });
   const resolvedDialectId = dialect.id;
-  const declaredOptions = (): Promise<ThreadSessionOption[]> =>
+  const declaredOptions = (
+    signal?: AbortSignal,
+  ): Promise<ThreadSessionOption[]> =>
     params.optionsAgent
-      ? loadDeclaredSessionOptions(params.optionsAgent, resolvedDialectId)
+      ? loadDeclaredSessionOptions(params.optionsAgent, resolvedDialectId, {
+          forceRefresh,
+          signal,
+        })
       : Promise.resolve([]);
   function withDeclaredOptions(
     models: readonly AvailableModel[],
-    options: readonly ThreadSessionOption[],
+    sessionOptions: readonly ThreadSessionOption[],
   ): AvailableModel[] {
-    return options.length === 0
+    return sessionOptions.length === 0
       ? [...models]
-      : models.map((model) => ({ ...model, sessionOptions: [...options] }));
+      : models.map((model) => ({
+          ...model,
+          sessionOptions: [...sessionOptions],
+        }));
   }
-  async function sendModels(models: readonly AvailableModel[]): Promise<void> {
+  function sendModelsWithOptions(
+    models: readonly AvailableModel[],
+    sessionOptions: readonly ThreadSessionOption[],
+  ): void {
     sendResult(
       id,
       splitPrimaryModels(
@@ -4436,30 +4552,45 @@ async function handleModelList(
               nativeReasoning: params.nativeReasoning,
             },
           ),
-          await declaredOptions(),
+          sessionOptions,
         ),
         params.primaryModels,
       ),
     );
   }
-
-  const catalog = params.listCommand
-    ? await loadAgentModelCatalog(params.listCommand)
-    : null;
-  if (catalog) {
-    await sendModels(catalog.models);
-    return;
+  async function sendModels(models: readonly AvailableModel[]): Promise<void> {
+    sendModelsWithOptions(models, await declaredOptions());
   }
+
   if (params.listCommand) {
-    throw new Error(
-      "ACP model list command failed to provide a model catalog.",
-    );
+    const abortController = new AbortController();
+    const declaredOptionsPromise = declaredOptions(abortController.signal);
+    let catalog: AgentModelCatalog | null;
+    try {
+      catalog = await loadAgentModelCatalog(params.listCommand, {
+        forceRefresh,
+      });
+    } catch (error) {
+      abortController.abort();
+      await declaredOptionsPromise.catch(() => undefined);
+      throw error;
+    }
+    if (!catalog) {
+      abortController.abort();
+      await declaredOptionsPromise.catch(() => undefined);
+      throw new Error(
+        "ACP model list command failed to provide a model catalog.",
+      );
+    }
+    sendModelsWithOptions(catalog.models, await declaredOptionsPromise);
+    return;
   }
   const sessionDiscoveredModels = params.agent
     ? await loadSessionDiscoveredModels(
         params.agent,
         resolvedDialectId,
         selectedModel,
+        { forceRefresh },
       )
     : null;
   if (sessionDiscoveredModels) {
@@ -4580,6 +4711,7 @@ async function handleRequest(
         ),
         decodeDialectId(request.params.providerOptions),
         request.params.selectedModel,
+        { forceRefresh: request.params["forceRefresh"] === true },
       );
       return;
     }
@@ -4620,18 +4752,18 @@ async function handleRequest(
       );
       return;
 
-    case "provider/installation/run":
-      sendResult(
-        request.id,
-        await getAcpProviderInstallationRun({
-          ...maintenanceTarget(
-            request.params.providerOptions,
-            request.params.envVars,
-          ),
-          action: request.params.action,
-        }),
-      );
+    case "provider/installation/run": {
+      const installationRun = await getAcpProviderInstallationRun({
+        ...maintenanceTarget(
+          request.params.providerOptions,
+          request.params.envVars,
+        ),
+        action: request.params.action,
+      });
+      clearModelDiscoveryCaches();
+      sendResult(request.id, installationRun);
       return;
+    }
 
     case "thread/start":
     case "thread/resume":

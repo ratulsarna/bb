@@ -125,7 +125,7 @@ it("launches the catalog app-server on the requested pool route", async () => {
     undefined,
     undefined,
   ]);
-  expect(repeated.result).not.toEqual(first.result);
+  expect(repeated.result).toEqual(first.result);
   expect(local.result).not.toEqual(first.result);
   const launches = (await readFile(launchLogPath, "utf8"))
     .trim()
@@ -134,7 +134,7 @@ it("launches the catalog app-server on the requested pool route", async () => {
       (line) =>
         JSON.parse(line) as { args: string[]; poolToken: string | null },
     );
-  expect(launches).toHaveLength(3);
+  expect(launches).toHaveLength(2);
   expect(launches[0]?.args).toContain('model_provider="bb-account-pool"');
   expect(launches[0]?.args).toContain(
     'model_providers.bb-account-pool.base_url="http://127.0.0.1:1/pool/v1"',
@@ -143,10 +143,8 @@ it("launches the catalog app-server on the requested pool route", async () => {
     launches[0]?.args.some((arg) => arg.startsWith("openai_base_url=")),
   ).toBe(false);
   expect(launches[0]?.poolToken).toBe("machine-token");
-  expect(launches[1]?.args).toContain('model_provider="bb-account-pool"');
-  expect(launches[1]?.poolToken).toBe("machine-token");
-  expect(launches[2]?.args).not.toContain('model_provider="bb-account-pool"');
-  expect(launches[2]?.poolToken).toBeNull();
+  expect(launches[1]?.args).not.toContain('model_provider="bb-account-pool"');
+  expect(launches[1]?.poolToken).toBeNull();
 });
 
 it.each([
@@ -287,4 +285,120 @@ it("rejects a model catalog request with the missing-executable code when codex 
 
   expect(response.error?.code).toBe(BRIDGE_JSON_RPC_ERRORS.MISSING_EXECUTABLE);
   expect(response.error?.message).toContain("could not find the Codex CLI");
+});
+
+it("reuses one warm maintenance child across repeated model/list and idle-thread maintenance RPCs", async () => {
+  const workDir = await mkdtemp(join(tmpdir(), "bb-codex-maint-reuse-"));
+  temporaryDirectories.push(workDir);
+  const scriptPath = join(workDir, "script.json");
+  const launchLogPath = join(workDir, "launches.jsonl");
+  const archiveStatePath = join(workDir, "archived.json");
+  await writeFile(
+    scriptPath,
+    JSON.stringify({ launchLogPath, archiveStatePath, turns: [] }),
+  );
+  stubFakeCodexAppServer(scriptPath);
+
+  harness.sendRequest(1, "model/list", { envVars: {} });
+  const first = await harness.waitForResponse(1);
+  harness.sendRequest(2, "model/list", { envVars: {} });
+  const second = await harness.waitForResponse(2);
+  harness.sendRequest(3, "thread/archive", {
+    threadId: "thr_idle_reuse",
+    providerThreadId: "rollout-idle-reuse",
+  });
+  const archived = await harness.waitForResponse(3);
+  harness.sendRequest(4, "thread/unarchive", {
+    threadId: "thr_idle_reuse",
+    providerThreadId: "rollout-idle-reuse",
+  });
+  const unarchived = await harness.waitForResponse(4);
+
+  expect([first.error, second.error, archived.error, unarchived.error]).toEqual(
+    [undefined, undefined, undefined, undefined],
+  );
+  expect(second.result).toEqual(first.result);
+  const launches = (await readFile(launchLogPath, "utf8"))
+    .trim()
+    .split("\n")
+    .filter(Boolean);
+  expect(launches).toHaveLength(1);
+});
+
+it("evicts an idle warm maintenance child after the idle TTL and respawns on demand", async () => {
+  const workDir = await mkdtemp(join(tmpdir(), "bb-codex-maint-idle-"));
+  temporaryDirectories.push(workDir);
+  const scriptPath = join(workDir, "script.json");
+  const launchLogPath = join(workDir, "launches.jsonl");
+  const processLogPath = join(workDir, "processes.log");
+  await writeFile(
+    scriptPath,
+    JSON.stringify({ launchLogPath, processLogPath, turns: [] }),
+  );
+  stubFakeCodexAppServer(scriptPath);
+  vi.stubEnv("BB_CODEX_MAINTENANCE_IDLE_MS", "80");
+
+  harness.sendRequest(1, "model/list", { envVars: {} });
+  const first = await harness.waitForResponse(1);
+  expect(first.error).toBeUndefined();
+
+  await vi.waitFor(async () => {
+    const log = await readFile(processLogPath, "utf8");
+    expect(log).toContain("exit:");
+  });
+
+  harness.sendRequest(2, "model/list", { envVars: {} });
+  const second = await harness.waitForResponse(2);
+  expect(second.error).toBeUndefined();
+  expect(second.result).not.toEqual(first.result);
+  const launches = (await readFile(launchLogPath, "utf8"))
+    .trim()
+    .split("\n")
+    .filter(Boolean);
+  expect(launches).toHaveLength(2);
+});
+
+it("recovers cleanly when the warm maintenance child crashes between RPCs and cleans up on shutdown", async () => {
+  const workDir = await mkdtemp(join(tmpdir(), "bb-codex-maint-crash-"));
+  temporaryDirectories.push(workDir);
+  const scriptPath = join(workDir, "script.json");
+  const launchLogPath = join(workDir, "launches.jsonl");
+  const processLogPath = join(workDir, "processes.log");
+  await writeFile(
+    scriptPath,
+    JSON.stringify({ launchLogPath, processLogPath, turns: [] }),
+  );
+  stubFakeCodexAppServer(scriptPath);
+
+  harness.sendRequest(1, "model/list", { envVars: {} });
+  const first = await harness.waitForResponse(1);
+  expect(first.error).toBeUndefined();
+
+  const firstPid = Number(
+    (await readFile(processLogPath, "utf8"))
+      .split("\n")
+      .find((line) => line.startsWith("spawn:"))
+      ?.split(":")[1],
+  );
+  expect(Number.isSafeInteger(firstPid)).toBe(true);
+  process.kill(firstPid, "SIGKILL");
+
+  harness.sendRequest(2, "model/list", { envVars: {} });
+  const recovered = await harness.waitForResponse(2);
+  expect(recovered.error).toBeUndefined();
+  expect(recovered.result).not.toEqual(first.result);
+
+  const launches = (await readFile(launchLogPath, "utf8"))
+    .trim()
+    .split("\n")
+    .filter(Boolean);
+  expect(launches).toHaveLength(2);
+
+  experimental_killAllChildrenForTests();
+  await vi.waitFor(async () => {
+    const exits = (await readFile(processLogPath, "utf8"))
+      .split("\n")
+      .filter((line) => line.startsWith("exit:"));
+    expect(exits.length).toBeGreaterThanOrEqual(1);
+  });
 });
