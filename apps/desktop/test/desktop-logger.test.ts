@@ -38,7 +38,11 @@ it("persists all desktop levels without a terminal and appends across launches",
   logger.info("updater checking");
   logger.warn("Connect auth failed");
   logger.error("startup failed\nError: details");
-  createDesktopLogger({ logDir }).info("next launch");
+  await logger.flush();
+
+  const nextLaunchLogger = createDesktopLogger({ logDir });
+  nextLaunchLogger.info("next launch");
+  await nextLaunchLogger.flush();
 
   const records = (await readFile(join(logDir, "desktop.log"), "utf8"))
     .trim()
@@ -72,6 +76,7 @@ it("retains the error even when the launcher's stderr is closed", async () => {
   });
   const logger = createDesktopLogger({ logDir });
   expect(() => logger.error("startup failure")).not.toThrow();
+  await logger.flush();
   expect(await readFile(join(logDir, "desktop.log"), "utf8")).toContain(
     "startup failure",
   );
@@ -113,16 +118,18 @@ it("does not raise an uncaught EPIPE when stderr is a closed pipe", async () => 
   expect(content).toContain("Second write after closed pipe");
 });
 
-it("rotates at the byte limit and retains only the four latest archives", async () => {
+it("rotates at the byte limit using in-memory byte tracking and retains only the four latest archives", async () => {
   const logDir = await logDirectory();
   await mkdir(logDir);
   vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-  const logger = createDesktopLogger({ logDir });
-  const padding = "x".repeat(10 * 1024 * 1024 - 100);
+  const maxLogBytes = 200;
+  const logger = createDesktopLogger({ logDir, maxLogBytes });
+
   for (let index = 0; index < 6; index += 1) {
-    await writeFile(join(logDir, "desktop.log"), `${index}${padding}`);
-    logger.info("界".repeat(20));
+    logger.info(`${index}-${"界".repeat(25)}`);
   }
+  await logger.flush();
+
   expect((await readdir(logDir)).sort()).toEqual([
     "desktop.1.log",
     "desktop.2.log",
@@ -131,16 +138,91 @@ it("rotates at the byte limit and retains only the four latest archives", async 
     "desktop.log",
   ]);
   for (let index = 1; index <= 4; index += 1) {
-    expect(
-      (await readFile(join(logDir, `desktop.${index}.log`), "utf8"))[0],
-    ).toBe(String(6 - index));
+    const archived = JSON.parse(
+      (await readFile(join(logDir, `desktop.${index}.log`), "utf8")).trim(),
+    );
+    expect(archived.msg).toBe(`${5 - index}-${"界".repeat(25)}`);
   }
   expect(
-    JSON.parse(await readFile(join(logDir, "desktop.log"), "utf8")).msg,
-  ).toBe("界".repeat(20));
+    JSON.parse((await readFile(join(logDir, "desktop.log"), "utf8")).trim())
+      .msg,
+  ).toBe(`5-${"界".repeat(25)}`);
   expect(await resolveCurrentLogFile({ component: "desktop", logDir })).toBe(
     join(logDir, "desktop.log"),
   );
+});
+
+it("initializes byte size lazily from an existing desktop.log and rotates on first overflow", async () => {
+  const logDir = await logDirectory();
+  await mkdir(logDir);
+  vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  await writeFile(join(logDir, "desktop.log"), "x".repeat(180));
+
+  const logger = createDesktopLogger({ logDir, maxLogBytes: 200 });
+  logger.info("界".repeat(20));
+  await logger.flush();
+
+  expect((await readdir(logDir)).sort()).toEqual([
+    "desktop.1.log",
+    "desktop.log",
+  ]);
+  expect(await readFile(join(logDir, "desktop.1.log"), "utf8")).toBe(
+    "x".repeat(180),
+  );
+  expect(
+    JSON.parse((await readFile(join(logDir, "desktop.log"), "utf8")).trim())
+      .msg,
+  ).toBe("界".repeat(20));
+});
+
+it("preserves strict FIFO ordering across buffered bursts and concurrent writes", async () => {
+  const logDir = await logDirectory();
+  vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  const logger = createDesktopLogger({ logDir });
+
+  for (let index = 0; index < 150; index += 1) {
+    logger.info(`burst-a-${index}`);
+  }
+  const firstFlush = logger.flush();
+  for (let index = 150; index < 250; index += 1) {
+    logger.warn(`burst-b-${index}`);
+  }
+  await firstFlush;
+  await logger.flush();
+
+  const lines = (await readFile(join(logDir, "desktop.log"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(lines).toHaveLength(250);
+  expect(lines.map((entry) => entry.msg)).toEqual([
+    ...Array.from({ length: 150 }, (_, index) => `burst-a-${index}`),
+    ...Array.from({ length: 100 }, (_, index) => `burst-b-${index + 150}`),
+  ]);
+});
+
+it("flushes buffered records synchronously on shutdown without losing crash logs", async () => {
+  const logDir = await logDirectory();
+  vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  const logger = createDesktopLogger({ logDir, maxLogBytes: 240 });
+
+  logger.flushSync();
+  logger.info(`first-${"a".repeat(120)}`);
+  logger.error("fatal-before-exit");
+  logger.flushSync();
+
+  expect((await readdir(logDir)).sort()).toEqual([
+    "desktop.1.log",
+    "desktop.log",
+  ]);
+  expect(
+    JSON.parse((await readFile(join(logDir, "desktop.1.log"), "utf8")).trim())
+      .msg,
+  ).toBe(`first-${"a".repeat(120)}`);
+  expect(
+    JSON.parse((await readFile(join(logDir, "desktop.log"), "utf8")).trim())
+      .msg,
+  ).toBe("fatal-before-exit");
 });
 
 it("falls back to stderr on a filesystem failure and resumes persistence after recovery", async () => {
@@ -151,10 +233,12 @@ it("falls back to stderr on a filesystem failure and resumes persistence after r
     .mockImplementation(() => true);
   const logger = createDesktopLogger({ logDir });
   expect(() => logger.error("updater failed")).not.toThrow();
+  await logger.flush();
   expect(stderr.mock.calls.flat().join("")).toContain("could not write");
   expect(stderr.mock.calls.flat().join("")).toContain("updater failed");
   await rm(logDir);
   logger.info("logging recovered");
+  await logger.flush();
   expect(await readFile(join(logDir, "desktop.log"), "utf8")).toContain(
     "logging recovered",
   );
