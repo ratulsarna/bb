@@ -290,12 +290,12 @@ and follow-up composers.
   `tailwind-merge`, and `class-variance-authority`. Your app bundle uses the
   host's installed copies (tailwind-merge ^3, clsx ^2, cva ^0.7), so keep
   your declared ranges inside those majors.
-- `zod` bundles from your `node_modules`, so keep it in `dependencies`.
-  When bb itself builds your frontend (git and local installs), it instead
-  uses one copy the host loads on demand and shares across plugins, provided
-  your installed `zod` has the host's major and is not newer than the host's
-  copy (bb ships zod 4). `bb plugin build` artifacts, `server.ts` and
-  `zod/mini` always bundle their own, so a prebuilt bundle runs on older bb.
+- `zod`: keep `zod` in `dependencies`. Frontend builds shim `zod`, `zod/v4`,
+  and `zod/v4/core` to one copy the host loads on demand and shares across
+  plugins (since Plugin SDK `0.6.118`), provided your installed `zod` has the
+  host's major and is not newer than the host's copy (bb ships zod 4).
+  Incompatible `zod` versions (such as `zod` 3 or a newer `zod` 4), `zod/mini`,
+  `server.ts`, and `bb plugin build --bundle-zod` bundle the plugin's own copy.
 - Source and diffs: use the host components
   `experimental_SourceCode` / `experimental_Diff` (frontend-components.md),
   NOT a direct

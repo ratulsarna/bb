@@ -1887,36 +1887,47 @@ export function registerPluginCommands(
     .description(
       "Compile the plugin into dist/: the bb.server backend bundle (server.js, server.meta.json), plus, when declared, the bb.app frontend bundle (app.js, chunks/ for dynamic imports, app.css, app.meta.json) and the self-contained bb.host daemon bundle (host.js, host.js.map, host.meta.json) — which carries the plugin's host RPC entry, its provider bridge, or both; each *.meta.json stamps SDK/identity metadata; no server required",
     )
+    .option(
+      "--bundle-zod",
+      "Bundle the plugin's own zod copy instead of shimming to the host's shared zod runtime slot (for prebuilt artifacts targeting bb hosts older than Plugin SDK 0.6.118)",
+    )
     .action(
-      action(async (path: string | undefined) => {
-        const rootDir = resolve(process.cwd(), path ?? ".");
-        const bbVersion = resolveBbCliVersion();
-        const manifest = await readPluginManifest(rootDir);
-        const hasApp = typeof manifest?.bb?.app === "string";
-        const hasHost = typeof manifest?.bb?.host === "string";
-        await checkPluginSdkLayout(rootDir);
-        const toolchain = await cliBuildToolchain();
-        const server = await buildPluginServer(rootDir, bbVersion, toolchain);
-        for (const warning of server.migrationWarnings)
-          console.warn(`warning: ${warning}`);
-        const files = [server.jsPath, server.mapPath, server.metaPath];
-        if (hasApp) {
-          const app = await buildPluginApp(rootDir, bbVersion, toolchain, {
-            minify: true,
-            hostProvidedZod: true,
-          });
-          for (const warning of app.migrationWarnings)
+      action(
+        async (path: string | undefined, opts: { bundleZod?: boolean }) => {
+          const rootDir = resolve(process.cwd(), path ?? ".");
+          const bbVersion = resolveBbCliVersion();
+          const manifest = await readPluginManifest(rootDir);
+          const hasApp = typeof manifest?.bb?.app === "string";
+          const hasHost = typeof manifest?.bb?.host === "string";
+          await checkPluginSdkLayout(rootDir);
+          const toolchain = await cliBuildToolchain();
+          const server = await buildPluginServer(rootDir, bbVersion, toolchain);
+          for (const warning of server.migrationWarnings)
             console.warn(`warning: ${warning}`);
-          files.push(app.jsPath, ...app.chunkPaths, app.cssPath, app.metaPath);
-        }
-        if (hasHost) {
-          const host = await buildPluginHost(rootDir, bbVersion, toolchain);
-          files.push(host.jsPath, host.mapPath, host.metaPath);
-        }
-        for (const file of files) {
-          console.log(relative(process.cwd(), file));
-        }
-      }),
+          const files = [server.jsPath, server.mapPath, server.metaPath];
+          if (hasApp) {
+            const app = await buildPluginApp(rootDir, bbVersion, toolchain, {
+              minify: true,
+              hostProvidedZod: opts.bundleZod !== true,
+            });
+            for (const warning of app.migrationWarnings)
+              console.warn(`warning: ${warning}`);
+            files.push(
+              app.jsPath,
+              ...app.chunkPaths,
+              app.cssPath,
+              app.metaPath,
+            );
+          }
+          if (hasHost) {
+            const host = await buildPluginHost(rootDir, bbVersion, toolchain);
+            files.push(host.jsPath, host.mapPath, host.metaPath);
+          }
+          for (const file of files) {
+            console.log(relative(process.cwd(), file));
+          }
+        },
+      ),
     );
 
   plugin

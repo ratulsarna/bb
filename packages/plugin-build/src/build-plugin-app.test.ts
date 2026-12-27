@@ -753,6 +753,85 @@ describe("plugin app runtime shim", () => {
     expect(optedOutJs).toContain("bundled-zod-v4-core");
   });
 
+  it("falls back to bundling zod and subpaths in buildPluginApp when installed zod is incompatible with host", async () => {
+    const hostZod = RUNTIME_PACKAGE_VERSIONS.zod;
+    if (hostZod === undefined) throw new Error("no host zod version");
+    const [major] = hostZod.split(".");
+    const toolchain = await testToolchain();
+
+    for (const version of ["3.25.0", `${major}.999.0`, `${hostZod}-beta.1`]) {
+      const dir = await mkdtemp(join(tmpdir(), "bb-plugin-zod-incompat-"));
+      tempDirs.push(dir);
+      const zodDir = join(dir, "node_modules", "zod");
+      await mkdir(join(zodDir, "v4", "core"), { recursive: true });
+      await writeFile(
+        join(zodDir, "package.json"),
+        JSON.stringify({
+          name: "zod",
+          version,
+          type: "module",
+          exports: {
+            ".": "./index.js",
+            "./v4": "./v4/index.js",
+            "./v4/core": "./v4/core/index.js",
+          },
+        }),
+      );
+      await writeFile(
+        join(zodDir, "index.js"),
+        `export const z = "bundled-root-${version}";\n`,
+      );
+      await writeFile(
+        join(zodDir, "v4", "index.js"),
+        `export const z = "bundled-v4-${version}";\n`,
+      );
+      await writeFile(
+        join(zodDir, "v4", "core", "index.js"),
+        `export const $ZodError = "bundled-core-${version}";\n`,
+      );
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "bb-plugin-zod-incompat-fixture",
+          version: "0.0.0",
+          bb: {
+            name: "Zod incompat fixture",
+            description:
+              "Verifies incompatible zod versions fall back to bundling.",
+            branding: { icon: "Zap" },
+            server: "./server.ts",
+            app: "./app.ts",
+          },
+        }),
+      );
+      await writeFile(
+        join(dir, "server.ts"),
+        "export default function plugin() {}\n",
+      );
+      await writeFile(
+        join(dir, "app.ts"),
+        [
+          'import { z } from "zod";',
+          'import { z as zV4 } from "zod/v4";',
+          'import { $ZodError } from "zod/v4/core";',
+          "export { z, zV4, $ZodError };",
+          "",
+        ].join("\n"),
+      );
+
+      const built = await buildPluginApp(dir, "0.9.0-test", toolchain);
+      const js = await readFile(built.jsPath, "utf8");
+      const meta = JSON.parse(await readFile(built.metaPath, "utf8")) as {
+        runtimeSlots: string[];
+      };
+      expect(meta.runtimeSlots, version).toEqual([]);
+      expect(js, version).toContain(`bundled-root-${version}`);
+      expect(js, version).toContain(`bundled-v4-${version}`);
+      expect(js, version).toContain(`bundled-core-${version}`);
+      expect(js, version).not.toContain("__bbPluginRuntime");
+    }
+  });
+
   it("tree-shakes unused shim exports out of built plugin bundles", async () => {
     const hostZod = RUNTIME_PACKAGE_VERSIONS.zod;
     if (hostZod === undefined) throw new Error("no host zod version");
