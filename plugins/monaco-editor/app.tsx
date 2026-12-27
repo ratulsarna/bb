@@ -14,6 +14,7 @@ import {
   languageForPath,
 } from "./lib/languages.js";
 import {
+  getCachedAssets,
   loadMonaco,
   overflowWidgetsNode,
   setOverflowWidgetsTheme,
@@ -33,6 +34,7 @@ import {
   isCommandAvailable,
   markEditorActive,
   runEditorCommand,
+  type ActiveEditor,
 } from "./lib/editor-commands.js";
 
 type SaveState =
@@ -68,6 +70,35 @@ function revealLineRange(
   editor.revealRangeInCenter(selection);
 }
 
+const MAX_SAVED_VIEW_STATES = 100;
+
+function viewStateKeyFor(
+  source: PluginFileOpenerProps["source"],
+  filePath: string,
+): string {
+  return [
+    source.kind,
+    source.environmentId ?? "",
+    source.projectId ?? "",
+    source.threadId ?? "",
+    source.experimental_hostId ?? "",
+    filePath,
+  ].join("\0");
+}
+
+function rememberViewState(
+  map: Map<string, MonacoNs.editor.ICodeEditorViewState>,
+  key: string,
+  state: MonacoNs.editor.ICodeEditorViewState,
+) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, state);
+  if (map.size > MAX_SAVED_VIEW_STATES) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+}
+
 function MonacoFileOpener({
   path,
   source,
@@ -79,9 +110,16 @@ function MonacoFileOpener({
   const codeThemeRef = useRef(codeTheme);
   codeThemeRef.current = codeTheme;
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const editorContainerRef = useRef<HTMLDivElement | null>(null);
   const conflictNoticeRef = useRef<HTMLDivElement | null>(null);
   const monacoRef = useRef<typeof MonacoNs | null>(null);
   const editorRef = useRef<MonacoNs.editor.IStandaloneCodeEditor | null>(null);
+  const activeEditorRef = useRef<ActiveEditor | null>(null);
+  const fileSessionRef = useRef(0);
+  const currentViewStateKeyRef = useRef<string | null>(null);
+  const viewStatesRef = useRef<
+    Map<string, MonacoNs.editor.ICodeEditorViewState>
+  >(new Map());
 
   const navigationRef = useRef({ path, lineRange: experimental_lineRange });
 
@@ -109,22 +147,60 @@ function MonacoFileOpener({
     isLoading: false,
     error: null,
   });
-  const [status, setStatus] = useState<
+  const [status, setStatusValue] = useState<
     | { kind: "loading" }
     | { kind: "ready" }
     | { kind: "delegate"; reason: string }
     | { kind: "error"; message: string }
   >({ kind: "loading" });
+  const statusRef = useRef(status);
+
+  const setStatus = useCallback(
+    (
+      next:
+        | { kind: "loading" }
+        | { kind: "ready" }
+        | { kind: "delegate"; reason: string }
+        | { kind: "error"; message: string },
+    ) => {
+      statusRef.current = next;
+      setStatusValue(next);
+    },
+    [],
+  );
 
   const setSaveState = useCallback((next: SaveState) => {
     saveStateRef.current = next;
     setSaveStateValue(next);
   }, []);
 
+  const disposeEditor = useCallback(() => {
+    const editor = editorRef.current;
+    if (editor !== null) {
+      forgetEditor(editor);
+      editor.getModel()?.dispose();
+      editor.dispose();
+    }
+    editorRef.current = null;
+    editorContainerRef.current = null;
+    activeEditorRef.current = null;
+    currentViewStateKeyRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    const viewStates = viewStatesRef.current;
+    return () => {
+      fileSessionRef.current += 1;
+      disposeEditor();
+      viewStates.clear();
+    };
+  }, [disposeEditor]);
+
   const writeEditorContent = useCallback(
     async (expectedSha256: string | null) => {
       const editor = editorRef.current;
       if (!editor) return;
+      const session = fileSessionRef.current;
       setSaveState({ kind: "saving" });
       try {
         const result = await rpc.call("write", {
@@ -133,6 +209,12 @@ function MonacoFileOpener({
           content: editor.getValue(),
           expectedSha256,
         });
+        if (
+          editorRef.current !== editor ||
+          fileSessionRef.current !== session
+        ) {
+          return;
+        }
         if (result.outcome === "conflict") {
           setSaveState({
             kind: "conflict",
@@ -143,6 +225,12 @@ function MonacoFileOpener({
         sha256Ref.current = result.sha256;
         setSaveState({ kind: "clean" });
       } catch (error) {
+        if (
+          editorRef.current !== editor ||
+          fileSessionRef.current !== session
+        ) {
+          return;
+        }
         setSaveState({
           kind: "error",
           message: error instanceof Error ? error.message : "Save failed",
@@ -153,6 +241,7 @@ function MonacoFileOpener({
   );
 
   const save = useCallback(async () => {
+    if (statusRef.current.kind !== "ready") return;
     if (saveStateRef.current.kind === "saving") return;
     if (saveStateRef.current.kind === "conflict") {
       conflictNoticeRef.current?.focus();
@@ -167,10 +256,17 @@ function MonacoFileOpener({
   const reloadFromDisk = useCallback(async () => {
     const editor = editorRef.current;
     if (!editor) return;
+    const session = fileSessionRef.current;
     setIsRefreshing(true);
     try {
       const file = await rpc.call("read", { path: activePath, source });
-      if (file.kind !== "text" || editorRef.current !== editor) return;
+      if (
+        file.kind !== "text" ||
+        editorRef.current !== editor ||
+        fileSessionRef.current !== session
+      ) {
+        return;
+      }
       const discardedContent =
         saveStateRef.current.kind === "conflict" ? editor.getValue() : null;
       const discardedSha256 = sha256Ref.current;
@@ -182,13 +278,17 @@ function MonacoFileOpener({
           : { kind: "reloaded", discardedContent, discardedSha256 },
       );
     } catch (error) {
-      if (editorRef.current !== editor) return;
+      if (editorRef.current !== editor || fileSessionRef.current !== session) {
+        return;
+      }
       setSaveState({
         kind: "error",
         message: error instanceof Error ? error.message : "Reload failed",
       });
     } finally {
-      if (editorRef.current === editor) setIsRefreshing(false);
+      if (editorRef.current === editor && fileSessionRef.current === session) {
+        setIsRefreshing(false);
+      }
     }
   }, [activePath, rpc, setSaveState, source]);
 
@@ -276,27 +376,34 @@ function MonacoFileOpener({
   }, [writeEditorContent]);
 
   useEffect(() => {
-    let disposed = false;
+    let cancelled = false;
+    fileSessionRef.current += 1;
     setStatus({ kind: "loading" });
     setIsRefreshing(false);
-    if (saveStateRef.current.kind === "reloaded") {
+    setPendingDiscard(false);
+    setPendingOpen(null);
+    if (saveStateRef.current.kind !== "clean") {
       setSaveState({ kind: "clean" });
     }
+
+    const viewStateKey = viewStateKeyFor(source, activePath);
+    const viewStates = viewStatesRef.current;
 
     void (async () => {
       try {
         const [{ baseUrl }, file] = await Promise.all([
-          rpc.call("assets"),
+          getCachedAssets(rpc, () => rpc.call("assets")),
           rpc.call("read", { path: activePath, source }),
         ]);
-        if (disposed) return;
+        if (cancelled) return;
         if (file.kind === "unsupported") {
+          disposeEditor();
           setStatus({ kind: "delegate", reason: file.reason });
           return;
         }
 
         const monaco = await loadMonaco(baseUrl);
-        if (disposed) return;
+        if (cancelled) return;
         const container = containerRef.current;
         if (!container) return;
         monacoRef.current = monaco;
@@ -304,50 +411,88 @@ function MonacoFileOpener({
         sha256Ref.current = file.sha256;
         const applied = applyCodeTheme(monaco, codeThemeRef.current);
         setOverflowWidgetsTheme(applied.base);
-        const editor = monaco.editor.create(container, {
-          value: file.content,
-          language: languageForPath(activePath),
-          automaticLayout: true,
-          lineNumbers: "on",
-          theme: applied.name,
-          minimap: { enabled: false },
-          scrollBeyondLastLine: false,
-          fontSize: 12,
-          lineHeight: 20,
-          fontFamily:
-            getComputedStyle(document.documentElement).getPropertyValue(
-              "--font-mono",
-            ) || undefined,
-          fixedOverflowWidgets: true,
-          overflowWidgetsDomNode: overflowWidgetsNode(),
-        });
-        editorRef.current = editor;
-        if (activePath === navigationRef.current.path) {
-          revealLineRange(editor, navigationRef.current.lineRange);
+
+        const nextModel = monaco.editor.createModel(
+          file.content,
+          languageForPath(activePath),
+        );
+
+        let editor = editorRef.current;
+        if (editor !== null && editorContainerRef.current !== container) {
+          disposeEditor();
+          editor = null;
         }
+
+        if (editor === null) {
+          editor = monaco.editor.create(container, {
+            model: nextModel,
+            automaticLayout: true,
+            lineNumbers: "on",
+            theme: applied.name,
+            minimap: { enabled: false },
+            scrollBeyondLastLine: false,
+            fontSize: 12,
+            lineHeight: 20,
+            fontFamily:
+              getComputedStyle(document.documentElement).getPropertyValue(
+                "--font-mono",
+              ) || undefined,
+            fixedOverflowWidgets: true,
+            overflowWidgetsDomNode: overflowWidgetsNode(),
+          });
+          editorRef.current = editor;
+          editorContainerRef.current = container;
+          editor.onDidFocusEditorWidget(() => {
+            if (activeEditorRef.current !== null) {
+              markEditorActive(activeEditorRef.current);
+            }
+          });
+          editor.onDidChangeModelContent(() => {
+            if (
+              saveStateRef.current.kind === "clean" ||
+              saveStateRef.current.kind === "reloaded"
+            ) {
+              setSaveState({ kind: "dirty" });
+            }
+          });
+          editor.addCommand(
+            monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS,
+            () => void saveRef.current(),
+          );
+        } else {
+          const previousModel = editor.getModel();
+          editor.setModel(nextModel);
+          previousModel?.dispose();
+          editor.updateOptions({ theme: applied.name });
+        }
+
+        currentViewStateKeyRef.current = viewStateKey;
+        if (
+          activePath === navigationRef.current.path &&
+          navigationRef.current.lineRange != null
+        ) {
+          revealLineRange(editor, navigationRef.current.lineRange);
+        } else {
+          const savedViewState = viewStates.get(viewStateKey);
+          if (savedViewState !== undefined) {
+            editor.restoreViewState(savedViewState);
+          } else {
+            editor.setScrollTop(0);
+            editor.setScrollLeft(0);
+            editor.setPosition({ lineNumber: 1, column: 1 });
+          }
+        }
+
         const active = {
           editor,
           absolutePath: file.absolutePath,
           relativePath: file.relativePath,
         };
+        activeEditorRef.current = active;
         markEditorActive(active);
-        editor.onDidFocusEditorWidget(() => markEditorActive(active));
         setStatus({ kind: "ready" });
-
-        editor.onDidChangeModelContent(() => {
-          if (
-            saveStateRef.current.kind === "clean" ||
-            saveStateRef.current.kind === "reloaded"
-          ) {
-            setSaveState({ kind: "dirty" });
-          }
-        });
-        editor.addCommand(
-          monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS,
-          () => void saveRef.current(),
-        );
       } catch (error) {
-        if (disposed) return;
+        if (cancelled) return;
         setStatus({
           kind: "error",
           message:
@@ -357,13 +502,17 @@ function MonacoFileOpener({
     })();
 
     return () => {
-      disposed = true;
-      if (editorRef.current) forgetEditor(editorRef.current);
-      editorRef.current?.getModel()?.dispose();
-      editorRef.current?.dispose();
-      editorRef.current = null;
+      cancelled = true;
+      const editor = editorRef.current;
+      const loadedKey = currentViewStateKeyRef.current;
+      if (editor !== null && loadedKey !== null) {
+        const viewState = editor.saveViewState();
+        if (viewState !== null) {
+          rememberViewState(viewStates, loadedKey, viewState);
+        }
+      }
     };
-  }, [activePath, rpc, setSaveState, source]);
+  }, [activePath, disposeEditor, rpc, setSaveState, setStatus, source]);
 
   useEffect(() => {
     navigationRef.current = { path, lineRange: experimental_lineRange };

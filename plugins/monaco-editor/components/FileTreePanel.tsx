@@ -1,10 +1,20 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { observeSharedResize } from "@/lib/shared-resize-observer";
 import {
   ancestorsOf,
   buildTree,
   filterTree,
+  flattenVisibleTree,
   type FlatEntry,
+  type FlatVisibleRow,
   type TreeNode,
   absoluteTreePath,
 } from "../lib/file-tree.js";
@@ -31,6 +41,9 @@ export interface FileTreePanelProps {
 }
 
 const INDENT_PER_LEVEL_PX = 12;
+const ROW_HEIGHT_PX = 24;
+const HEADER_HEIGHT_PX = 36;
+const OVERSCAN_ROWS = 8;
 
 export function FileTreePanel({
   background,
@@ -44,10 +57,20 @@ export function FileTreePanel({
   onClose,
 }: FileTreePanelProps) {
   const [query, setQuery] = useState("");
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const deferredQuery = useDeferredValue(query);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(
+    () => new Set(ancestorsOf(activePath)),
+  );
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
-  const activeRowRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const rowButtonsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const pendingFocusPathRef = useRef<string | null>(null);
+  const pendingScrollPathRef = useRef<string | null>(
+    activePath === "" ? null : activePath,
+  );
+  const [scrollTop, setScrollTop] = useState(0);
+  const [measuredViewportHeight, setMeasuredViewportHeight] = useState(0);
   const [height, setHeight] = useState(readStoredTreeHeight);
   const heightRef = useRef(height);
   heightRef.current = height;
@@ -87,6 +110,28 @@ export function FileTreePanel({
     return observeSharedResize(parent, { read: readFit, write: applyFit });
   }, []);
 
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (scroller === null) return;
+    const readViewport = (entry?: ResizeObserverEntry) => {
+      const observed = entry?.contentRect?.height;
+      if (observed !== undefined && observed > 0) return observed;
+      return scroller.clientHeight;
+    };
+    const applyViewport = (next: number) => {
+      if (next > 0) {
+        setMeasuredViewportHeight((current) =>
+          current === next ? current : next,
+        );
+      }
+    };
+    applyViewport(readViewport());
+    return observeSharedResize(scroller, {
+      read: readViewport,
+      write: applyViewport,
+    });
+  }, []);
+
   const openMenu = (event: React.MouseEvent, node: TreeNode) => {
     event.preventDefault();
     setMenu({
@@ -114,33 +159,180 @@ export function FileTreePanel({
   };
 
   const tree = useMemo(() => buildTree(entries), [entries]);
-  const filtered = useMemo(() => filterTree(tree, query), [tree, query]);
+  const filtered = useMemo(
+    () => filterTree(tree, deferredQuery),
+    [tree, deferredQuery],
+  );
 
   useEffect(() => {
     setExpanded((current) => {
+      const ancestors = ancestorsOf(activePath);
+      if (ancestors.every((ancestor) => current.has(ancestor))) return current;
       const next = new Set(current);
-      for (const ancestor of ancestorsOf(activePath)) next.add(ancestor);
+      for (const ancestor of ancestors) next.add(ancestor);
       return next;
     });
   }, [activePath]);
 
   useEffect(() => {
-    activeRowRef.current?.scrollIntoView({ block: "nearest" });
+    pendingScrollPathRef.current = activePath === "" ? null : activePath;
   }, [activePath, entries.length]);
 
   const effectiveExpanded = useMemo(() => {
     if (filtered.expand.size === 0) return expanded;
-    return new Set([...expanded, ...filtered.expand]);
+    const next = new Set(expanded);
+    for (const path of filtered.expand) next.add(path);
+    return next;
   }, [expanded, filtered.expand]);
 
-  const toggle = (path: string) => {
+  const visibleRows = useMemo(
+    () => flattenVisibleTree(filtered.nodes, effectiveExpanded),
+    [filtered.nodes, effectiveExpanded],
+  );
+
+  const viewportHeight =
+    measuredViewportHeight > 0
+      ? measuredViewportHeight
+      : Math.max(ROW_HEIGHT_PX, height - HEADER_HEIGHT_PX);
+  const totalHeight = visibleRows.length * ROW_HEIGHT_PX;
+  const maxScrollTop = Math.max(0, totalHeight - viewportHeight);
+  const effectiveScrollTop = Math.min(scrollTop, maxScrollTop);
+  const firstVisibleIndex = Math.floor(effectiveScrollTop / ROW_HEIGHT_PX);
+  const visibleCount = Math.ceil(viewportHeight / ROW_HEIGHT_PX);
+  const startIndex = Math.max(0, firstVisibleIndex - OVERSCAN_ROWS);
+  const endIndex = Math.min(
+    visibleRows.length,
+    firstVisibleIndex + visibleCount + OVERSCAN_ROWS,
+  );
+  const windowedRows = visibleRows.slice(startIndex, endIndex);
+
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (scroller !== null && scroller.scrollTop > maxScrollTop) {
+      scroller.scrollTop = maxScrollTop;
+      setScrollTop(maxScrollTop);
+    }
+  }, [maxScrollTop]);
+
+  const scrollIndexIntoView = useCallback((index: number) => {
+    const scroller = scrollRef.current;
+    if (scroller === null) return;
+    const rowTop = index * ROW_HEIGHT_PX;
+    const rowBottom = rowTop + ROW_HEIGHT_PX;
+    const currentTop = scroller.scrollTop;
+    const currentViewport =
+      scroller.clientHeight > 0
+        ? scroller.clientHeight
+        : Math.max(ROW_HEIGHT_PX, heightRef.current - HEADER_HEIGHT_PX);
+    if (rowTop < currentTop) {
+      scroller.scrollTop = rowTop;
+      setScrollTop(rowTop);
+    } else if (rowBottom > currentTop + currentViewport) {
+      const nextTop = Math.max(0, rowBottom - currentViewport);
+      scroller.scrollTop = nextTop;
+      setScrollTop(nextTop);
+    }
+  }, []);
+
+  useEffect(() => {
+    const targetPath = pendingScrollPathRef.current;
+    if (targetPath === null) return;
+    const activeIndex = visibleRows.findIndex(
+      (row) => row.node.kind === "file" && row.node.path === targetPath,
+    );
+    if (activeIndex === -1) return;
+    pendingScrollPathRef.current = null;
+    scrollIndexIntoView(activeIndex);
+  }, [activePath, entries.length, scrollIndexIntoView, visibleRows]);
+
+  useLayoutEffect(() => {
+    const pendingPath = pendingFocusPathRef.current;
+    if (pendingPath === null) return;
+    const button = rowButtonsRef.current.get(pendingPath);
+    if (button !== undefined) {
+      pendingFocusPathRef.current = null;
+      button.focus();
+    }
+  }, [endIndex, startIndex, visibleRows]);
+
+  const registerRowButton = useCallback(
+    (path: string, node: HTMLButtonElement | null) => {
+      if (node === null) rowButtonsRef.current.delete(path);
+      else rowButtonsRef.current.set(path, node);
+    },
+    [],
+  );
+
+  const toggle = useCallback((path: string) => {
     setExpanded((current) => {
       const next = new Set(current);
       if (next.has(path)) next.delete(path);
       else next.add(path);
       return next;
     });
-  };
+  }, []);
+
+  const focusRowAt = useCallback(
+    (index: number) => {
+      const target = visibleRows[index];
+      if (target === undefined) return;
+      scrollIndexIntoView(index);
+      const button = rowButtonsRef.current.get(target.node.path);
+      if (button !== undefined) {
+        pendingFocusPathRef.current = null;
+        button.focus();
+      } else {
+        pendingFocusPathRef.current = target.node.path;
+      }
+    },
+    [scrollIndexIntoView, visibleRows],
+  );
+
+  const handleRowKeyDown = useCallback(
+    (
+      event: React.KeyboardEvent<HTMLButtonElement>,
+      row: FlatVisibleRow,
+      rowIndex: number,
+    ) => {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        focusRowAt(rowIndex + 1);
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        focusRowAt(rowIndex - 1);
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        focusRowAt(0);
+      } else if (event.key === "End") {
+        event.preventDefault();
+        focusRowAt(visibleRows.length - 1);
+      } else if (event.key === "ArrowRight") {
+        if (row.node.kind !== "directory") return;
+        event.preventDefault();
+        if (!row.isOpen) {
+          toggle(row.node.path);
+        } else {
+          const nextRow = visibleRows[rowIndex + 1];
+          if (nextRow !== undefined && nextRow.level > row.level) {
+            focusRowAt(rowIndex + 1);
+          }
+        }
+      } else if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        if (row.node.kind === "directory" && row.isOpen) {
+          toggle(row.node.path);
+        } else if (row.level > 0) {
+          for (let index = rowIndex - 1; index >= 0; index -= 1) {
+            if (visibleRows[index]!.level === row.level - 1) {
+              focusRowAt(index);
+              break;
+            }
+          }
+        }
+      }
+    },
+    [focusRowAt, toggle, visibleRows],
+  );
 
   return (
     <div
@@ -196,26 +388,44 @@ export function FileTreePanel({
           </svg>
         </button>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto pb-1">
+      <div
+        ref={scrollRef}
+        onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+        className="min-h-0 flex-1 overflow-y-auto pb-1"
+      >
         {error !== null ? (
           <Message tone="error">{error}</Message>
         ) : isLoading ? (
           <Message>Loading files…</Message>
-        ) : filtered.nodes.length === 0 ? (
+        ) : visibleRows.length === 0 ? (
           <Message>
-            {query.trim() === "" ? "No files" : `No files match “${query}”`}
+            {deferredQuery.trim() === ""
+              ? "No files"
+              : `No files match “${deferredQuery}”`}
           </Message>
         ) : (
-          <Rows
-            activePath={activePath}
-            activeRowRef={activeRowRef}
-            expanded={effectiveExpanded}
-            level={0}
-            nodes={filtered.nodes}
-            onContextMenu={openMenu}
-            onOpenFile={onOpenFile}
-            onToggle={toggle}
-          />
+          <div style={{ height: totalHeight, position: "relative" }}>
+            <div
+              style={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                right: 0,
+                transform: `translateY(${startIndex * ROW_HEIGHT_PX}px)`,
+              }}
+            >
+              <VirtualRows
+                activePath={activePath}
+                onContextMenu={openMenu}
+                onKeyDown={handleRowKeyDown}
+                onOpenFile={onOpenFile}
+                onToggle={toggle}
+                registerRowButton={registerRowButton}
+                rows={windowedRows}
+                startIndex={startIndex}
+              />
+            </div>
+          </div>
         )}
         {truncated && error === null ? (
           <Message>
@@ -307,70 +517,63 @@ function ResizeHandle({
 
 const KEYBOARD_RESIZE_STEP_PX = 24;
 
-function Rows({
+function VirtualRows({
   activePath,
-  activeRowRef,
-  expanded,
-  level,
-  nodes,
   onContextMenu,
+  onKeyDown,
   onOpenFile,
   onToggle,
+  registerRowButton,
+  rows,
+  startIndex,
 }: {
   activePath: string;
-  activeRowRef: React.RefObject<HTMLButtonElement | null>;
-  expanded: ReadonlySet<string>;
-  level: number;
-  nodes: readonly TreeNode[];
   onContextMenu: (event: React.MouseEvent, node: TreeNode) => void;
+  onKeyDown: (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    row: FlatVisibleRow,
+    rowIndex: number,
+  ) => void;
   onOpenFile: (path: string) => void;
   onToggle: (path: string) => void;
+  registerRowButton: (path: string, node: HTMLButtonElement | null) => void;
+  rows: readonly FlatVisibleRow[];
+  startIndex: number;
 }) {
   return (
     <>
-      {nodes.map((node) => {
+      {rows.map((row, offset) => {
+        const { node, level, isOpen } = row;
         const isDirectory = node.kind === "directory";
-        const isOpen = isDirectory && expanded.has(node.path);
         const isActive = !isDirectory && node.path === activePath;
+        const rowIndex = startIndex + offset;
         return (
-          <div key={node.path}>
-            <button
-              type="button"
-              ref={isActive ? activeRowRef : undefined}
-              onClick={() =>
-                isDirectory ? onToggle(node.path) : onOpenFile(node.path)
-              }
-              onContextMenu={(event) => onContextMenu(event, node)}
-              title={node.path}
-              aria-expanded={isDirectory ? isOpen : undefined}
-              aria-current={isActive ? "true" : undefined}
-              style={{ paddingLeft: 8 + level * INDENT_PER_LEVEL_PX }}
-              className={cn(
-                "flex h-6 w-full cursor-pointer items-center gap-1 pr-2 text-left text-sm",
-                "hover:bg-state-hover",
-                isActive
-                  ? "bg-state-hover font-medium text-file-accent"
-                  : "text-foreground",
-              )}
-            >
-              <span className="flex size-3 shrink-0 items-center justify-center text-subtle-foreground">
-                {isDirectory ? <Chevron isOpen={isOpen} /> : null}
-              </span>
-              <span className="truncate">{node.name}</span>
-            </button>
-            {isDirectory && isOpen ? (
-              <Rows
-                activePath={activePath}
-                activeRowRef={activeRowRef}
-                expanded={expanded}
-                level={level + 1}
-                nodes={node.children}
-                onContextMenu={onContextMenu}
-                onOpenFile={onOpenFile}
-                onToggle={onToggle}
-              />
-            ) : null}
-          </div>
+          <button
+            key={node.path}
+            type="button"
+            ref={(element) => registerRowButton(node.path, element)}
+            onClick={() =>
+              isDirectory ? onToggle(node.path) : onOpenFile(node.path)
+            }
+            onKeyDown={(event) => onKeyDown(event, row, rowIndex)}
+            onContextMenu={(event) => onContextMenu(event, node)}
+            title={node.path}
+            aria-expanded={isDirectory ? isOpen : undefined}
+            aria-current={isActive ? "true" : undefined}
+            style={{ paddingLeft: 8 + level * INDENT_PER_LEVEL_PX }}
+            className={cn(
+              "flex h-6 w-full cursor-pointer items-center gap-1 pr-2 text-left text-sm",
+              "hover:bg-state-hover",
+              isActive
+                ? "bg-state-hover font-medium text-file-accent"
+                : "text-foreground",
+            )}
+          >
+            <span className="flex size-3 shrink-0 items-center justify-center text-subtle-foreground">
+              {isDirectory ? <Chevron isOpen={isOpen} /> : null}
+            </span>
+            <span className="truncate">{node.name}</span>
+          </button>
         );
       })}
     </>

@@ -1,9 +1,61 @@
 import type * as MonacoNs from "monaco-editor";
 
+export interface MonacoAssetLease {
+  baseUrl: string;
+  expiresAtMs: number;
+}
+
+const ASSET_LEASE_REFRESH_MARGIN_MS = 5 * 60 * 1000;
+
+interface CachedAssetEntry {
+  lease: MonacoAssetLease | null;
+  inFlight: Promise<MonacoAssetLease> | null;
+}
+
+const assetCacheByClient = new WeakMap<object, CachedAssetEntry>();
+
+export function getCachedAssets(
+  clientKey: object,
+  fetchAssets: () => Promise<MonacoAssetLease>,
+): Promise<MonacoAssetLease> {
+  let entry = assetCacheByClient.get(clientKey);
+  if (entry === undefined) {
+    entry = { lease: null, inFlight: null };
+    assetCacheByClient.set(clientKey, entry);
+  }
+  if (
+    entry.lease !== null &&
+    entry.lease.baseUrl !== "" &&
+    entry.lease.expiresAtMs - Date.now() > ASSET_LEASE_REFRESH_MARGIN_MS
+  ) {
+    return Promise.resolve(entry.lease);
+  }
+  if (entry.inFlight !== null) {
+    return entry.inFlight;
+  }
+  const request = fetchAssets()
+    .then((lease) => {
+      entry.lease = lease;
+      entry.inFlight = null;
+      return lease;
+    })
+    .catch((error: unknown) => {
+      entry.inFlight = null;
+      throw error;
+    });
+  entry.inFlight = request;
+  return request;
+}
+
 let bootPromise: Promise<typeof MonacoNs> | null = null;
+let currentBaseUrl = "";
 
 export function loadMonaco(baseUrl: string): Promise<typeof MonacoNs> {
-  bootPromise ??= boot(baseUrl);
+  currentBaseUrl = baseUrl;
+  bootPromise ??= boot(baseUrl).catch((error: unknown) => {
+    bootPromise = null;
+    throw error;
+  });
   return bootPromise;
 }
 
@@ -17,7 +69,7 @@ async function boot(baseUrl: string): Promise<typeof MonacoNs> {
   (globalThis as { MonacoEnvironment?: unknown }).MonacoEnvironment = {
     getWorker: () =>
       new Worker(
-        new URL(`${baseUrl}/editor.worker.js`, window.location.origin),
+        new URL(`${currentBaseUrl}/editor.worker.js`, window.location.origin),
         {
           type: "module",
         },
