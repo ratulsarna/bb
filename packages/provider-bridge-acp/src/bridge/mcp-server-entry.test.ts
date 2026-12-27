@@ -276,6 +276,8 @@ describe("bb-bridge MCP server entry point (#1918)", () => {
     const config = await readAdvertisedMcpServer(bridge, workspaceDir);
     expect(config.name).toBe(ACP_BRIDGE_MCP_SERVER_NAME);
     expect(config.args).toContain("--mcp-stdio");
+    expect(config.args[0]).toMatch(/mcp-stdio-proxy\.mjs$/u);
+    expect(config.args.some((arg) => arg.includes("tsx"))).toBe(false);
 
     const { exitCode, stderr, stdoutLines } = await runMcpInitialize(config);
     expect(stderr).not.toMatch(/provider bridge bootstrap usage/u);

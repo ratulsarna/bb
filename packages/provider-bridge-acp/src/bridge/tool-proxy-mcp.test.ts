@@ -2,12 +2,25 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { createServer, type Server, type Socket } from "node:net";
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import type { DynamicTool } from "@bb/domain";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  ACP_MCP_STDIO_PROXY_SOURCE,
+  resolveAcpMcpStdioProxyPath,
+} from "./mcp-stdio-proxy-source.js";
 import {
   buildAcpMcpServerConfig,
   type AcpMcpServerConfig,
@@ -15,6 +28,7 @@ import {
 
 const here = dirname(fileURLToPath(import.meta.url));
 const BRIDGE_MODULE = resolve(here, "bridge.ts");
+const STANDALONE_PROXY_PATH = resolve(here, "mcp-stdio-proxy.mjs");
 const TSX_LOADER = import.meta.resolve("tsx");
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -443,5 +457,213 @@ describe("bb-bridge MCP cancellation", () => {
     });
     expect((await result).isError).toBeFalsy();
     expect(bridge.cancelled).toHaveLength(0);
+  }, 20_000);
+});
+
+describe("standalone zero-dependency MCP stdio proxy", () => {
+  it("stays in sync with the embedded source and imports only Node built-ins", () => {
+    const onDisk = readFileSync(STANDALONE_PROXY_PATH, "utf8");
+    expect(onDisk).toBe(ACP_MCP_STDIO_PROXY_SOURCE);
+    const imports = [
+      ...onDisk.matchAll(/^\s*import\s+[^"']*["']([^"']+)["']/gmu),
+    ].map((match) => match[1]);
+    expect(imports.length).toBeGreaterThan(0);
+    expect(imports.every((specifier) => specifier.startsWith("node:"))).toBe(
+      true,
+    );
+  });
+
+  it("rewrites --mcp-stdio launch args to the standalone proxy and leaves non-stdio args intact", () => {
+    const stdioConfig = testMcpConfig(12345);
+    expect(stdioConfig.args).toEqual([STANDALONE_PROXY_PATH, "--mcp-stdio"]);
+    expect(stdioConfig.args.some((arg) => arg.includes("tsx"))).toBe(false);
+    expect(stdioConfig.args.some((arg) => arg.includes("bridge.ts"))).toBe(
+      false,
+    );
+
+    const customArgs = ["--custom-flag", "/tmp/custom.mjs"];
+    const nonStdioConfig = buildAcpMcpServerConfig({
+      bridgeArgs: customArgs,
+      command: process.execPath,
+      deferTools: false,
+      dynamicTools: [],
+      host: "127.0.0.1",
+      port: 12345,
+      runtimeEnv: [],
+      threadId: "thread-custom",
+      token: "token",
+    });
+    expect(nonStdioConfig.args).toEqual(customArgs);
+  });
+
+  it("materializes the standalone proxy for single-file host bundles, reuses it, and removes it on exit", async () => {
+    const fakeBundleDir = mkdtempSync(join(tmpdir(), "bb-acp-bundle-test-"));
+    cleanups.push(() =>
+      rmSync(fakeBundleDir, { recursive: true, force: true }),
+    );
+    const fakeHostUrl = pathToFileURL(join(fakeBundleDir, "host.mjs")).href;
+
+    const firstPath = resolveAcpMcpStdioProxyPath({ baseUrl: fakeHostUrl });
+    const secondPath = resolveAcpMcpStdioProxyPath({ baseUrl: fakeHostUrl });
+    expect(firstPath).toBe(secondPath);
+    expect(firstPath).not.toBe(STANDALONE_PROXY_PATH);
+    expect(firstPath).toContain("bb-acp-mcp-proxy-");
+    if (process.platform !== "win32") {
+      expect(statSync(firstPath).mode & 0o777).toBe(0o600);
+      expect(statSync(dirname(firstPath)).mode & 0o777).toBe(0o700);
+    }
+
+    const fakeBridge = await listenFakeBridge({
+      responseDelayMs: 0,
+      response: { ok: true, content: "from-bundled-proxy" },
+    });
+    const config = testMcpConfig(fakeBridge.port);
+    const client = await connectLikeOpenCode(fakeBridge.port, undefined, {
+      ...config,
+      args: [firstPath, "--mcp-stdio"],
+    });
+    const result = await client.callTool(
+      { name: "AskUserQuestion", arguments: {} },
+      CallToolResultSchema,
+      { timeout: 5_000 },
+    );
+    expect(result.isError).toBeFalsy();
+    expect(result.content).toEqual([
+      { type: "text", text: "from-bundled-proxy" },
+    ]);
+
+    const moduleUrl = new URL("./mcp-stdio-proxy-source.ts", import.meta.url)
+      .href;
+    const probe = spawnSync(
+      process.execPath,
+      [
+        "--conditions=source",
+        "--import",
+        TSX_LOADER,
+        "--input-type=module",
+        "-e",
+        `import { resolveAcpMcpStdioProxyPath } from ${JSON.stringify(moduleUrl)};
+console.log(resolveAcpMcpStdioProxyPath({ baseUrl: ${JSON.stringify(fakeHostUrl)} }));`,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(probe.status, probe.stderr).toBe(0);
+    const ephemeralPath = probe.stdout.trim();
+    expect(ephemeralPath).toContain("bb-acp-mcp-proxy-");
+    expect(existsSync(dirname(ephemeralPath))).toBe(false);
+  }, 20_000);
+
+  it("handles protocol errors, malformed lines, bridge failures, and clean EOF teardown", async () => {
+    const fakeBridge = await listenFakeBridge({
+      responseDelayMs: 0,
+      response: { ok: false, error: "tool boom" },
+    });
+    const config = testMcpConfig(fakeBridge.port);
+    const env: Record<string, string> = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value !== undefined) env[key] = value;
+    }
+    for (const { name, value } of config.env) env[name] = value;
+
+    const child = spawn(config.command, config.args, {
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const exitPromise = new Promise<{
+      code: number | null;
+      signal: NodeJS.Signals | null;
+    }>((resolveExit) => {
+      child.once("exit", (code, signal) => resolveExit({ code, signal }));
+    });
+    cleanups.push(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+      }
+    });
+
+    const responses: Array<Record<string, unknown>> = [];
+    if (!child.stdout || !child.stdin) {
+      throw new Error("Standalone proxy child missing stdio");
+    }
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      responses.push(JSON.parse(line) as Record<string, unknown>);
+    });
+
+    child.stdin.write("not-json\n");
+    child.stdin.write(
+      `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "unknown/method" })}\n`,
+    );
+    child.stdin.write(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "missing_tool", arguments: {} },
+      })}\n`,
+    );
+    child.stdin.write(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "AskUserQuestion", arguments: {} },
+      })}\n`,
+    );
+
+    await expect.poll(() => responses.length, { timeout: 5_000 }).toBe(3);
+    expect(responses[0]).toMatchObject({
+      id: 1,
+      error: { code: -32601 },
+    });
+    expect(responses[1]).toMatchObject({
+      id: 2,
+      error: { code: -32602 },
+    });
+    expect(responses[2]).toMatchObject({
+      id: 3,
+      result: {
+        isError: true,
+        content: [{ type: "text", text: "tool boom" }],
+      },
+    });
+
+    child.stdin.end();
+    const exited = await exitPromise;
+    expect(exited).toEqual({ code: 0, signal: null });
+  }, 20_000);
+
+  it("exits non-zero when required environment variables are missing", () => {
+    const result = spawnSync(
+      process.execPath,
+      [STANDALONE_PROXY_PATH, "--mcp-stdio"],
+      { env: {}, encoding: "utf8" },
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("BB_ACP_DYNAMIC_TOOL_PORT");
+  });
+
+  it("keeps legacy bridge --mcp-stdio entrypoint working as a fallback", async () => {
+    const fakeBridge = await listenFakeBridge({
+      responseDelayMs: 0,
+      response: { ok: true, content: "legacy-ok" },
+    });
+    const config = testMcpConfig(fakeBridge.port);
+    const legacyClient = await connectLikeOpenCode(fakeBridge.port, undefined, {
+      ...config,
+      args: [
+        "--conditions=source",
+        "--import",
+        TSX_LOADER,
+        BRIDGE_MODULE,
+        "--mcp-stdio",
+      ],
+    });
+    const result = await legacyClient.callTool(
+      { name: "AskUserQuestion", arguments: {} },
+      CallToolResultSchema,
+      { timeout: 10_000 },
+    );
+    expect(result.isError).toBeFalsy();
+    expect(result.content).toEqual([{ type: "text", text: "legacy-ok" }]);
   }, 20_000);
 });
