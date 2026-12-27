@@ -231,29 +231,116 @@ function restorePreservedScrollPositionsUntilSettled(
   };
 }
 
+function collectPaneScrollContainers(
+  root: HTMLElement,
+  into: Set<HTMLElement>,
+): void {
+  const stack: HTMLElement[] = [root];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    for (
+      let child = current.firstElementChild;
+      child !== null;
+      child = child.nextElementSibling
+    ) {
+      if (!(child instanceof HTMLElement)) {
+        continue;
+      }
+      if (
+        child.hasAttribute("data-page-scroll-viewport") ||
+        child.hasAttribute("data-bb-scroll-container")
+      ) {
+        into.add(child);
+        continue;
+      }
+      if (child.hasAttribute("data-timeline-row-id")) {
+        continue;
+      }
+      stack.push(child);
+    }
+  }
+}
+
+function collectVisiblePaneScrollContainers(
+  workspace: HTMLElement,
+  into: Set<HTMLElement>,
+): void {
+  const stack: HTMLElement[] = [workspace];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    for (
+      let child = current.firstElementChild;
+      child !== null;
+      child = child.nextElementSibling
+    ) {
+      if (!(child instanceof HTMLElement)) {
+        continue;
+      }
+      if (child.hasAttribute(SPLIT_PANE_DATA_ATTR)) {
+        if (child.getAttribute("aria-hidden") !== "true") {
+          collectPaneScrollContainers(child, into);
+        }
+        continue;
+      }
+      stack.push(child);
+    }
+  }
+}
+
 function usePreservedSplitScrollPositions(maximizedPaneId: string | null) {
-  const workspaceRef = useRef<HTMLDivElement>(null);
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const trackedScrollersRef = useRef(new Set<HTMLElement>());
   const positionsRef = useRef(new Map<HTMLElement, PreservedScrollPosition>());
   const previousMaximizedPaneIdRef = useRef(maximizedPaneId);
+  const scrollListenerCleanupRef = useRef<(() => void) | null>(null);
+
+  const setWorkspaceRef = useCallback((node: HTMLDivElement | null) => {
+    scrollListenerCleanupRef.current?.();
+    scrollListenerCleanupRef.current = null;
+    workspaceRef.current = node;
+    if (node === null) {
+      trackedScrollersRef.current.clear();
+      return;
+    }
+    const onScroll = (event: Event) => {
+      if (event.target instanceof HTMLElement) {
+        trackedScrollersRef.current.add(event.target);
+      }
+    };
+    node.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    scrollListenerCleanupRef.current = () => {
+      node.removeEventListener("scroll", onScroll, { capture: true });
+    };
+  }, []);
 
   const captureVisibleScrollPositions = useCallback(() => {
     const workspace = workspaceRef.current;
     if (workspace === null) {
       return;
     }
-    for (const pane of workspace.querySelectorAll<HTMLElement>(
-      `[${SPLIT_PANE_DATA_ATTR}]:not([aria-hidden="true"])`,
-    )) {
-      for (const element of pane.querySelectorAll<HTMLElement>("*")) {
-        if (element.scrollLeft === 0 && element.scrollTop === 0) {
-          positionsRef.current.delete(element);
-          continue;
-        }
-        positionsRef.current.set(element, {
-          left: element.scrollLeft,
-          top: element.scrollTop,
-        });
+    const candidates = new Set<HTMLElement>();
+    collectVisiblePaneScrollContainers(workspace, candidates);
+    for (const element of trackedScrollersRef.current) {
+      if (!workspace.contains(element)) {
+        trackedScrollersRef.current.delete(element);
+        positionsRef.current.delete(element);
+        continue;
       }
+      const pane = element.closest<HTMLElement>(`[${SPLIT_PANE_DATA_ATTR}]`);
+      if (pane !== null && pane.getAttribute("aria-hidden") !== "true") {
+        candidates.add(element);
+      }
+    }
+    for (const element of candidates) {
+      if (element.scrollLeft === 0 && element.scrollTop === 0) {
+        positionsRef.current.delete(element);
+        trackedScrollersRef.current.delete(element);
+        continue;
+      }
+      positionsRef.current.set(element, {
+        left: element.scrollLeft,
+        top: element.scrollTop,
+      });
     }
   }, []);
 
@@ -269,7 +356,7 @@ function usePreservedSplitScrollPositions(maximizedPaneId: string | null) {
     );
   }, [maximizedPaneId]);
 
-  return { captureVisibleScrollPositions, workspaceRef };
+  return { captureVisibleScrollPositions, setWorkspaceRef, workspaceRef };
 }
 
 function focusPaneUntilSettled({
@@ -409,6 +496,7 @@ function SplitThreadAreaContent({ routeContent }: SplitThreadAreaProps) {
       : null;
   const {
     captureVisibleScrollPositions,
+    setWorkspaceRef: setPreservedScrollWorkspaceRef,
     workspaceRef: preservedScrollWorkspaceRef,
   } = usePreservedSplitScrollPositions(effectiveMaximizedPaneId);
   const setMaximizedPaneId = useCallback(
@@ -789,7 +877,7 @@ function SplitThreadAreaContent({ routeContent }: SplitThreadAreaProps) {
     <>
       {commandHandlers}
       <div
-        ref={preservedScrollWorkspaceRef}
+        ref={setPreservedScrollWorkspaceRef}
         className="relative -m-4 flex min-h-0 min-w-0 flex-1 overflow-hidden md:-m-5"
       >
         <SplitWorkspaceSecondaryPanelHost
@@ -1516,19 +1604,34 @@ interface FrozenTimelineRow {
   height: string;
 }
 
-function findVerticalScrollViewport(element: HTMLElement): HTMLElement | null {
+function findVerticalScrollViewport(
+  element: HTMLElement,
+  cache: Map<HTMLElement, HTMLElement | null>,
+): HTMLElement | null {
+  const visited: HTMLElement[] = [];
   let candidate = element.parentElement;
+  let resolved: HTMLElement | null = null;
   while (candidate !== null) {
+    const cached = cache.get(candidate);
+    if (cached !== undefined) {
+      resolved = cached;
+      break;
+    }
+    visited.push(candidate);
     const overflowY = window.getComputedStyle(candidate).overflowY;
     if (
       (overflowY === "auto" || overflowY === "scroll") &&
       candidate.scrollHeight > candidate.clientHeight
     ) {
-      return candidate;
+      resolved = candidate;
+      break;
     }
     candidate = candidate.parentElement;
   }
-  return null;
+  for (const node of visited) {
+    cache.set(node, resolved);
+  }
+  return resolved;
 }
 
 function freezeOffscreenTimelineRows(
@@ -1540,10 +1643,11 @@ function freezeOffscreenTimelineRows(
     ...next.querySelectorAll<HTMLElement>("[data-timeline-row-id]"),
   ];
   const frozenRows: FrozenTimelineRow[] = [];
+  const viewportCache = new Map<HTMLElement, HTMLElement | null>();
   const viewportRects = new Map<HTMLElement, DOMRect>();
 
   for (const row of rows) {
-    const viewport = findVerticalScrollViewport(row);
+    const viewport = findVerticalScrollViewport(row, viewportCache);
     if (viewport === null) continue;
     const rowRect = row.getBoundingClientRect();
     let viewportRect = viewportRects.get(viewport);

@@ -131,24 +131,151 @@ export function collectConversationRows(
   return into;
 }
 
-function selectLiveOutline(
+function collectRoleConversationRows(
+  rows: readonly TimelineRow[],
   role: OutlineRole,
-): (timeline: ThreadTimelineResponse) => LiveOutline {
-  return (timeline) => ({
-    contextBoundarySeq: timeline.contextBoundarySeq,
-    items: collectConversationRows(timeline.rows)
-      .filter((row) => row.role === role)
-      .map(rowItem),
-  });
+  into: TimelineConversationRow[] = [],
+): TimelineConversationRow[] {
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index]!;
+    if (row.kind === "conversation") {
+      if (row.role === role) {
+        into.push(row);
+      }
+    } else if (row.kind === "turn" && row.children !== null) {
+      collectRoleConversationRows(row.children, role, into);
+    }
+  }
+  return into;
 }
 
-const SELECT_LIVE_OUTLINE: Record<
-  OutlineRole,
-  (timeline: ThreadTimelineResponse) => LiveOutline
-> = {
-  user: selectLiveOutline("user"),
-  assistant: selectLiveOutline("assistant"),
-};
+function rowContainsRole(row: TimelineRow, role: OutlineRole): boolean {
+  if (row.kind === "conversation") {
+    return row.role === role;
+  }
+  if (row.kind === "turn" && row.children !== null) {
+    for (let index = 0; index < row.children.length; index += 1) {
+      if (rowContainsRole(row.children[index]!, role)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function areOutlineItemsEqual(
+  left: readonly ExperimentalConversationOutlineItem[],
+  right: readonly ExperimentalConversationOutlineItem[],
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (a === b) continue;
+    if (
+      a.id !== b.id ||
+      a.messageSeq !== b.messageSeq ||
+      a.role !== b.role ||
+      a.preview !== b.preview ||
+      a.senderThreadId !== b.senderThreadId ||
+      a.attachmentSummary?.imageCount !== b.attachmentSummary?.imageCount ||
+      a.attachmentSummary?.fileCount !== b.attachmentSummary?.fileCount
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function arePrefixRowsIdentical(
+  left: readonly TimelineRow[],
+  right: readonly TimelineRow[],
+  length: number,
+): boolean {
+  for (let index = 0; index < length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+interface CachedLiveOutline {
+  contextBoundarySeq: number | null;
+  rows: readonly TimelineRow[];
+  roleRows: readonly TimelineConversationRow[];
+  result: LiveOutline;
+}
+
+export function createLiveOutlineSelector(
+  role: OutlineRole,
+): (timeline: ThreadTimelineResponse) => LiveOutline {
+  let last: CachedLiveOutline | null = null;
+  return (timeline) => {
+    const rows = timeline.rows;
+    const contextBoundarySeq = timeline.contextBoundarySeq;
+    if (last !== null && last.contextBoundarySeq === contextBoundarySeq) {
+      if (last.rows === rows) {
+        return last.result;
+      }
+      const prevRows = last.rows;
+      if (
+        rows.length === prevRows.length &&
+        rows.length > 0 &&
+        !rowContainsRole(rows[rows.length - 1]!, role) &&
+        !rowContainsRole(prevRows[prevRows.length - 1]!, role) &&
+        arePrefixRowsIdentical(prevRows, rows, rows.length - 1)
+      ) {
+        last.rows = rows;
+        return last.result;
+      }
+      if (
+        rows.length === prevRows.length + 1 &&
+        !rowContainsRole(rows[prevRows.length]!, role) &&
+        arePrefixRowsIdentical(prevRows, rows, prevRows.length)
+      ) {
+        last.rows = rows;
+        return last.result;
+      }
+    }
+
+    const roleRows = collectRoleConversationRows(rows, role);
+    if (
+      last !== null &&
+      last.contextBoundarySeq === contextBoundarySeq &&
+      last.roleRows.length === roleRows.length
+    ) {
+      let sameRoleRows = true;
+      for (let index = 0; index < roleRows.length; index += 1) {
+        if (last.roleRows[index] !== roleRows[index]) {
+          sameRoleRows = false;
+          break;
+        }
+      }
+      if (sameRoleRows) {
+        last.rows = rows;
+        return last.result;
+      }
+    }
+
+    const items = roleRows.map(rowItem);
+    if (
+      last !== null &&
+      last.contextBoundarySeq === contextBoundarySeq &&
+      areOutlineItemsEqual(last.result.items, items)
+    ) {
+      last = {
+        contextBoundarySeq,
+        rows,
+        roleRows,
+        result: last.result,
+      };
+      return last.result;
+    }
+
+    const result: LiveOutline = { contextBoundarySeq, items };
+    last = { contextBoundarySeq, rows, roleRows, result };
+    return result;
+  };
+}
 
 export function mergeConversationOutline(
   wholeThread: readonly ExperimentalConversationOutlineItem[],
@@ -156,12 +283,28 @@ export function mergeConversationOutline(
 ): readonly ExperimentalConversationOutlineItem[] {
   if (live.length === 0) return wholeThread;
   if (wholeThread.length === 0) return live;
-  const liveById = new Map(live.map((item) => [item.id, item]));
-  const wholeThreadIds = new Set(wholeThread.map((item) => item.id));
-  return [
-    ...wholeThread.map((item) => liveById.get(item.id) ?? item),
-    ...live.filter((item) => !wholeThreadIds.has(item.id)),
-  ];
+  const liveById = new Map<string, ExperimentalConversationOutlineItem>();
+  for (let index = 0; index < live.length; index += 1) {
+    const item = live[index]!;
+    liveById.set(item.id, item);
+  }
+  const merged: ExperimentalConversationOutlineItem[] = new Array(
+    wholeThread.length,
+  );
+  for (let index = 0; index < wholeThread.length; index += 1) {
+    const item = wholeThread[index]!;
+    const liveItem = liveById.get(item.id);
+    if (liveItem !== undefined) {
+      merged[index] = liveItem;
+      liveById.delete(item.id);
+    } else {
+      merged[index] = item;
+    }
+  }
+  for (const item of liveById.values()) {
+    merged.push(item);
+  }
+  return merged;
 }
 
 function isBeforeContextBoundary(
@@ -177,9 +320,10 @@ export function useConversationOutline(
   options?: { enabled?: boolean },
 ): ExperimentalConversationOutline {
   const queryClient = useQueryClient();
+  const selectLive = useMemo(() => createLiveOutlineSelector(role), [role]);
   const liveQuery = useQuery({
     ...threadTimelineQueryOptions(queryClient, threadId, { enabled: false }),
-    select: SELECT_LIVE_OUTLINE[role],
+    select: selectLive,
   });
   const waitsForPane =
     useTimelinePaneThreadId() === threadId && liveQuery.status === "pending";
@@ -194,14 +338,14 @@ export function useConversationOutline(
     isBeforeContextBoundary(wholeThreadData, contextBoundarySeq)
       ? undefined
       : wholeThreadData.items;
+  const wholeThreadItems = useMemo(
+    () => (wholeThread === undefined ? NO_ITEMS : wholeThread.map(outlineItem)),
+    [wholeThread],
+  );
   const liveItems = live?.items ?? NO_ITEMS;
   const items = useMemo(
-    () =>
-      mergeConversationOutline(
-        wholeThread === undefined ? NO_ITEMS : wholeThread.map(outlineItem),
-        liveItems,
-      ),
-    [liveItems, wholeThread],
+    () => mergeConversationOutline(wholeThreadItems, liveItems),
+    [liveItems, wholeThreadItems],
   );
   const status: ExperimentalConversationOutline["status"] =
     wholeThread !== undefined

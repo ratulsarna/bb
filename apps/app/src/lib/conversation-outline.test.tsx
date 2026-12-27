@@ -35,7 +35,11 @@ vi.mock("@/hooks/queries/thread-panel-queries", async (importActual) => ({
   },
 }));
 
-import { useConversationOutline } from "./conversation-outline";
+import {
+  createLiveOutlineSelector,
+  mergeConversationOutline,
+  useConversationOutline,
+} from "./conversation-outline";
 import { TimelineViewportProvider } from "./timeline-viewport";
 
 const THREAD_ID = "thr_outline";
@@ -264,5 +268,119 @@ describe("useConversationOutline", () => {
       conversationRow({ id: "a1", role: "assistant", seq: 1, text }),
     ]);
     expect(view.result.current.items[0]?.preview).toBe(preview);
+  });
+
+  it("short-circuits live user outline selection across streaming assistant tail deltas", () => {
+    const selectUser = createLiveOutlineSelector("user");
+    const baseUserRows = Array.from({ length: 200 }, (_, index) =>
+      conversationRow({
+        id: `u-${index}`,
+        role: "user",
+        seq: index * 2 + 1,
+        text: `Prompt ${index}`,
+      }),
+    );
+    const initial = selectUser(
+      makeThreadTimelineResponse({
+        rows: [
+          ...baseUserRows,
+          conversationRow({
+            id: "a-stream",
+            role: "assistant",
+            seq: 500,
+            text: "Start",
+          }),
+        ],
+      }),
+    );
+    expect(initial.items).toHaveLength(200);
+
+    for (let delta = 1; delta <= 50; delta += 1) {
+      const next = selectUser(
+        makeThreadTimelineResponse({
+          rows: [
+            ...baseUserRows,
+            conversationRow({
+              id: "a-stream",
+              role: "assistant",
+              seq: 500 + delta,
+              text: `Start ${"chunk ".repeat(delta)}`,
+            }),
+          ],
+        }),
+      );
+      expect(next).toBe(initial);
+    }
+
+    const withStreamingTurn = selectUser(
+      makeThreadTimelineResponse({
+        rows: [
+          ...baseUserRows,
+          turnRow({
+            id: "turn-stream",
+            children: [
+              conversationRow({
+                id: "a-turn",
+                role: "assistant",
+                seq: 600,
+                text: "Turn reply",
+              }),
+            ],
+          }),
+        ],
+      }),
+    );
+    expect(withStreamingTurn).toBe(initial);
+
+    const withNewUser = selectUser(
+      makeThreadTimelineResponse({
+        rows: [
+          ...baseUserRows,
+          conversationRow({
+            id: "u-new",
+            role: "user",
+            seq: 700,
+            text: "Next prompt",
+          }),
+        ],
+      }),
+    );
+    expect(withNewUser).not.toBe(initial);
+    expect(withNewUser.items).toHaveLength(201);
+    expect(withNewUser.items.at(-1)?.id).toBe("u-new");
+  });
+
+  it("merges whole-thread and live outline items without losing order or live overrides", () => {
+    const whole = Array.from({ length: 100 }, (_, index) => ({
+      id: `u-${index}`,
+      messageSeq: index + 1,
+      role: "user" as const,
+      preview: `Original ${index}`,
+      senderThreadId: null,
+      attachmentSummary: null,
+    }));
+    const live = [
+      {
+        id: "u-99",
+        messageSeq: 100,
+        role: "user" as const,
+        preview: "Updated 99",
+        senderThreadId: null,
+        attachmentSummary: null,
+      },
+      {
+        id: "u-100",
+        messageSeq: 101,
+        role: "user" as const,
+        preview: "Appended 100",
+        senderThreadId: null,
+        attachmentSummary: null,
+      },
+    ];
+    const merged = mergeConversationOutline(whole, live);
+    expect(merged).toHaveLength(101);
+    expect(merged[0]?.preview).toBe("Original 0");
+    expect(merged[99]?.preview).toBe("Updated 99");
+    expect(merged[100]?.preview).toBe("Appended 100");
   });
 });
