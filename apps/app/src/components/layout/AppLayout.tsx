@@ -3,6 +3,7 @@ import { useCorePageTitle } from "./core-page-title";
 import { type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
   lazy,
+  memo,
   Suspense,
   useCallback,
   useEffect,
@@ -36,6 +37,7 @@ import {
   resolveThreadTitleDisplayText,
   ThreadTitleMentionResourcesProvider,
   useSidebarThreadTitleMentionResources,
+  useThreadTitleMentionResources,
 } from "@/components/thread/ThreadTitleMentions";
 import { CommandPalette } from "@/components/commands/CommandPalette";
 import { NotificationCenter } from "@/components/notifications/NotificationCenter";
@@ -459,6 +461,287 @@ function AppHeader({
   return <AppPageHeader center={center} actions={actions} />;
 }
 
+interface AppLayoutHeaderProps {
+  pathname: string;
+  search: string;
+  isArchivedView: boolean;
+  usesProjectChromeStyle: boolean;
+  usesDesktopChrome: boolean;
+  projectId?: string;
+  pluginPanel?: PluginNavPanelSlot;
+  pluginPanelChrome?: PluginNavPanelChrome;
+  pluginPanelSubPath?: string;
+}
+
+const AppLayoutHeader = memo(function AppLayoutHeader({
+  pathname,
+  search,
+  isArchivedView,
+  usesProjectChromeStyle,
+  usesDesktopChrome,
+  projectId,
+  pluginPanel,
+  pluginPanelChrome,
+  pluginPanelSubPath,
+}: AppLayoutHeaderProps) {
+  const sidebarNavigationQuery = useSidebarNavigation();
+  const archivedSectionId = isArchivedView
+    ? new URLSearchParams(search).get("sectionId")
+    : null;
+  const project = useMemo(() => {
+    if (!projectId) return undefined;
+    const match = sidebarNavigationQuery.data?.projects.find(
+      (candidate) => candidate.id === projectId,
+    );
+    return match ? stripProjectThreads(match) : undefined;
+  }, [projectId, sidebarNavigationQuery.data?.projects]);
+  const archivedSectionName = archivedSectionId
+    ? (sidebarNavigationQuery.data?.sections.find(
+        (section) => section.id === archivedSectionId,
+      )?.name ?? archivedSectionId)
+    : null;
+  const projectLabel = project?.name ?? (projectId ? projectId : undefined);
+  const resourceWorkspaceHeaderMeta = resolvePluginsWorkspaceHeaderMeta(
+    pathname,
+    search,
+  );
+  const meta =
+    resourceWorkspaceHeaderMeta?.kind === "section-title"
+      ? { title: resourceWorkspaceHeaderMeta.title }
+      : resourceWorkspaceHeaderMeta?.kind === "breadcrumbs"
+        ? {
+            title: "",
+            breadcrumbs: resourceWorkspaceHeaderMeta.breadcrumbs,
+          }
+        : isArchivedView && projectId
+          ? isProjectlessProjectId(projectId)
+            ? {
+                title: "",
+                breadcrumbs: [
+                  { label: "Threads", to: getRootComposeRoutePath() },
+                  ...(archivedSectionName
+                    ? [{ label: archivedSectionName }]
+                    : []),
+                  { label: "Archived" },
+                ],
+              }
+            : {
+                title: "",
+                breadcrumbs: [
+                  {
+                    label: projectLabel ?? projectId,
+                    to: getLegacyProjectComposeRoutePath(projectId),
+                  },
+                  { label: "Archived" },
+                ],
+              }
+          : projectId
+            ? {
+                title: projectLabel ?? projectId,
+              }
+            : (resolveRouteTitle(pathname) ?? { title: "" });
+
+  return (
+    <AppHeader
+      isPluginsWorkspace={resourceWorkspaceHeaderMeta !== null}
+      usesDesktopChrome={usesDesktopChrome}
+      usesProjectChromeStyle={usesProjectChromeStyle}
+      projectId={projectId}
+      project={project}
+      pluginPanel={pluginPanel}
+      pluginPanelChrome={pluginPanelChrome}
+      pluginPanelSubPath={pluginPanelSubPath}
+      meta={meta}
+    />
+  );
+});
+
+function SidebarThreadTitleMentionResourcesProvider({
+  children,
+}: {
+  children: ReactNode;
+}) {
+  const sidebarNavigationQuery = useSidebarNavigation();
+  const titleMentionResources = useSidebarThreadTitleMentionResources(
+    sidebarNavigationQuery.data,
+  );
+  return (
+    <ThreadTitleMentionResourcesProvider {...titleMentionResources}>
+      {children}
+    </ThreadTitleMentionResourcesProvider>
+  );
+}
+
+interface AppDocumentTitleSyncProps {
+  pathname: string;
+  search: string;
+  projectId?: string;
+  threadId?: string;
+  isThreadView: boolean;
+  isArchivedView: boolean;
+  hasThreadDetailBootstrapSettled: boolean;
+  skipThreadRefetchOnMount: boolean;
+  pluginPanelTitle?: string;
+}
+
+const AppDocumentTitleSync = memo(function AppDocumentTitleSync({
+  pathname,
+  search,
+  projectId,
+  threadId,
+  isThreadView,
+  isArchivedView,
+  hasThreadDetailBootstrapSettled,
+  skipThreadRefetchOnMount,
+  pluginPanelTitle,
+}: AppDocumentTitleSyncProps) {
+  const focusedPageTitle = useAtomValue(focusedPageTitleAtom);
+  const titleMentionResources = useThreadTitleMentionResources();
+  const { data: thread } = useThread(threadId ?? "", {
+    enabled:
+      Boolean(threadId) && (!isThreadView || hasThreadDetailBootstrapSettled),
+    refetchOnMount: skipThreadRefetchOnMount ? false : "always",
+  });
+  const archivedSectionId = isArchivedView
+    ? new URLSearchParams(search).get("sectionId")
+    : null;
+  const archivedSectionName = archivedSectionId
+    ? (titleMentionResources.sectionNamesById.get(archivedSectionId) ??
+      archivedSectionId)
+    : null;
+  const projectName =
+    projectId && !isProjectlessProjectId(projectId)
+      ? titleMentionResources.projectNamesById.get(projectId)
+      : undefined;
+  const projectLabel = projectName ?? (projectId ? projectId : undefined);
+  const threadDisplayTitle = thread
+    ? resolveThreadTitleDisplayText(
+        getThreadDisplayTitle(thread),
+        titleMentionResources,
+      )
+    : threadId
+      ? `Thread ${threadId.slice(0, 8)}`
+      : "Thread";
+
+  const documentTitle = (() => {
+    if (focusedPageTitle) {
+      if (focusedPageTitle.windowTitle !== undefined)
+        return focusedPageTitle.windowTitle;
+      const leaf =
+        focusedPageTitle.title ?? focusedPageTitle.breadcrumbs?.at(-1)?.label;
+      const base = pluginPanelTitle ?? focusedPageTitle.breadcrumbs?.[0]?.label;
+      if (leaf) return base && base !== leaf ? `${leaf} · ${base}` : leaf;
+    }
+    if (isThreadView) {
+      return threadDisplayTitle;
+    }
+    if (pluginPanelTitle !== undefined) {
+      return pluginPanelTitle;
+    }
+    if (isArchivedView && projectId) {
+      if (isProjectlessProjectId(projectId)) {
+        return archivedSectionName
+          ? `${archivedSectionName} · Archived`
+          : "Threads · Archived";
+      }
+      return `${projectLabel ?? projectId} · Archived`;
+    }
+    if (projectId) {
+      return projectLabel ?? projectId;
+    }
+    const routeTitle = resolveRouteTitle(pathname)?.title;
+    return routeTitle && routeTitle.length > 0 ? routeTitle : "BB";
+  })();
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.title = documentTitle;
+  }, [documentTitle]);
+
+  return null;
+});
+
+interface SidebarAttentionSyncProps {
+  isThreadView: boolean;
+  threadId?: string;
+  hasThreadDetailBootstrapSettled: boolean;
+  skipThreadRefetchOnMount: boolean;
+  routePathname: string;
+}
+
+const SidebarAttentionSync = memo(function SidebarAttentionSync({
+  isThreadView,
+  threadId,
+  hasThreadDetailBootstrapSettled,
+  skipThreadRefetchOnMount,
+  routePathname,
+}: SidebarAttentionSyncProps) {
+  void routePathname;
+  const sidebarNavigationQuery = useSidebarNavigation();
+  const { data: thread } = useThread(threadId ?? "", {
+    enabled:
+      Boolean(threadId) && (!isThreadView || hasThreadDetailBootstrapSettled),
+    refetchOnMount: skipThreadRefetchOnMount ? false : "always",
+  });
+  const currentThreadPendingInteractionsQuery = useThreadPendingInteractions(
+    threadId ?? "",
+    { enabled: isThreadView && Boolean(threadId) },
+  );
+  const currentThreadHasPendingInteraction =
+    (currentThreadPendingInteractionsQuery.data?.length ?? 0) > 0;
+  const compactPage = sidebarNavigationQuery.data?.page;
+  const childrenWithAttention = useChildThreads({
+    enabled: compactPage !== undefined && isThreadView,
+    parentThreadId: threadId ?? undefined,
+  }).data;
+  const needsSidebarThreads =
+    compactPage?.attention === undefined ||
+    (isThreadView && childrenWithAttention === undefined);
+  const sidebarThreads = useMemo(() => {
+    const sidebarNavigation = sidebarNavigationQuery.data;
+    if (!needsSidebarThreads || !sidebarNavigation) {
+      return [];
+    }
+    return [
+      ...sidebarNavigation.projects.flatMap((project) => project.threads),
+      ...sidebarNavigation.personalProject.threads,
+    ];
+  }, [needsSidebarThreads, sidebarNavigationQuery.data]);
+  const showAttention =
+    !isThreadView && compactPage !== undefined
+      ? compactPage.hasUnread || compactPage.pendingCount > 0
+      : shouldShowFaviconAttentionDot({
+          currentThreadHasPendingInteraction,
+          currentThreadId: threadId,
+          isThreadView,
+          sidebarThreads: childrenWithAttention ?? sidebarThreads,
+          thread,
+        });
+  const faviconBadge = showAttention ? "unread" : "none";
+  useFaviconBadge(faviconBadge);
+  const attentionThreads = useMemo(
+    () => compactPage?.attention ?? desktopAttentionThreads(sidebarThreads),
+    [compactPage?.attention, sidebarThreads],
+  );
+  const pendingThreadCount =
+    compactPage?.pendingCount ?? attentionThreads.pendingThreadIds.length;
+  useEffect(() => {
+    window.bbDesktop?.setAttentionThreads?.(attentionThreads);
+  }, [attentionThreads]);
+  useEffect(() => {
+    shellSetBadge(pendingThreadCount);
+  }, [pendingThreadCount]);
+  useEffect(
+    () => () =>
+      window.bbDesktop?.setAttentionThreads?.({
+        pendingThreadIds: [],
+        unreadThreadIds: [],
+      }),
+    [],
+  );
+  return null;
+});
+
 interface AppLayoutProps {
   children: ReactNode;
 }
@@ -494,7 +777,6 @@ function AppLayoutContent({ children }: AppLayoutProps) {
   useRedirectRetiredPluginPaths();
   const { projectId, threadId, isThreadView, isArchivedView, isRootView } =
     useRouteState();
-  const focusedPageTitle = useAtomValue(focusedPageTitleAtom);
   const navigate = useNavigate();
   const navigateRoute = useImmediateRouteNavigate();
   const navPanelChrome = usePluginNavPanelChrome();
@@ -560,33 +842,15 @@ function AppLayoutContent({ children }: AppLayoutProps) {
   useWindowReloadCommand();
   usePluginSafeModeCommands();
   usePluginCachePruneCommand();
-  const archivedSectionId = isArchivedView
-    ? new URLSearchParams(location.search).get("sectionId")
-    : null;
-  const sidebarNavigationQuery = useSidebarNavigation();
-  const projects = useMemo(
-    () => sidebarNavigationQuery.data?.projects.map(stripProjectThreads),
-    [sidebarNavigationQuery.data],
-  );
-  const sidebarThreads = useMemo(() => {
-    const sidebarNavigation = sidebarNavigationQuery.data;
-    if (!sidebarNavigation) {
-      return [];
-    }
-    return [
-      ...sidebarNavigation.projects.flatMap((project) => project.threads),
-      ...sidebarNavigation.personalProject.threads,
-    ];
-  }, [sidebarNavigationQuery.data]);
-  const titleMentionResources = useSidebarThreadTitleMentionResources(
-    sidebarNavigationQuery.data,
-  );
   const threadDetailBootstrapQuery = useThreadDetailBootstrap(threadId ?? "", {
     enabled: isThreadView && Boolean(threadId),
     timelinePrefetch: isThreadView && Boolean(threadId),
   });
   const hasThreadDetailBootstrapSettled =
     threadDetailBootstrapQuery.isSuccess || threadDetailBootstrapQuery.isError;
+  const skipThreadRefetchOnMount =
+    isThreadView &&
+    didThreadDetailBootstrapRefreshAfterMount(threadDetailBootstrapQuery);
   const resolvedThreadProjectId = threadDetailBootstrapQuery.data?.projectId;
   const canonicalThreadRoutePath =
     isThreadView &&
@@ -612,146 +876,6 @@ function AppLayoutContent({ children }: AppLayoutProps) {
     desktopInfo,
     windowState: desktopWindowState,
   });
-  const project = projectId
-    ? projects?.find((candidate) => candidate.id === projectId)
-    : undefined;
-  const archivedSectionName = archivedSectionId
-    ? (sidebarNavigationQuery.data?.sections.find(
-        (section) => section.id === archivedSectionId,
-      )?.name ?? archivedSectionId)
-    : null;
-  const projectName = projectId ? project?.name : undefined;
-  const projectLabel = projectName ?? (projectId ? projectId : undefined);
-  const { data: thread } = useThread(threadId ?? "", {
-    enabled:
-      Boolean(threadId) && (!isThreadView || hasThreadDetailBootstrapSettled),
-    refetchOnMount:
-      isThreadView &&
-      didThreadDetailBootstrapRefreshAfterMount(threadDetailBootstrapQuery)
-        ? false
-        : "always",
-  });
-  const threadDisplayTitle = thread
-    ? resolveThreadTitleDisplayText(
-        getThreadDisplayTitle(thread),
-        titleMentionResources,
-      )
-    : threadId
-      ? `Thread ${threadId.slice(0, 8)}`
-      : "Thread";
-  const resourceWorkspaceHeaderMeta = resolvePluginsWorkspaceHeaderMeta(
-    location.pathname,
-    location.search,
-  );
-  const meta =
-    resourceWorkspaceHeaderMeta?.kind === "section-title"
-      ? { title: resourceWorkspaceHeaderMeta.title }
-      : resourceWorkspaceHeaderMeta?.kind === "breadcrumbs"
-        ? {
-            title: "",
-            breadcrumbs: resourceWorkspaceHeaderMeta.breadcrumbs,
-          }
-        : isArchivedView && projectId
-          ? isProjectlessProjectId(projectId)
-            ? {
-                title: "",
-                breadcrumbs: [
-                  { label: "Threads", to: getRootComposeRoutePath() },
-                  ...(archivedSectionName
-                    ? [{ label: archivedSectionName }]
-                    : []),
-                  { label: "Archived" },
-                ],
-              }
-            : {
-                title: "",
-                breadcrumbs: [
-                  {
-                    label: projectLabel ?? projectId,
-                    to: getLegacyProjectComposeRoutePath(projectId),
-                  },
-                  { label: "Archived" },
-                ],
-              }
-          : projectId
-            ? {
-                title: projectLabel ?? projectId,
-              }
-            : (resolveRouteTitle(location.pathname) ?? { title: "" });
-
-  const documentTitle = (() => {
-    if (focusedPageTitle) {
-      if (focusedPageTitle.windowTitle !== undefined)
-        return focusedPageTitle.windowTitle;
-      const leaf =
-        focusedPageTitle.title ?? focusedPageTitle.breadcrumbs?.at(-1)?.label;
-      const base =
-        pluginPanel?.title ?? focusedPageTitle.breadcrumbs?.[0]?.label;
-      if (leaf) return base && base !== leaf ? `${leaf} · ${base}` : leaf;
-    }
-    if (isThreadView) {
-      return threadDisplayTitle;
-    }
-    if (pluginPanel) {
-      return pluginPanel.title;
-    }
-    if (isArchivedView && projectId) {
-      if (isProjectlessProjectId(projectId)) {
-        return archivedSectionName
-          ? `${archivedSectionName} · Archived`
-          : "Threads · Archived";
-      }
-      return `${projectLabel ?? projectId} · Archived`;
-    }
-    if (projectId) {
-      return projectLabel ?? projectId;
-    }
-    const routeTitle = resolveRouteTitle(location.pathname)?.title;
-    return routeTitle && routeTitle.length > 0 ? routeTitle : "BB";
-  })();
-  const currentThreadPendingInteractionsQuery = useThreadPendingInteractions(
-    threadId ?? "",
-    { enabled: isThreadView && Boolean(threadId) },
-  );
-  const currentThreadHasPendingInteraction =
-    (currentThreadPendingInteractionsQuery.data?.length ?? 0) > 0;
-  const compactPage = sidebarNavigationQuery.data?.page;
-  const childrenWithAttention = useChildThreads({
-    enabled: compactPage !== undefined && isThreadView,
-    parentThreadId: threadId ?? undefined,
-  }).data;
-  const showAttention =
-    !isThreadView && compactPage !== undefined
-      ? compactPage.hasUnread || compactPage.pendingCount > 0
-      : shouldShowFaviconAttentionDot({
-          currentThreadHasPendingInteraction,
-          currentThreadId: threadId,
-          isThreadView,
-          sidebarThreads: childrenWithAttention ?? sidebarThreads,
-          thread,
-        });
-  const faviconBadge = showAttention ? "unread" : "none";
-  useFaviconBadge(faviconBadge);
-  const attentionThreads = useMemo(
-    () => compactPage?.attention ?? desktopAttentionThreads(sidebarThreads),
-    [compactPage?.attention, sidebarThreads],
-  );
-  const pendingThreadCount =
-    compactPage?.pendingCount ?? attentionThreads.pendingThreadIds.length;
-  useEffect(() => {
-    window.bbDesktop?.setAttentionThreads?.(attentionThreads);
-  }, [attentionThreads]);
-  useEffect(() => {
-    shellSetBadge(pendingThreadCount);
-  }, [pendingThreadCount]);
-  useEffect(
-    () => () =>
-      window.bbDesktop?.setAttentionThreads?.({
-        pendingThreadIds: [],
-        unreadThreadIds: [],
-      }),
-    [],
-  );
 
   const handleResizeMouseDown = useCallback(
     (event: SidebarResizeMouseEvent) => {
@@ -823,11 +947,6 @@ function AppLayoutContent({ children }: AppLayoutProps) {
     };
   }, [finishSidebarResize, isSidebarResizing, store]);
 
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    document.title = documentTitle;
-  }, [documentTitle]);
-
   return (
     <TooltipProvider delayDuration={300} disableHoverableContent>
       {isGlobalSettingsView ? (
@@ -836,7 +955,25 @@ function AppLayoutContent({ children }: AppLayoutProps) {
         </Suspense>
       ) : null}
       <ProjectActionsProvider>
-        <ThreadTitleMentionResourcesProvider {...titleMentionResources}>
+        <SidebarThreadTitleMentionResourcesProvider>
+          <SidebarAttentionSync
+            isThreadView={isThreadView}
+            threadId={threadId}
+            hasThreadDetailBootstrapSettled={hasThreadDetailBootstrapSettled}
+            skipThreadRefetchOnMount={skipThreadRefetchOnMount}
+            routePathname={location.pathname}
+          />
+          <AppDocumentTitleSync
+            pathname={location.pathname}
+            search={location.search}
+            projectId={projectId}
+            threadId={threadId}
+            isThreadView={isThreadView}
+            isArchivedView={isArchivedView}
+            hasThreadDetailBootstrapSettled={hasThreadDetailBootstrapSettled}
+            skipThreadRefetchOnMount={skipThreadRefetchOnMount}
+            pluginPanelTitle={pluginPanel?.title}
+          />
           <ThreadActionsProvider>
             <SidebarStateBridge usesDesktopChrome={usesDesktopChrome}>
               {canonicalThreadRoutePath !== null ? (
@@ -869,16 +1006,16 @@ function AppLayoutContent({ children }: AppLayoutProps) {
                   className="relative flex h-full min-h-0 min-w-0 w-full flex-col pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-(--bb-content-bottom-inset) pl-[env(safe-area-inset-left)] [--bb-content-bottom-inset:var(--bb-safe-area-bottom,env(safe-area-inset-bottom))]"
                 >
                   {showHeader ? (
-                    <AppHeader
-                      isPluginsWorkspace={resourceWorkspaceHeaderMeta !== null}
+                    <AppLayoutHeader
+                      pathname={location.pathname}
+                      search={location.search}
+                      isArchivedView={isArchivedView}
                       usesDesktopChrome={usesDesktopChrome}
                       usesProjectChromeStyle={isRootView || isArchivedView}
                       projectId={projectId}
-                      project={project}
                       pluginPanel={pluginPanel}
                       pluginPanelChrome={pluginPanelChrome}
                       pluginPanelSubPath={pluginPanelSubPath}
-                      meta={meta}
                     />
                   ) : null}
                   <main className="flex min-h-0 flex-1 flex-col p-4 md:p-5">
@@ -913,7 +1050,7 @@ function AppLayoutContent({ children }: AppLayoutProps) {
               onSubmit={quickCreateProject.submitProjectPath}
             />
           </ThreadActionsProvider>
-        </ThreadTitleMentionResourcesProvider>
+        </SidebarThreadTitleMentionResourcesProvider>
       </ProjectActionsProvider>
     </TooltipProvider>
   );

@@ -100,14 +100,59 @@ export function useSidebarNavigation(options?: SidebarNavigationOptions) {
 export function useProjectDisplayName(
   projectId: string | undefined,
 ): string | undefined {
-  const { data } = useSidebarNavigation({ enabled: Boolean(projectId) });
-  if (!data || !projectId) {
-    return undefined;
-  }
-  if (projectId === PERSONAL_PROJECT_ID) {
-    return data.personalProject.name;
-  }
-  return data.projects.find((project) => project.id === projectId)?.name;
+  const requested = Boolean(projectId);
+  const config = useSystemConfig({ enabled: requested });
+  const waitingForExperiment = config.isPending;
+  const compact = config.data?.experiments.sidebarPagination === true;
+  const enabled = requested && !waitingForExperiment;
+  useEnvironmentListRealtimeSubscription({ enabled });
+  useHostListRealtimeSubscription({ enabled });
+  useProjectListRealtimeSubscription({ enabled });
+  useThreadListRealtimeSubscription({ enabled });
+
+  const selectProjectName = useCallback(
+    (data: SidebarBootstrapResponse): string | undefined => {
+      if (!projectId) {
+        return undefined;
+      }
+      if (projectId === PERSONAL_PROJECT_ID) {
+        return data.personalProject.name;
+      }
+      return data.projects.find((project) => project.id === projectId)?.name;
+    },
+    [projectId],
+  );
+
+  const { data } = useQuery<
+    SidebarBootstrapResponse,
+    Error,
+    string | undefined
+  >({
+    queryKey:
+      compact || waitingForExperiment
+        ? compactSidebarNavigationQueryKey(DEFAULT_SIDEBAR_THREAD_PAGE_LIMIT)
+        : sidebarNavigationQueryKey(),
+    queryFn: async ({ signal }) => {
+      const response = await fetchSidebarNavigation(
+        signal,
+        compact,
+        DEFAULT_SIDEBAR_THREAD_PAGE_LIMIT,
+      );
+      if (!compact) writeCachedSidebarBootstrap(response);
+      else writeCachedCompactSidebarBootstrap(response);
+      return response;
+    },
+    enabled,
+    ...REALTIME_OWNED_STATIC_CACHE_QUERY_POLICY,
+    placeholderData: () => {
+      if (!requested || waitingForExperiment) return undefined;
+      if (!compact) return readCachedSidebarBootstrap() ?? undefined;
+      return readCachedCompactSidebarBootstrap() ?? undefined;
+    },
+    select: selectProjectName,
+  });
+
+  return data;
 }
 
 export interface SidebarNavigationThreadSelection<T> {

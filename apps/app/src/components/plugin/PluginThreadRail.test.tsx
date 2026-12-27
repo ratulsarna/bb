@@ -475,6 +475,45 @@ describe("bb's thread outline in the rail", () => {
     );
     await waitFor(() => expect(activeTickIndexes()).toHaveLength(1));
   });
+
+  it("virtualizes large outline panels and scrolls to active items outside the initial window", async () => {
+    outline.items = Array.from({ length: 500 }, (_, index) =>
+      userItem(index + 1),
+    );
+    renderRail({ messageIds: new Set(["user-1", "user-451"]) });
+    openOutline();
+
+    const panel = document.getElementById(`thread-toc-panel-${THREAD_ID}`);
+    if (panel === null) {
+      throw new Error("Expected thread outline panel");
+    }
+    const renderedButtons = panel.querySelectorAll("ul button");
+    expect(renderedButtons.length).toBeGreaterThan(0);
+    expect(renderedButtons.length).toBeLessThan(40);
+    expect(
+      panel.querySelector('[data-outline-spacer="bottom"]'),
+    ).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Prompt 1" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Prompt 451" })).toBeNull();
+
+    const scroller = panel.querySelector<HTMLElement>(".overflow-y-auto");
+    if (scroller === null) {
+      throw new Error("Expected outline scroll container");
+    }
+    scroller.scrollTop = 36 * 200;
+    fireEvent.scroll(scroller);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Prompt 205" })).toBeTruthy(),
+    );
+    expect(panel.querySelector('[data-outline-spacer="top"]')).not.toBeNull();
+
+    placeRows([{ id: "user-451", top: 10, bottom: 30 }]);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Prompt 451" })).toBeTruthy(),
+    );
+    expect(panel.querySelectorAll("ul button").length).toBeLessThan(40);
+  });
 });
 
 describe("thread outline pick", () => {

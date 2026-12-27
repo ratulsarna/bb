@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ExperimentalConversationOutlineItem,
   ExperimentalThreadRailOutlineProps,
@@ -20,6 +20,50 @@ type OutlineTab = "user" | "agent";
 
 const MIN_USER_MESSAGES = 3;
 const MAX_RAIL_TICKS = 20;
+const VIRTUALIZE_OUTLINE_THRESHOLD = 40;
+const ESTIMATED_OUTLINE_ROW_HEIGHT = 36;
+const FALLBACK_OUTLINE_VIEWPORT_HEIGHT = 256;
+const OUTLINE_OVERSCAN_ROWS = 6;
+
+const itemIdSets = new WeakMap<
+  readonly ExperimentalConversationOutlineItem[],
+  ReadonlySet<string>
+>();
+
+function getItemIdSet(
+  items: readonly ExperimentalConversationOutlineItem[],
+): ReadonlySet<string> {
+  let ids = itemIdSets.get(items);
+  if (ids === undefined) {
+    ids = new Set(items.map((item) => item.id));
+    itemIdSets.set(items, ids);
+  }
+  return ids;
+}
+
+function computeOutlineWindow(
+  scrollTop: number,
+  viewportHeight: number,
+  itemCount: number,
+): { start: number; end: number } {
+  if (itemCount === 0) return { start: 0, end: 0 };
+  const effectiveViewport =
+    viewportHeight > 0 ? viewportHeight : FALLBACK_OUTLINE_VIEWPORT_HEIGHT;
+  const visibleCount = Math.ceil(
+    effectiveViewport / ESTIMATED_OUTLINE_ROW_HEIGHT,
+  );
+  const maxFirstVisible = Math.max(0, itemCount - visibleCount);
+  const firstVisible = Math.min(
+    maxFirstVisible,
+    Math.max(0, Math.floor(scrollTop / ESTIMATED_OUTLINE_ROW_HEIGHT)),
+  );
+  const start = Math.max(0, firstVisible - OUTLINE_OVERSCAN_ROWS);
+  const end = Math.min(
+    itemCount,
+    firstVisible + visibleCount + OUTLINE_OVERSCAN_ROWS,
+  );
+  return { start, end };
+}
 
 function attachmentLabel(
   summary: ExperimentalConversationOutlineItem["attachmentSummary"],
@@ -80,9 +124,20 @@ function activeItemId(
   viewport: ExperimentalTimelineViewport | null,
 ): string | null {
   if (viewport === null || items.length === 0) return null;
-  const ids = new Set(items.map((item) => item.id));
-  const visible = viewport.visibleMessageIds.filter((id) => ids.has(id));
-  return (viewport.atLatest ? visible.at(-1) : visible[0]) ?? null;
+  const ids = getItemIdSet(items);
+  const visible = viewport.visibleMessageIds;
+  if (viewport.atLatest) {
+    for (let index = visible.length - 1; index >= 0; index -= 1) {
+      const id = visible[index]!;
+      if (ids.has(id)) return id;
+    }
+    return null;
+  }
+  for (let index = 0; index < visible.length; index += 1) {
+    const id = visible[index]!;
+    if (ids.has(id)) return id;
+  }
+  return null;
 }
 
 function senderTitle(state: ReturnType<typeof useThread>): string | null {
@@ -188,27 +243,114 @@ function OutlinePanel({
   const activeTab = tab === "agent" && hasAgentMessages ? "agent" : "user";
   const items = activeTab === "user" ? userItems : agentItems;
   const activeId = activeTab === "user" ? activeUserId : activeAgentId;
+  const isVirtualized = items.length >= VIRTUALIZE_OUTLINE_THRESHOLD;
+  const [scrollMetrics, setScrollMetrics] = useState({
+    scrollTop: 0,
+    viewportHeight: FALLBACK_OUTLINE_VIEWPORT_HEIGHT,
+  });
+  const effectiveRange = isVirtualized
+    ? computeOutlineWindow(
+        scrollMetrics.scrollTop,
+        scrollMetrics.viewportHeight,
+        items.length,
+      )
+    : { start: 0, end: items.length };
+  const visibleItems = isVirtualized
+    ? items.slice(effectiveRange.start, effectiveRange.end)
+    : items;
+  const topSpacerHeight = isVirtualized
+    ? effectiveRange.start * ESTIMATED_OUTLINE_ROW_HEIGHT
+    : 0;
+  const bottomSpacerHeight = isVirtualized
+    ? (items.length - effectiveRange.end) * ESTIMATED_OUTLINE_ROW_HEIGHT
+    : 0;
+
+  const handleScroll = useCallback(() => {
+    if (!isVirtualized) return;
+    const container = scrollRef.current;
+    if (!container) return;
+    const nextScrollTop = container.scrollTop;
+    const nextViewportHeight =
+      container.clientHeight || FALLBACK_OUTLINE_VIEWPORT_HEIGHT;
+    setScrollMetrics((current) => {
+      const prevWindow = computeOutlineWindow(
+        current.scrollTop,
+        current.viewportHeight,
+        items.length,
+      );
+      const nextWindow = computeOutlineWindow(
+        nextScrollTop,
+        nextViewportHeight,
+        items.length,
+      );
+      if (
+        prevWindow.start === nextWindow.start &&
+        prevWindow.end === nextWindow.end
+      ) {
+        return current;
+      }
+      return {
+        scrollTop: nextScrollTop,
+        viewportHeight: nextViewportHeight,
+      };
+    });
+  }, [isVirtualized, items.length, scrollRef]);
 
   useEffect(() => {
     if (!visible) return;
     const container = scrollRef.current;
+    if (!container) return;
+    if (isVirtualized && activeId !== null) {
+      const activeIndex = items.findIndex((item) => item.id === activeId);
+      if (
+        activeIndex >= 0 &&
+        (activeIndex < effectiveRange.start ||
+          activeIndex >= effectiveRange.end)
+      ) {
+        const viewportHeight =
+          container.clientHeight || FALLBACK_OUTLINE_VIEWPORT_HEIGHT;
+        const targetScrollTop = Math.max(
+          0,
+          activeIndex * ESTIMATED_OUTLINE_ROW_HEIGHT -
+            Math.floor(viewportHeight / 2),
+        );
+        container.scrollTop = targetScrollTop;
+        setScrollMetrics({
+          scrollTop: targetScrollTop,
+          viewportHeight,
+        });
+        return;
+      }
+    }
     const element = activeId ? itemElements.current.get(activeId) : null;
-    if (!container || !element) return;
+    if (!element) return;
     const containerRect = container.getBoundingClientRect();
     const elementRect = element.getBoundingClientRect();
+    if (containerRect.height === 0 && elementRect.height === 0) return;
     const pad = 8;
-    if (elementRect.top < containerRect.top + pad) {
-      container.scrollTo({
-        top: container.scrollTop - (containerRect.top + pad - elementRect.top),
-      });
-    } else if (elementRect.bottom > containerRect.bottom - pad) {
-      container.scrollTo({
-        top:
-          container.scrollTop +
-          (elementRect.bottom - (containerRect.bottom - pad)),
-      });
+    const nextTop =
+      elementRect.top < containerRect.top + pad
+        ? container.scrollTop - (containerRect.top + pad - elementRect.top)
+        : elementRect.bottom > containerRect.bottom - pad
+          ? container.scrollTop +
+            (elementRect.bottom - (containerRect.bottom - pad))
+          : null;
+    if (nextTop !== null) {
+      if (typeof container.scrollTo === "function") {
+        container.scrollTo({ top: nextTop });
+      } else {
+        container.scrollTop = nextTop;
+      }
     }
-  }, [activeId, items, scrollRef, visible]);
+  }, [
+    activeId,
+    effectiveRange.end,
+    effectiveRange.start,
+    isVirtualized,
+    items,
+    scrollRef,
+    visible,
+  ]);
 
   return (
     <div
@@ -233,11 +375,19 @@ function OutlinePanel({
         <div className="relative isolate">
           <div
             ref={scrollRef}
+            onScroll={isVirtualized ? handleScroll : undefined}
             className="max-h-64 overflow-y-auto overflow-x-hidden"
           >
             <div ref={topSentinelRef} aria-hidden className="h-px w-full" />
             <ul className="flex flex-col">
-              {items.map((item) => {
+              {topSpacerHeight > 0 ? (
+                <li
+                  aria-hidden
+                  data-outline-spacer="top"
+                  style={{ height: topSpacerHeight }}
+                />
+              ) : null}
+              {visibleItems.map((item) => {
                 const active = item.id === activeId;
                 return (
                   <li key={item.id}>
@@ -269,6 +419,13 @@ function OutlinePanel({
                   </li>
                 );
               })}
+              {bottomSpacerHeight > 0 ? (
+                <li
+                  aria-hidden
+                  data-outline-spacer="bottom"
+                  style={{ height: bottomSpacerHeight }}
+                />
+              ) : null}
             </ul>
             <div ref={bottomSentinelRef} aria-hidden className="h-px w-full" />
           </div>
@@ -301,7 +458,10 @@ export default function ThreadOutline({
   }).items;
   const viewport = useTimelineViewport();
   const activeUserId = activeItemId(userItems, viewport);
-  const railItems = selectRailItems(userItems, activeUserId);
+  const railItems = useMemo(
+    () => selectRailItems(userItems, activeUserId),
+    [activeUserId, userItems],
+  );
 
   if (userItems.length < MIN_USER_MESSAGES) return null;
 
@@ -359,4 +519,3 @@ export default function ThreadOutline({
     </div>
   );
 }
-

@@ -9,9 +9,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { request } from "@/lib/api";
 import { apiClient } from "@/lib/api-server";
 import { sdk } from "@/lib/sdk";
-import { earlyAdopterExperiments } from "@bb/domain";
+import { PERSONAL_PROJECT_ID, earlyAdopterExperiments } from "@bb/domain";
 import { makeSystemConfig } from "@/test/fixtures/system-config";
-import { systemConfigQueryKey } from "./query-keys";
+import { sidebarNavigationQueryKey, systemConfigQueryKey } from "./query-keys";
 
 import { CompactViewportOverrideProvider } from "@bb/shared-ui/hooks/use-compact-viewport";
 import type { PropsWithChildren } from "react";
@@ -22,7 +22,10 @@ import {
 } from "@/lib/sidebar-bootstrap-cache";
 import { makeThreadListEntry } from "@bb/test-helpers/domain-fixtures";
 import { createQueryClientTestHarness } from "@/test/queryClientTestHarness";
-import { useSidebarNavigation } from "./sidebar-navigation-query";
+import {
+  useProjectDisplayName,
+  useSidebarNavigation,
+} from "./sidebar-navigation-query";
 import { useCompactSidebarPages } from "./compact-sidebar-pages";
 import {
   makeProjectWithThreadsResponse,
@@ -324,5 +327,100 @@ describe("useSidebarNavigation", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("useProjectDisplayName", () => {
+  it("does not re-render consumers on unrelated sidebar thread updates", async () => {
+    const { queryClient, wrapper } = createQueryClientTestHarness();
+    queryClient.setQueryData(systemConfigQueryKey(), makeSystemConfig());
+    queryClient.setQueryData(sidebarNavigationQueryKey(), BOOTSTRAP);
+
+    let standardRenders = 0;
+    let personalRenders = 0;
+    let undefinedRenders = 0;
+
+    const standard = renderHook(
+      () => {
+        standardRenders += 1;
+        return useProjectDisplayName("proj_felt");
+      },
+      { wrapper },
+    );
+    const personal = renderHook(
+      () => {
+        personalRenders += 1;
+        return useProjectDisplayName(PERSONAL_PROJECT_ID);
+      },
+      { wrapper },
+    );
+    const missing = renderHook(
+      () => {
+        undefinedRenders += 1;
+        return useProjectDisplayName(undefined);
+      },
+      { wrapper },
+    );
+
+    expect(standard.result.current).toBe("Felt walk");
+    expect(personal.result.current).toBe("Personal");
+    expect(missing.result.current).toBeUndefined();
+
+    const settledStandard = standardRenders;
+    const settledPersonal = personalRenders;
+    const settledUndefined = undefinedRenders;
+
+    for (let tick = 1; tick <= 50; tick += 1) {
+      act(() => {
+        queryClient.setQueryData(sidebarNavigationQueryKey(), {
+          ...BOOTSTRAP,
+          projects: [
+            {
+              ...BOOTSTRAP.projects[0]!,
+              threads: [
+                makeThreadListEntry({
+                  id: `thr_bg_${tick}`,
+                  projectId: "proj_felt",
+                  updatedAt: tick * 1000,
+                }),
+              ],
+            },
+          ],
+          personalProject: {
+            ...PERSONAL_PROJECT,
+            threads: [
+              makeThreadListEntry({
+                id: `thr_personal_${tick}`,
+                projectId: PERSONAL_PROJECT_ID,
+                updatedAt: tick * 1000,
+              }),
+            ],
+          },
+        });
+      });
+    }
+
+    expect(standardRenders).toBe(settledStandard);
+    expect(personalRenders).toBe(settledPersonal);
+    expect(undefinedRenders).toBe(settledUndefined);
+
+    act(() => {
+      queryClient.setQueryData(sidebarNavigationQueryKey(), {
+        ...BOOTSTRAP,
+        projects: [
+          {
+            ...BOOTSTRAP.projects[0]!,
+            name: "Felt walk renamed",
+          },
+        ],
+      });
+    });
+
+    await waitFor(() =>
+      expect(standard.result.current).toBe("Felt walk renamed"),
+    );
+    expect(standardRenders).toBe(settledStandard + 1);
+    expect(personalRenders).toBe(settledPersonal);
+    expect(undefinedRenders).toBe(settledUndefined);
   });
 });

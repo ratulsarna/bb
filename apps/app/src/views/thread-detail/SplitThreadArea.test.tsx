@@ -1135,6 +1135,44 @@ describe("SplitThreadArea", () => {
     await waitFor(() => expect(hiddenScroller.scrollTop).toBe(0));
   });
 
+  it("restores tracked and tagged scroll containers without scanning querySelectorAll('*')", async () => {
+    renderSplitArea({
+      path: threadPath("thr-a"),
+      layout: twoPaneLayout("pane-1"),
+    });
+    const hiddenScroller = screen.getByTestId("scroll-thr-b");
+    hiddenScroller.scrollTop = 42;
+    fireEvent.scroll(hiddenScroller);
+
+    const paneB = screen
+      .getByTestId("pane-thr-b")
+      .closest<HTMLElement>("[data-split-pane-id]");
+    if (paneB === null) {
+      throw new Error("Expected second split pane");
+    }
+    const taggedScroller = document.createElement("div");
+    taggedScroller.dataset.bbScrollContainer = "";
+    taggedScroller.scrollTop = 88;
+    paneB.appendChild(taggedScroller);
+
+    const qsaSpy = vi.spyOn(HTMLElement.prototype, "querySelectorAll");
+    fireEvent.click(screen.getByTestId("maximize-thr-a"));
+    await waitFor(() => expect(paneB.getAttribute("aria-hidden")).toBe("true"));
+
+    expect(qsaSpy.mock.calls.some(([selector]) => selector === "*")).toBe(
+      false,
+    );
+
+    hiddenScroller.scrollTop = 0;
+    taggedScroller.scrollTop = 0;
+    fireEvent.click(screen.getByTestId("maximize-thr-a"));
+
+    await waitFor(() => {
+      expect(hiddenScroller.scrollTop).toBe(42);
+      expect(taggedScroller.scrollTop).toBe(88);
+    });
+  });
+
   it("stops the restore loop once positions settle instead of burning 30 frames", async () => {
     const frames = new Map<number, FrameRequestCallback>();
     let frameId = 0;
@@ -1517,6 +1555,114 @@ describe("SplitThreadArea", () => {
     expect(splitSizes()[1]).toBeCloseTo(0.3, 5);
     expect(offscreenRow.style.contentVisibility).toBe("");
     expect(offscreenRow.style.containIntrinsicBlockSize).toBe("");
+  });
+
+  it("memoizes vertical scroll viewport lookups across timeline rows during divider drag", () => {
+    renderSplitArea({
+      path: threadPath("thr-a"),
+      layout: twoPaneLayout("pane-1"),
+    });
+    const separator = screen.getByRole("separator");
+    const previous = separator.previousElementSibling;
+    const next = separator.nextElementSibling;
+    const hitTarget = separator.querySelector<HTMLElement>(
+      "[data-split-divider-hit-target]",
+    );
+    if (
+      hitTarget === null ||
+      !(previous instanceof HTMLElement) ||
+      !(next instanceof HTMLElement)
+    ) {
+      throw new Error("Expected adjacent split flex items");
+    }
+    Object.defineProperties(hitTarget, {
+      releasePointerCapture: { configurable: true, value: vi.fn() },
+      setPointerCapture: { configurable: true, value: vi.fn() },
+    });
+    vi.spyOn(previous, "getBoundingClientRect").mockReturnValue({
+      bottom: 300,
+      height: 300,
+      left: 0,
+      right: 400,
+      top: 0,
+      width: 400,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(next, "getBoundingClientRect").mockReturnValue({
+      bottom: 300,
+      height: 300,
+      left: 406,
+      right: 806,
+      top: 0,
+      width: 400,
+      x: 406,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    const appendDeepTimeline = (host: HTMLElement, prefix: string) => {
+      const viewport = document.createElement("div");
+      viewport.style.overflowY = "auto";
+      Object.defineProperties(viewport, {
+        clientHeight: { configurable: true, value: 300 },
+        scrollHeight: { configurable: true, value: 4_000 },
+      });
+      vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue({
+        bottom: 300,
+        height: 300,
+        left: 0,
+        right: 400,
+        top: 0,
+        width: 400,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+      let container = viewport;
+      for (let depth = 0; depth < 4; depth += 1) {
+        const wrapper = document.createElement("div");
+        container.appendChild(wrapper);
+        container = wrapper;
+      }
+      const rows: HTMLElement[] = [];
+      for (let index = 0; index < 100; index += 1) {
+        const row = document.createElement("div");
+        row.dataset.timelineRowId = `${prefix}-${index}`;
+        const top = index < 80 ? -2_000 + index * 10 : 50;
+        vi.spyOn(row, "getBoundingClientRect").mockReturnValue({
+          bottom: top + 20,
+          height: 20,
+          left: 0,
+          right: 400,
+          top,
+          width: 400,
+          x: 0,
+          y: top,
+          toJSON: () => ({}),
+        });
+        container.appendChild(row);
+        rows.push(row);
+      }
+      host.appendChild(viewport);
+      return rows;
+    };
+
+    const previousRows = appendDeepTimeline(previous, "prev");
+    const nextRows = appendDeepTimeline(next, "next");
+    const computedStyleSpy = vi.spyOn(window, "getComputedStyle");
+
+    fireEvent.pointerDown(hitTarget, { clientX: 403, pointerId: 1 });
+
+    expect(computedStyleSpy.mock.calls.length).toBeLessThan(20);
+    expect(previousRows[0]!.style.contentVisibility).toBe("hidden");
+    expect(nextRows[0]!.style.contentVisibility).toBe("hidden");
+    expect(previousRows[90]!.style.contentVisibility).toBe("");
+
+    fireEvent.pointerUp(hitTarget, { clientX: 403, pointerId: 1 });
+    expect(previousRows[0]!.style.contentVisibility).toBe("");
+    expect(nextRows[0]!.style.contentVisibility).toBe("");
   });
 
   it("snaps a workspace divider to its equal two-pane boundary and clears its guide", () => {
