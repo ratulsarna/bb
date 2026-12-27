@@ -8,7 +8,7 @@ import { normalizeCaughtError, runtimeErrorLogFields } from "./error-utils.js";
 import type { HostDaemonLogger } from "./logger.js";
 import { ServerResponseError } from "./server-client.js";
 
-export const STREAM_TICK_MS = 125;
+export const STREAM_TICK_MS = 75;
 export const COALESCE_FLUSH_BATCH_SIZE = 32;
 export const MAX_COALESCED_DELTA_CHARS = 32_768;
 const INITIAL_RETRY_DELAY_MS = 1_000;
@@ -209,6 +209,7 @@ export function createEventSink(options: CreateEventSinkOptions): EventSink {
   const inFlightByThreadId = new Map<string, number>();
   const inFlightPosts = new Set<Promise<void>>();
   let lastPostAt: number | null = null;
+  let lastBatchStartedAt = Number.NEGATIVE_INFINITY;
   let tickTimer: ReturnType<typeof setTimeout> | null = null;
   let tickDueAt = Number.POSITIVE_INFINITY;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -263,17 +264,12 @@ export function createEventSink(options: CreateEventSinkOptions): EventSink {
   function inspectEligibleQueue(): {
     hasEligible: boolean;
     immediate: boolean;
-    oldestQueuedAt: number;
   } {
     let eligibleCount = 0;
     let immediate = false;
-    let oldestQueuedAt = Number.POSITIVE_INFINITY;
     for (const queued of queue) {
       if (inFlightByThreadId.has(queued.envelope.threadId)) {
         continue;
-      }
-      if (eligibleCount === 0) {
-        oldestQueuedAt = queued.queuedAt;
       }
       eligibleCount += 1;
       if (queued.immediate || eligibleCount >= COALESCE_FLUSH_BATCH_SIZE) {
@@ -284,7 +280,6 @@ export function createEventSink(options: CreateEventSinkOptions): EventSink {
     return {
       hasEligible: eligibleCount > 0,
       immediate,
-      oldestQueuedAt,
     };
   }
 
@@ -302,7 +297,7 @@ export function createEventSink(options: CreateEventSinkOptions): EventSink {
     }
     const delayMs = eligible.immediate
       ? 0
-      : Math.max(0, eligible.oldestQueuedAt + STREAM_TICK_MS - currentNow);
+      : Math.max(0, lastBatchStartedAt + STREAM_TICK_MS - currentNow);
     const dueAt = currentNow + delayMs;
     if (tickTimer !== null) {
       if (tickDueAt <= dueAt) {
@@ -467,6 +462,7 @@ export function createEventSink(options: CreateEventSinkOptions): EventSink {
     if (batch.length === 0) {
       return;
     }
+    lastBatchStartedAt = now();
     for (const queued of batch) {
       inFlightByThreadId.set(
         queued.envelope.threadId,
