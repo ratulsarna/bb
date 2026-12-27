@@ -1,4 +1,28 @@
 export {
+  ACTIVE_TURN_DISPLAY_VALUES,
+  DEFAULT_ACTIVE_TURN_DISPLAY,
+} from "./active-turn-display-defaults.js";
+export {
+  APP_COMMAND_IDS,
+  KEYBOARD_PLATFORMS,
+  PANE_DIRECTION_APP_COMMAND_IDS,
+  PANE_FOCUS_APP_COMMAND_IDS,
+  QUESTION_ACTION_APP_COMMAND_IDS,
+  QUESTION_SELECT_APP_COMMAND_IDS,
+  THREAD_JUMP_APP_COMMAND_IDS,
+  applyAppKeybindingOverrides,
+  findAppKeybindingOverride,
+  isAppKeybindingAvailableForClient,
+  isMacKeyboardPlatform,
+  isPluginCommandId,
+  keyboardPlatform,
+  matchesAppShortcut,
+  matchesAppShortcutKey,
+  normalizeAppShortcutInputKey,
+  parsePluginCommandId,
+  pluginCommandId,
+} from "./app-keybindings-helpers.js";
+export {
   DEFAULT_MANAGED_BRANCH_PREFIX,
   IDLE_PROVIDER_SESSION_TIMEOUT_MINUTES,
   LOCAL_NETWORK_SERVER_ACCESS_PROVIDER_ID,
@@ -6,31 +30,186 @@ export {
   MANUAL_SERVER_ACCESS_PROVIDER_ID,
   defaultAppSettings,
 } from "./app-settings-defaults.js";
-export { builtInThemes, defaultAppTheme } from "./app-theme-defaults.js";
+export {
+  BUILTIN_THEME_IDS,
+  CUSTOM_THEME_CSS_MAX_LENGTH,
+  FAVICON_COLORS,
+  builtInThemes,
+  defaultAppTheme,
+  defaultFaviconColor,
+  formatPluginThemeId,
+  isBuiltInThemeId,
+  isFaviconColorPreference,
+} from "./app-theme-defaults.js";
+export {
+  LOCAL_AGENT_TASK_TYPE,
+  LOCAL_BASH_TASK_TYPE,
+  LOCAL_SCRIPT_TASK_TYPE,
+  LOCAL_SUBAGENT_TASK_TYPE,
+  LOCAL_WORKFLOW_TASK_TYPE,
+  backgroundTaskItemStatus,
+  isBackgroundAgentTaskType,
+  isBackgroundCommandTaskType,
+  isBackgroundScriptTaskType,
+  isSettledBackgroundTaskStatus,
+  isSettledWorkflowAgentState,
+} from "./background-task-helpers.js";
+export {
+  CUSTOM_CODE_THEME_JSON_MAX_LENGTH,
+  DEFAULT_CODE_THEME_DARK,
+  DEFAULT_CODE_THEME_LIGHT,
+  builtInPaletteCodeThemes,
+  defaultResolvedCodeTheme,
+  formatRegisteredCodeThemeName,
+  isCodeThemeFilePath,
+  stampRegisteredThemeName,
+} from "./code-theme-defaults.js";
+export {
+  DEFAULT_SERVICE_TIER,
+  clampPermissionModeToCeiling,
+  compareReasoningLevels,
+  instructionModeValues,
+  isStandardReasoningLevel,
+  permissionEscalationValues,
+  permissionModeRank,
+  permissionModeValues,
+  promptMentionCommandTriggerValues,
+  reasoningLevelValues,
+  runtimePermissionScopeValues,
+  standardReasoningLevelRank,
+} from "./execution-options.js";
 export {
   defaultExperiments,
   earlyAdopterExperiments,
   experimentKeys,
+  isExperimentKey,
 } from "./experiments-defaults.js";
+export { defaultFeatureFlags } from "./feature-flags-defaults.js";
 export {
+  THREAD_EVENT_ITEM_PRESENTATION_BADGE_LABEL_MAX_LENGTH,
+  THREAD_EVENT_ITEM_PRESENTATION_DETAIL_MAX_LENGTH,
+  isPresentationTintColor,
+} from "./item-presentation-helpers.js";
+export {
+  MACHINE_KINDS,
+  MANUAL_MACHINE_PROVIDER_ID,
+  classifyMachineKind,
+  defaultNotifyWhenOffline,
+  resolveDetectedMachineKind,
+  resolveHostMachineSettings,
+} from "./machine-kind-helpers.js";
+export {
+  isApprovalInteractionLifecycle,
+  isApprovalInteractionOutcome,
+  isApprovalPendingInteraction,
+  isApprovalPendingInteractionPayload,
+  isApprovalPendingInteractionResolution,
+  isPluginExtensionInteractionRequestPayload,
+  isPluginExtensionInteractionResolution,
+  isPluginExtensionPendingInteraction,
+  isPluginInteractionLifecycle,
+  isPluginPendingInteraction,
+  isPluginPendingInteractionPayload,
+  isPluginPendingInteractionResolution,
+  isUserQuestionInteractionLifecycle,
+  isUserQuestionPendingInteraction,
+  isUserQuestionPendingInteractionPayload,
+  isUserQuestionPendingInteractionResolution,
+  toInteractionLifecycle,
+} from "./pending-interaction-guards.js";
+export {
+  PLUGIN_CATALOG_CATEGORIES,
+  PLUGIN_CATALOG_CATEGORY_ID_PATTERN,
+  pluginCatalogCategory,
+} from "./plugin-catalog-categories.js";
+export {
+  CORE_PLUGIN_DIRECTORIES,
   CORE_PLUGIN_ID,
   GIT_PLUGIN_ID,
   PLUGIN_ID_PATTERN,
+  RETIRED_PLUGIN_SUCCESSORS,
+  derivePluginId,
   isPluginId,
+  pathWithRetiredPluginIdsReplaced,
 } from "./plugin-ids.js";
 export {
   PERSONAL_PROJECT_ID,
   findLocalPathProjectSourceForHost,
   isLocalPathProjectSource,
 } from "./project-constants.js";
-export { RESTART_RESUME_RETRY_REASON } from "./queued-message-constants.js";
-export { formatServerDataSize } from "./server-move-helpers.js";
-export { promptTextMentionSchema } from "./shared-types.js";
 export {
+  createBuiltinPlanCommandTextInput,
+  createStandaloneBuiltinClearCommandInput,
+  createStandaloneBuiltinCompactCommandInput,
+  flattenPromptInputGroups,
+  isStandaloneBuiltinClearCommand,
+  isStandaloneBuiltinCompactCommand,
+  promptInputHasCommandMention,
+  removeCommandMentionsFromPromptInput,
+} from "./prompt-helpers.js";
+export {
+  PROMPT_HISTORY_ENTRY_LIMIT,
+  PROMPT_HISTORY_PAGE_DEFAULT_LIMIT,
+  PROMPT_HISTORY_PAGE_MAX_LIMIT,
+  arePromptHistoryInputsEqual,
+  takeVisiblePromptHistoryEntries,
+} from "./prompt-history-helpers.js";
+export {
+  EXTENSION_KIND_PATTERN,
+  isExtensionKind,
+  parseExtensionKind,
+} from "./provider-extension-kind-helpers.js";
+export {
+  QUEUED_MESSAGE_FAILURE_REASON_MAX_LENGTH,
+  QUEUED_MESSAGE_PLUGIN_WAIT_HOLDER_PREFIX,
+  QUEUED_MESSAGE_WAIT_REASON_MAX_LENGTH,
+  RESTART_RESUME_RETRY_REASON,
+  queuedMessagePayloadKindValues,
+  queuedMessageWaitingOnKindValues,
+} from "./queued-message-constants.js";
+export { realtimeSubscriptionTargetKey } from "./realtime-target-key.js";
+export {
+  SERVER_MOVE_STEP_IDS,
+  formatServerDataSize,
+} from "./server-move-helpers.js";
+export {
+  TERMINAL_COLS_MAX,
+  TERMINAL_DATA_MAX_BASE64_LENGTH,
+  TERMINAL_DATA_MAX_BYTES,
+  TERMINAL_ROWS_MAX,
+  getTerminalBase64DecodedByteLength,
+  isActiveTerminalSessionStatus,
+} from "./terminal-helpers.js";
+export {
+  GENERATED_ID_ALPHABET,
+  GENERATED_ID_SUFFIX_LENGTH,
   RAW_THREAD_ID_PATTERN_SOURCE,
   isRawThreadId,
   rawThreadIdPattern,
 } from "./thread-ids.js";
+export {
+  threadFailureKindValues,
+  threadStatusValues,
+} from "./thread-runtime-constants.js";
+export {
+  CORE_THREAD_STATE_PLUGIN_ID,
+  THREAD_PROVIDER_COMMANDS_STATE_KIND,
+  THREAD_PROVIDER_MODEL_CATALOG_STATE_KIND,
+  THREAD_SESSION_OPTIONS_STATE_KIND,
+  THREAD_SESSION_OPTION_SELECTIONS_STATE_KIND,
+  applySessionOptionSelectionPatch,
+  collectDeclaredSessionOptions,
+  describeSessionOptionConflict,
+  effectiveSessionOptionSelections,
+  modelSessionOptionConflict,
+  pendingSessionOptionSelections,
+} from "./thread-session-options-helpers.js";
+export {
+  UI_PREFERENCE_KEYS,
+  defaultUiPreferences,
+  getUiPreferenceDefault,
+  isUiPreferenceKey,
+} from "./ui-preferences-defaults.js";
 export * from "./context-snapshot.js";
 export * from "./active-thinking.js";
 export * from "./acp-cli.js";

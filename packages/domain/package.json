@@ -359,6 +359,11 @@
       "types": "./src/thread-ids.ts",
       "default": "./src/thread-ids.ts"
     },
+    "./thread-runtime-constants": {
+      "source": "./src/thread-runtime-constants.ts",
+      "types": "./src/thread-runtime-constants.ts",
+      "default": "./src/thread-runtime-constants.ts"
+    },
     "./thread-session-options-helpers": {
       "source": "./src/thread-session-options-helpers.ts",
       "types": "./src/thread-session-options-helpers.ts",

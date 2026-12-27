@@ -1,12 +1,6 @@
 import { z } from "zod";
 import { threadFailureKindSchema } from "./thread-failure-kind.js";
-import { threadStatusValues } from "./thread-status.js";
-
-const threadRuntimeDisplayStatusValues = [
-  ...threadStatusValues,
-  "provisioning",
-  "waiting-for-host",
-] as const;
+import { threadRuntimeDisplayStatusValues } from "./thread-runtime-constants.js";
 
 export const threadRuntimeDisplayStatusSchema = z.enum(
   threadRuntimeDisplayStatusValues,

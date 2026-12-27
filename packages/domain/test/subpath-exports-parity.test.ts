@@ -41,6 +41,7 @@ import * as serviceTier from "../src/service-tier.js";
 import * as terminalHelpers from "../src/terminal-helpers.js";
 import * as threadFields from "../src/thread-fields.js";
 import * as threadIds from "../src/thread-ids.js";
+import * as threadRuntimeConstants from "../src/thread-runtime-constants.js";
 import * as threadSessionOptionsHelpers from "../src/thread-session-options-helpers.js";
 import * as uiPreferencesDefaults from "../src/ui-preferences-defaults.js";
 
@@ -86,6 +87,7 @@ const SCHEMA_FREE_SUBPATHS = [
   "terminal-helpers.ts",
   "thread-fields.ts",
   "thread-ids.ts",
+  "thread-runtime-constants.ts",
   "thread-session-options-helpers.ts",
   "ui-preferences-defaults.ts",
 ] as const;
@@ -165,6 +167,7 @@ describe("@bb/domain subpath exports parity", () => {
       ["service-tier", serviceTier],
       ["terminal-helpers", terminalHelpers],
       ["thread-ids", threadIds],
+      ["thread-runtime-constants", threadRuntimeConstants],
       ["thread-session-options-helpers", threadSessionOptionsHelpers],
       ["ui-preferences-defaults", uiPreferencesDefaults],
     ];
