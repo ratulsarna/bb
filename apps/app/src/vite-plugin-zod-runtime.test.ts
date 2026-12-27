@@ -2,13 +2,20 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { build, type Rolldown } from "vite";
 import { describe, expect, it } from "vitest";
+import { journeyChunkGroups } from "../vite-journey-chunks";
 import {
   PLUGIN_ZOD_RUNTIME_ID,
   pluginZodRuntime,
 } from "../vite-plugin-zod-runtime";
 
 async function buildFixture(
-  mainSource: string,
+  files: Record<string, string>,
+  options: {
+    advancedChunks?: (
+      root: string,
+    ) => NonNullable<NonNullable<Rolldown.OutputOptions["advancedChunks"]>>;
+    minify?: boolean;
+  } = {},
 ): Promise<Rolldown.OutputChunk[]> {
   const cacheDir = join(import.meta.dirname, "..", "node_modules", ".cache");
   await mkdir(cacheDir, { recursive: true });
@@ -17,7 +24,7 @@ async function buildFixture(
     await Promise.all(
       Object.entries({
         "index.html": '<script type="module" src="/main.js"></script>',
-        "main.js": mainSource,
+        ...files,
       }).map(([name, source]) => writeFile(join(root, name), source)),
     );
     const output = await build({
@@ -25,7 +32,19 @@ async function buildFixture(
       configFile: false,
       logLevel: "silent",
       plugins: [pluginZodRuntime()],
-      build: { minify: false, write: false },
+      build: {
+        minify: options.minify ?? false,
+        write: false,
+        ...(options.advancedChunks === undefined
+          ? {}
+          : {
+              rolldownOptions: {
+                output: {
+                  advancedChunks: options.advancedChunks(root),
+                },
+              },
+            }),
+      },
     });
     const [result] = Array.isArray(output) ? output : [output];
     if (result === undefined || !("output" in result)) {
@@ -40,10 +59,10 @@ async function buildFixture(
 }
 
 describe("pluginZodRuntime", () => {
-  it("keeps boot tree-shaken while sharing already-bundled zod modules", async () => {
-    const chunks = await buildFixture(
-      `import { ZodError } from "zod"; window.ZodError = ZodError; window.pluginZod = () => import("${PLUGIN_ZOD_RUNTIME_ID}");`,
-    );
+  it("keeps boot tree-shaken and isolates plugin zod when the entry imports only ZodError", async () => {
+    const chunks = await buildFixture({
+      "main.js": `import { ZodError } from "zod"; window.ZodError = ZodError; window.pluginZod = () => import("${PLUGIN_ZOD_RUNTIME_ID}");`,
+    });
     const entry = chunks.find((chunk) => chunk.isEntry);
     const plugin = chunks.find((chunk) => chunk.isDynamicEntry);
     if (entry === undefined || plugin === undefined) {
@@ -59,59 +78,173 @@ describe("pluginZodRuntime", () => {
       false,
     );
     expect(pluginModules.length).toBeGreaterThan(0);
+    expect(pluginModules.every((id) => id.startsWith("\0bb-plugin-zod:"))).toBe(
+      true,
+    );
     expect(entry.imports).not.toContain(plugin.fileName);
-    expect(plugin.imports).toContain(entry.fileName);
-    expect(
-      pluginModules.some((id) => /[\\/]classic[\\/]errors\.js$/.test(id)),
-    ).toBe(false);
     expect(
       pluginModules.some((id) => /[\\/]locales[\\/]de\.js$/.test(id)),
     ).toBe(false);
     expect(plugin.code).toContain("ZodDiscriminatedUnion");
     expect(entry.code).not.toContain("ZodDiscriminatedUnion");
     expect(entry.code).not.toContain("fromJSONSchema");
-  });
-
-  it("shares classic schemas with boot without leaking fromJSONSchema or compile", async () => {
-    const chunks = await buildFixture(
-      `import { z } from "zod"; window.schema = z.object({ a: z.string() }); window.pluginZod = () => import("${PLUGIN_ZOD_RUNTIME_ID}");`,
-    );
-    const entry = chunks.find((chunk) => chunk.isEntry);
-    const plugin = chunks.find((chunk) => chunk.isDynamicEntry);
-    if (entry === undefined || plugin === undefined) {
-      throw new Error("expected an entry and a lazy zod chunk");
-    }
-
-    const entryModules = Object.keys(entry.modules);
-    const pluginModules = Object.keys(plugin.modules);
-    expect(
-      entryModules.some((id) => /[\\/]classic[\\/]schemas\.js$/.test(id)),
-    ).toBe(true);
-    expect(
-      pluginModules.some((id) => /[\\/]classic[\\/]schemas\.js$/.test(id)),
-    ).toBe(false);
-    expect(
-      pluginModules.some((id) => /[\\/]core[\\/]schemas\.js$/.test(id)),
-    ).toBe(false);
-    expect(entry.code).not.toContain("fromJSONSchema");
     expect(entry.code).not.toContain("ZodCompileAsyncError");
-    expect(plugin.code).toContain("fromJSONSchema");
   });
 
-  it("keeps zod completely out of boot when the entry does not import zod", async () => {
-    const chunks = await buildFixture(
-      `window.ready = true; window.pluginZod = () => import("${PLUGIN_ZOD_RUNTIME_ID}");`,
+  it("keeps unused plugin-only zod leaves out of boot-vendor and workspace-route-shared when the entry imports partial zod", async () => {
+    const sharedFiles = {
+      "split-workspace.js": `import { z } from "zod"; export const routeSchema = z.object({ id: z.string() });`,
+      "settings.js": `import { z } from "zod"; export const settingsSchema = z.object({ flag: z.boolean() });`,
+      "plugin-zod.js": `import * as zod from "${PLUGIN_ZOD_RUNTIME_ID}"; export const zodRuntimeSlots = { zod };`,
+    };
+    const initialTags: "$initial"[] = ["$initial"];
+    const advancedChunks = (root: string) => ({
+      groups: [
+        {
+          name: "boot-vendor",
+          test: /node_modules/,
+          tags: initialTags,
+          priority: 2,
+          minSize: 0,
+        },
+        {
+          name: "boot-app",
+          tags: initialTags,
+          priority: 1,
+          minSize: 0,
+        },
+        ...journeyChunkGroups(root, [
+          {
+            name: "workspace-route-shared",
+            entries: ["split-workspace.js", "settings.js"],
+          },
+        ]),
+      ],
+    });
+
+    const baselineChunks = await buildFixture(
+      {
+        ...sharedFiles,
+        "main.js": `import { z } from "zod"; window.bootSchema = z.object({ a: z.string() }); window.openRoute = () => import("./split-workspace.js"); window.openSettings = () => import("./settings.js");`,
+      },
+      { advancedChunks },
     );
-    const entry = chunks.find((chunk) => chunk.isEntry);
-    const plugin = chunks.find((chunk) => chunk.isDynamicEntry);
-    if (entry === undefined || plugin === undefined) {
-      throw new Error("expected an entry and a lazy zod chunk");
+    const withPluginZodChunks = await buildFixture(
+      {
+        ...sharedFiles,
+        "main.js": `import { z } from "zod"; window.bootSchema = z.object({ a: z.string() }); window.openRoute = () => import("./split-workspace.js"); window.openSettings = () => import("./settings.js"); window.pluginZod = () => import("./plugin-zod.js");`,
+      },
+      { advancedChunks },
+    );
+
+    const bootZodModulesOf = (chunks: readonly Rolldown.OutputChunk[]) => {
+      const byName = new Map(chunks.map((c) => [c.fileName, c]));
+      const entry = chunks.find((c) => c.isEntry);
+      if (entry === undefined) throw new Error("expected an entry chunk");
+      const seen = new Set<string>();
+      const walk = (fn: string) => {
+        if (seen.has(fn)) return;
+        seen.add(fn);
+        for (const imp of byName.get(fn)?.imports ?? []) walk(imp);
+      };
+      walk(entry.fileName);
+      let zodRenderedBytes = 0;
+      let bootCode = "";
+      for (const fn of seen) {
+        const chunk = byName.get(fn);
+        if (chunk === undefined) continue;
+        bootCode += chunk.code;
+        for (const [id, info] of Object.entries(chunk.modules)) {
+          if (id.includes("/zod/")) zodRenderedBytes += info.renderedLength;
+        }
+      }
+      return { zodRenderedBytes, bootCode };
+    };
+
+    const baselineBoot = bootZodModulesOf(baselineChunks);
+    const afterBoot = bootZodModulesOf(withPluginZodChunks);
+    const sharedRouteChunk = withPluginZodChunks.find((chunk) =>
+      chunk.fileName.includes("workspace-route-shared"),
+    );
+    const pluginChunk = withPluginZodChunks.find((chunk) =>
+      chunk.fileName.includes("plugin-zod"),
+    );
+    if (pluginChunk === undefined) {
+      throw new Error("expected a lazy plugin-zod chunk");
     }
 
-    expect(Object.keys(entry.modules).some((id) => id.includes("/zod/"))).toBe(
-      false,
+    expect(afterBoot.zodRenderedBytes).toBe(baselineBoot.zodRenderedBytes);
+    expect(afterBoot.bootCode).not.toContain("ZodFile");
+    expect(afterBoot.bootCode).not.toContain("ZodPromise");
+    expect(afterBoot.bootCode).not.toContain("fromJSONSchema");
+    expect(afterBoot.bootCode).not.toContain("ZodCompileAsyncError");
+
+    if (sharedRouteChunk !== undefined) {
+      expect(sharedRouteChunk.code).not.toContain("fromJSONSchema");
+      expect(sharedRouteChunk.code).not.toContain("ZodCompileAsyncError");
+      expect(
+        Object.keys(sharedRouteChunk.modules).some((id) =>
+          /[\\/]locales[\\/]en\.js$/.test(id),
+        ),
+      ).toBe(false);
+    }
+
+    expect(pluginChunk.code).toContain("fromJSONSchema");
+    expect(pluginChunk.code).toContain("ZodCompileAsyncError");
+    expect(pluginChunk.code).toContain("ZodFile");
+  });
+
+  it("keeps zod completely out of boot and workspace-route-shared when the entry does not import zod", async () => {
+    const initialTags: "$initial"[] = ["$initial"];
+    const chunks = await buildFixture(
+      {
+        "split-workspace.js": `export const routeReady = true;`,
+        "settings.js": `export const settingsReady = true;`,
+        "plugin-zod.js": `import * as zod from "${PLUGIN_ZOD_RUNTIME_ID}"; export const zodRuntimeSlots = { zod };`,
+        "main.js": `window.ready = true; window.openRoute = () => import("./split-workspace.js"); window.openSettings = () => import("./settings.js"); window.pluginZod = () => import("./plugin-zod.js");`,
+      },
+      {
+        advancedChunks: (root) => ({
+          groups: [
+            {
+              name: "boot-vendor",
+              test: /node_modules/,
+              tags: initialTags,
+              priority: 2,
+              minSize: 0,
+            },
+            {
+              name: "boot-app",
+              tags: initialTags,
+              priority: 1,
+              minSize: 0,
+            },
+            ...journeyChunkGroups(root, [
+              {
+                name: "workspace-route-shared",
+                entries: ["split-workspace.js", "settings.js"],
+              },
+            ]),
+          ],
+        }),
+      },
     );
+    const entry = chunks.find((chunk) => chunk.isEntry);
+    const plugin = chunks.find((chunk) =>
+      chunk.fileName.includes("plugin-zod"),
+    );
+    if (entry === undefined || plugin === undefined) {
+      throw new Error("expected an entry and a lazy plugin-zod chunk");
+    }
+
+    for (const chunk of chunks) {
+      if (chunk.fileName === plugin.fileName) continue;
+      expect(
+        Object.keys(chunk.modules).some((id) => id.includes("/zod/")),
+      ).toBe(false);
+    }
     expect(entry.imports).not.toContain(plugin.fileName);
     expect(plugin.code).toContain("ZodDiscriminatedUnion");
+    expect(plugin.code).toContain("fromJSONSchema");
   });
 });

@@ -5,8 +5,6 @@ import { normalizePath, type Plugin } from "vite";
 export const PLUGIN_ZOD_RUNTIME_ID = "virtual:bb-plugin-zod";
 const COPY_PREFIX = "\0bb-plugin-zod:";
 const LOCALE_BARREL = /[\\/]zod[\\/].*[\\/]locales[\\/]index\.js$/;
-const ZOD_BARREL =
-  /[\\/]zod[\\/](?:index\.js|v4[\\/](?:index\.js|classic[\\/](?:index|external)\.js|core[\\/]index\.js))$/;
 
 export function pluginZodRuntime(): Plugin {
   let isolate = false;
@@ -26,22 +24,24 @@ export function pluginZodRuntime(): Plugin {
         skipSelf: true,
       }).then((resolved) => {
         if (resolved === null || resolved.external || !isolate) return resolved;
-        if (ZOD_BARREL.test(resolved.id)) {
-          return `${COPY_PREFIX}${resolved.id}`;
-        }
-        return resolved;
+        return `${COPY_PREFIX}${resolved.id}`;
       });
     },
     async load(id) {
-      if (isolate && LOCALE_BARREL.test(id)) {
-        return {
-          code: `export { default as en } from ${JSON.stringify(normalizePath(join(dirname(id), "en.js")))};\n`,
-          moduleType: "js",
-        };
-      }
       if (!id.startsWith(COPY_PREFIX)) return null;
       const path = id.slice(COPY_PREFIX.length);
-      return { code: await readFile(path, "utf8"), moduleType: "js" };
+      if (LOCALE_BARREL.test(path)) {
+        return {
+          code: `export { default as en } from ${JSON.stringify(normalizePath(join(dirname(path), "en.js")))};\n`,
+          moduleType: "js",
+          moduleSideEffects: false,
+        };
+      }
+      return {
+        code: await readFile(path, "utf8"),
+        moduleType: "js",
+        moduleSideEffects: false,
+      };
     },
   };
 }
