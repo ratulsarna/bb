@@ -84,11 +84,35 @@ describe("boot-handoff helpers", () => {
 
   it("escalates to full editor when initial state needs rich features", () => {
     const emptyDraft: ComposerDraft = { text: "", mentions: [] };
+    const ultracodeDecoration = [
+      {
+        id: "host:ultracode",
+        generation: 0,
+        effects: [
+          {
+            id: "ultracode",
+            className: "prompt-ultracode-highlight",
+            match: (text: string) => {
+              const index = text.indexOf("ultracode");
+              return index >= 0 ? [{ from: index, to: index + 9 }] : [];
+            },
+          },
+        ],
+      },
+    ];
     expect(
       needsFullEditorForState({
         draft: emptyDraft,
         input: minimalInput(),
-        hasDecorationSources: false,
+        decorationSources: ultracodeDecoration,
+      }),
+    ).toBe(false);
+
+    expect(
+      needsFullEditorForState({
+        draft: { text: "plain text without matches", mentions: [] },
+        input: minimalInput(),
+        decorationSources: ultracodeDecoration,
       }),
     ).toBe(false);
 
@@ -109,7 +133,7 @@ describe("boot-handoff helpers", () => {
           ],
         },
         input: minimalInput(),
-        hasDecorationSources: false,
+        decorationSources: [],
       }),
     ).toBe(true);
 
@@ -117,7 +141,7 @@ describe("boot-handoff helpers", () => {
       needsFullEditorForState({
         draft: { text: "> quoted", mentions: [] },
         input: minimalInput(),
-        hasDecorationSources: false,
+        decorationSources: [],
       }),
     ).toBe(true);
 
@@ -137,15 +161,15 @@ describe("boot-handoff helpers", () => {
             ],
           },
         }),
-        hasDecorationSources: false,
+        decorationSources: [],
       }),
     ).toBe(true);
 
     expect(
       needsFullEditorForState({
-        draft: { text: "hello", mentions: [] },
+        draft: { text: "use ultracode here", mentions: [] },
         input: minimalInput(),
-        hasDecorationSources: true,
+        decorationSources: ultracodeDecoration,
       }),
     ).toBe(true);
   });

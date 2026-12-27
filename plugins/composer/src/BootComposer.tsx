@@ -20,6 +20,7 @@ import {
   useRef,
   type ChangeEvent,
   type ClipboardEvent,
+  type CompositionEvent,
   type DragEvent,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -69,6 +70,7 @@ const COMPOSER_EDITOR_MAX_HEIGHT_BY_LAYOUT = {
 interface BootComposerProps {
   input: ExperimentalComposerInput;
   onSyncCaret: (caret: BootCaretSnapshot) => void;
+  onCompositionChange: (composing: boolean) => void;
   onWarmFullEditor: () => void;
   onActivateFullEditor: (
     caret: BootCaretSnapshot,
@@ -79,6 +81,7 @@ interface BootComposerProps {
 export function BootComposer({
   input,
   onSyncCaret,
+  onCompositionChange,
   onWarmFullEditor,
   onActivateFullEditor,
 }: BootComposerProps) {
@@ -116,10 +119,14 @@ export function BootComposer({
   const draft = composer.draft;
   const value = draft.text;
   const valueRef = useRef(value);
+  const composerKey = composer.key;
+  const composerKeyRef = useRef(composerKey);
+  const isComposingRef = useRef(false);
   useLayoutEffect(() => {
     rendererRef.current = renderer;
     valueRef.current = value;
-  }, [renderer, value]);
+    composerKeyRef.current = composerKey;
+  }, [composerKey, renderer, value]);
 
   const {
     isSubmitting = false,
@@ -190,16 +197,17 @@ export function BootComposer({
   );
 
   useEffect(() => {
+    if (isComposingRef.current) return;
     if (
       needsFullEditorForState({
         draft,
         input,
-        hasDecorationSources: renderer.decorationSources.length > 0,
+        decorationSources: renderer.decorationSources,
       })
     ) {
       activate();
     }
-  }, [activate, draft, input, renderer.decorationSources.length]);
+  }, [activate, draft, input, renderer.decorationSources]);
 
   useLayoutEffect(() => {
     const formElement = formRef.current;
@@ -262,7 +270,10 @@ export function BootComposer({
     const focusTextarea = () => {
       const textarea = textareaRef.current;
       if (!textarea || composerInputLocked) return;
-      if (document.activeElement?.closest("[data-sidebar-rename-editor]")) {
+      if (
+        document.activeElement === textarea ||
+        document.activeElement?.closest("[data-sidebar-rename-editor]")
+      ) {
         return;
       }
       textarea.focus();
@@ -342,6 +353,7 @@ export function BootComposer({
       }
       const textarea = textareaRef.current;
       const currentText = valueRef.current;
+      const capturedKey = composerKeyRef.current;
       const start = textarea?.selectionStart ?? currentText.length;
       const end = textarea?.selectionEnd ?? currentText.length;
       const nextText =
@@ -351,6 +363,7 @@ export function BootComposer({
       if (textarea) {
         if (!isPointerCoarse) textarea.focus();
         requestAnimationFrame(() => {
+          if (composerKeyRef.current !== capturedKey) return;
           textarea.setSelectionRange(nextCursor, nextCursor);
           syncLiveCaret();
         });
@@ -404,6 +417,7 @@ export function BootComposer({
       const selEnd = event.target.selectionEnd ?? nextText.length;
       composer.replace({ text: nextText, mentions: [] });
       syncLiveCaret();
+      if (isComposingRef.current) return;
       if (
         hasQuoteLine(nextText) ||
         findBootActiveTrigger(nextText, selStart, selEnd, triggers) !== null
@@ -412,6 +426,33 @@ export function BootComposer({
       }
     },
     [activate, composer, syncLiveCaret, triggers],
+  );
+
+  const handleCompositionStart = useCallback(() => {
+    isComposingRef.current = true;
+    onCompositionChange(true);
+  }, [onCompositionChange]);
+
+  const handleCompositionEnd = useCallback(
+    (event: CompositionEvent<HTMLTextAreaElement>) => {
+      isComposingRef.current = false;
+      const textarea = event.currentTarget;
+      const nextText = textarea.value;
+      if (nextText !== valueRef.current) {
+        composer.replace({ text: nextText, mentions: [] });
+      }
+      const selStart = textarea.selectionStart ?? nextText.length;
+      const selEnd = textarea.selectionEnd ?? nextText.length;
+      syncLiveCaret();
+      onCompositionChange(false);
+      if (
+        hasQuoteLine(nextText) ||
+        findBootActiveTrigger(nextText, selStart, selEnd, triggers) !== null
+      ) {
+        activate();
+      }
+    },
+    [activate, composer, onCompositionChange, syncLiveCaret, triggers],
   );
 
   const handleKeyDown = useCallback(
@@ -460,34 +501,29 @@ export function BootComposer({
       if (
         history &&
         history.entries.length > 0 &&
-        (isNonImeKey(nativeEvent, "ArrowUp") ||
-          isNonImeKey(nativeEvent, "ArrowDown")) &&
+        valueRef.current.trim().length === 0 &&
+        attachments.length === 0 &&
+        isNonImeKey(nativeEvent, "ArrowUp") &&
         !nativeEvent.shiftKey &&
         !nativeEvent.ctrlKey &&
         !nativeEvent.metaKey &&
         !nativeEvent.altKey
       ) {
         const textarea = event.currentTarget;
-        const atStart =
-          textarea.selectionStart === 0 && textarea.selectionEnd === 0;
         const atEnd =
           textarea.selectionStart === textarea.value.length &&
           textarea.selectionEnd === textarea.value.length;
-        if (
-          (nativeEvent.key === "ArrowUp" && atStart) ||
-          (nativeEvent.key === "ArrowDown" && atEnd)
-        ) {
+        if (atEnd) {
           event.preventDefault();
-          const historyKey =
-            nativeEvent.key === "ArrowUp" ? "ArrowUp" : "ArrowDown";
           activate((handoff) => {
-            handoff.pendingHistoryKey = historyKey;
+            handoff.pendingHistoryKey = "ArrowUp";
           });
         }
       }
     },
     [
       activate,
+      attachments.length,
       canModifierSubmit,
       canPrimarySubmit,
       history,
@@ -745,7 +781,11 @@ export function BootComposer({
                   placeholder={effectivePlaceholder}
                   enterKeyHint={editorEnterKeyHint}
                   onChange={handleChange}
+                  onCompositionStart={handleCompositionStart}
+                  onCompositionEnd={handleCompositionEnd}
                   onKeyDown={handleKeyDown}
+                  onKeyUp={syncLiveCaret}
+                  onMouseUp={syncLiveCaret}
                   onPaste={handlePaste}
                   onSelect={syncLiveCaret}
                   onFocus={syncLiveCaret}

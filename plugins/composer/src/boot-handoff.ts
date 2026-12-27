@@ -6,7 +6,10 @@ import type {
   ExperimentalComposerInput,
   ExperimentalDroppedThreadMention,
 } from "@get-bb/plugin-sdk/app";
-import type { PluginMentionTrigger } from "@get-bb/plugin-sdk";
+import type {
+  ExperimentalComposerDecorationSource,
+  PluginMentionTrigger,
+} from "@get-bb/plugin-sdk";
 import {
   findActiveTrigger,
   type ActiveTrigger,
@@ -27,6 +30,7 @@ export interface BootPendingPaste {
 }
 
 export interface BootHandoffState {
+  composerKey: string;
   caret: BootCaretSnapshot;
   pendingPlusMenu: boolean;
   pendingSendMenu: boolean;
@@ -44,9 +48,11 @@ export interface BootHandoffState {
 }
 
 export function createEmptyBootHandoff(
+  composerKey: string,
   caret: BootCaretSnapshot,
 ): BootHandoffState {
   return {
+    composerKey,
     caret,
     pendingPlusMenu: false,
     pendingSendMenu: false,
@@ -122,14 +128,30 @@ export function htmlNeedsRichPaste(html: string): boolean {
   return html.length > 0 && RICH_HTML_MARKER_PATTERN.test(html);
 }
 
+export function decorationSourcesMatchText(
+  sources: readonly ExperimentalComposerDecorationSource[],
+  text: string,
+): boolean {
+  if (text.length === 0 || sources.length === 0) return false;
+  for (const source of sources) {
+    for (const rule of source.effects) {
+      try {
+        const result: unknown = rule.match(text);
+        if (Array.isArray(result) && result.length > 0) return true;
+      } catch {}
+    }
+  }
+  return false;
+}
+
 export function needsFullEditorForState({
   draft,
   input,
-  hasDecorationSources,
+  decorationSources,
 }: {
   draft: ComposerDraft;
   input: ExperimentalComposerInput;
-  hasDecorationSources: boolean;
+  decorationSources: readonly ExperimentalComposerDecorationSource[];
 }): boolean {
   if (draft.mentions.length > 0) return true;
   if (hasQuoteLine(draft.text)) return true;
@@ -144,6 +166,6 @@ export function needsFullEditorForState({
     if (voice.state !== "idle") return true;
     if (voice.failedRecordings.length > 0) return true;
   }
-  if (hasDecorationSources && draft.text.length > 0) return true;
+  if (decorationSourcesMatchText(decorationSources, draft.text)) return true;
   return false;
 }

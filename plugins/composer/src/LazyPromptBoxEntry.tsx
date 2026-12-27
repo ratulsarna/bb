@@ -4,7 +4,14 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import type { TiptapEditorHTMLElement } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { useCallback, useLayoutEffect, useRef } from "react";
+import type { Editor } from "@tiptap/react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { PromptBoxInternal } from "./PromptBoxInternal";
 import { promptEditorSerializationFromDoc } from "./editor/prompt-editor-serialization";
 import {
@@ -38,6 +45,9 @@ function docPosFromTextOffset(
     }
   }
   const last = offsetMapping[offsetMapping.length - 1]!;
+  if (textOffset > last.textTo) {
+    return maxPos;
+  }
   return Math.min(maxPos, Math.max(1, last.docTo));
 }
 
@@ -64,49 +74,89 @@ function openRadixMenuTrigger(button: HTMLButtonElement): void {
   button.click();
 }
 
+function buildFallbackDataTransfer(
+  plainText: string,
+  html: string,
+  files: readonly File[],
+): {
+  getData: (type: string) => string;
+  items: ReadonlyArray<{ kind: string; type: string; getAsFile: () => File }>;
+  files: readonly File[];
+  types: string[];
+} {
+  const types: string[] = [];
+  if (plainText.length > 0) types.push("text/plain");
+  if (html.length > 0) types.push("text/html");
+  if (files.length > 0) types.push("Files");
+  return {
+    getData: (type: string) => {
+      if (type === "text/plain") return plainText;
+      if (type === "text/html") return html;
+      return "";
+    },
+    items: files.map((file) => ({
+      kind: "file",
+      type: file.type,
+      getAsFile: () => file,
+    })),
+    files,
+    types,
+  };
+}
+
 function dispatchPendingPaste(
   target: HTMLElement,
   paste: NonNullable<BootHandoffState["pendingPaste"]>,
 ): void {
   if (
-    typeof DataTransfer === "undefined" ||
-    typeof ClipboardEvent === "undefined"
+    typeof DataTransfer !== "undefined" &&
+    typeof ClipboardEvent !== "undefined"
   ) {
+    const dt = new DataTransfer();
+    if (paste.plainText.length > 0) dt.setData("text/plain", paste.plainText);
+    if (paste.html.length > 0) dt.setData("text/html", paste.html);
+    for (const file of paste.files) {
+      dt.items.add(file);
+    }
+    target.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData: dt,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
     return;
   }
-  const dt = new DataTransfer();
-  if (paste.plainText.length > 0) dt.setData("text/plain", paste.plainText);
-  if (paste.html.length > 0) dt.setData("text/html", paste.html);
-  for (const file of paste.files) {
-    dt.items.add(file);
-  }
-  target.dispatchEvent(
-    new ClipboardEvent("paste", {
-      clipboardData: dt,
-      bubbles: true,
-      cancelable: true,
-    }),
-  );
+  const event = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", {
+    value: buildFallbackDataTransfer(paste.plainText, paste.html, paste.files),
+  });
+  target.dispatchEvent(event);
 }
 
 function dispatchPendingFileDrop(
   formElement: HTMLElement,
   files: readonly File[],
 ): void {
-  if (typeof DataTransfer === "undefined" || typeof DragEvent === "undefined") {
+  if (typeof DataTransfer !== "undefined" && typeof DragEvent !== "undefined") {
+    const dt = new DataTransfer();
+    for (const file of files) {
+      dt.items.add(file);
+    }
+    formElement.dispatchEvent(
+      new DragEvent("drop", {
+        dataTransfer: dt,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
     return;
   }
-  const dt = new DataTransfer();
-  for (const file of files) {
-    dt.items.add(file);
-  }
-  formElement.dispatchEvent(
-    new DragEvent("drop", {
-      dataTransfer: dt,
-      bubbles: true,
-      cancelable: true,
-    }),
-  );
+  const event = new Event("drop", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "dataTransfer", {
+    value: buildFallbackDataTransfer("", "", files),
+  });
+  formElement.dispatchEvent(event);
 }
 
 export default function LazyPromptBoxEntry({
@@ -115,27 +165,32 @@ export default function LazyPromptBoxEntry({
 }: LazyPromptBoxEntryProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const editorHandleRef = useRef<ExperimentalComposerEditor | null>(null);
+  const pendingHandoffRef = useRef<BootHandoffState | null>(null);
+  const consumedRef = useRef(false);
   const appliedRef = useRef(false);
+  const [selectionGuard, setSelectionGuard] = useState<{
+    editor: Editor;
+    snapshotDoc: ProseMirrorNode;
+    from: number;
+    to: number;
+  } | null>(null);
 
-  const handleEditorReady = useCallback(
-    (editorHandle: ExperimentalComposerEditor) => {
-      editorHandleRef.current = editorHandle;
-    },
-    [],
-  );
-
-  useLayoutEffect(() => {
-    if (appliedRef.current) return;
-    const handoff = consumeHandoff();
-    if (handoff === null) return;
-    appliedRef.current = true;
+  const tryApplyHandoff = useCallback(() => {
+    if (appliedRef.current) return true;
+    const handoff = pendingHandoffRef.current;
+    if (handoff === null) return true;
 
     const container = containerRef.current;
-    if (!container) return;
+    if (!container) return false;
 
     const pmEl =
       container.querySelector<TiptapEditorHTMLElement>(".ProseMirror");
     const editor = pmEl?.editor ?? null;
+    if (!pmEl || !editor || editor.isDestroyed) return false;
+
+    appliedRef.current = true;
+    pendingHandoffRef.current = null;
+
     const scrollEl = container.querySelector<HTMLElement>(
       "[data-promptbox-editor-scroll]",
     );
@@ -146,7 +201,7 @@ export default function LazyPromptBoxEntry({
     }
 
     const restoreSelection = () => {
-      if (!editor || editor.isDestroyed) return;
+      if (editor.isDestroyed) return;
       const from = docPosFromTextOffset(
         editor.state.doc,
         handoff.caret.selectionStart,
@@ -161,28 +216,22 @@ export default function LazyPromptBoxEntry({
       editor.commands.setTextSelection({ from, to });
     };
 
-    if (handoff.caret.wasFocused && editor && !editor.isDestroyed) {
-      const hasDocReplay =
-        handoff.pendingInsert !== null ||
-        handoff.pendingDroppedThreads !== null ||
-        handoff.pendingPaste !== null ||
-        handoff.pendingFiles.length > 0 ||
-        handoff.pendingHistoryKey !== null;
+    const hasDocReplay =
+      handoff.pendingInsert !== null ||
+      handoff.pendingDroppedThreads !== null ||
+      handoff.pendingPaste !== null ||
+      handoff.pendingFiles.length > 0 ||
+      handoff.pendingHistoryKey !== null;
+
+    if (handoff.caret.wasFocused) {
       restoreSelection();
-      if (!hasDocReplay && typeof window.requestAnimationFrame === "function") {
+      if (!hasDocReplay) {
         const snapshotDoc = editor.state.doc;
-        const expectedSelection = {
+        setSelectionGuard({
+          editor,
+          snapshotDoc,
           from: docPosFromTextOffset(snapshotDoc, handoff.caret.selectionStart),
           to: docPosFromTextOffset(snapshotDoc, handoff.caret.selectionEnd),
-        };
-        window.requestAnimationFrame(() => {
-          if (editor.isDestroyed || !editor.state.doc.eq(snapshotDoc)) return;
-          if (
-            editor.state.selection.from !== expectedSelection.from ||
-            editor.state.selection.to !== expectedSelection.to
-          ) {
-            editor.commands.setTextSelection(expectedSelection);
-          }
         });
       }
     }
@@ -201,13 +250,13 @@ export default function LazyPromptBoxEntry({
         handoff.pendingDroppedThreads.y,
       );
     }
-    if (handoff.pendingPaste !== null && pmEl !== null) {
+    if (handoff.pendingPaste !== null) {
       dispatchPendingPaste(pmEl, handoff.pendingPaste);
     }
     if (handoff.pendingFiles.length > 0 && formEl !== null) {
       dispatchPendingFileDrop(formEl, handoff.pendingFiles);
     }
-    if (handoff.pendingHistoryKey !== null && pmEl !== null) {
+    if (handoff.pendingHistoryKey !== null) {
       pmEl.dispatchEvent(
         new KeyboardEvent("keydown", {
           key: handoff.pendingHistoryKey,
@@ -234,7 +283,54 @@ export default function LazyPromptBoxEntry({
       );
       if (sendButton) openRadixMenuTrigger(sendButton);
     }
-  }, [consumeHandoff]);
+    return true;
+  }, []);
+
+  const handleEditorReady = useCallback(
+    (editorHandle: ExperimentalComposerEditor) => {
+      editorHandleRef.current = editorHandle;
+      tryApplyHandoff();
+    },
+    [tryApplyHandoff],
+  );
+
+  useLayoutEffect(() => {
+    if (!consumedRef.current) {
+      consumedRef.current = true;
+      pendingHandoffRef.current = consumeHandoff();
+    }
+    if (tryApplyHandoff()) return;
+
+    const container = containerRef.current;
+    if (!container || typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(() => {
+      if (tryApplyHandoff()) {
+        observer.disconnect();
+      }
+    });
+    observer.observe(container, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [consumeHandoff, tryApplyHandoff]);
+
+  useEffect(() => {
+    if (selectionGuard === null) return;
+    const { editor, snapshotDoc, from, to } = selectionGuard;
+    const reassert = () => {
+      if (editor.isDestroyed || !editor.state.doc.eq(snapshotDoc)) return;
+      if (
+        editor.state.selection.from !== from ||
+        editor.state.selection.to !== to
+      ) {
+        editor.commands.setTextSelection({ from, to });
+      }
+    };
+    if (typeof window.requestAnimationFrame !== "function") {
+      reassert();
+      return;
+    }
+    const frame = window.requestAnimationFrame(reassert);
+    return () => window.cancelAnimationFrame(frame);
+  }, [selectionGuard]);
 
   return (
     <BootComposerReadyContext.Provider value={handleEditorReady}>
