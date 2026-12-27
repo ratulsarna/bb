@@ -1,5 +1,6 @@
 import { createMemoryStorage } from "@bb/test-helpers";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import {
   markPluginFrontendBootStarted,
   markPluginFrontendSettleFloorReached,
@@ -12,6 +13,7 @@ import {
 } from "./plugin-frontend-boot-state";
 import {
   mergePluginNavPanelChrome,
+  parsePluginNavPanelChromeList,
   readLastKnownPluginNavPanelChrome,
   readRememberedPluginNavPanelChrome,
   rememberPluginNavPanelChrome,
@@ -245,5 +247,86 @@ describe("rememberPluginNavPanelChrome", () => {
     markPluginFrontendsSettled();
     remember();
     expect(readLastKnownPluginNavPanelChrome()).toEqual([TASKS]);
+  });
+});
+
+describe("parsePluginNavPanelChromeList schema parity", () => {
+  const referenceSchema = z.array(
+    z.object({
+      pluginId: z.string().min(1),
+      id: z.string().min(1),
+      path: z.string().min(1),
+      title: z.string(),
+      icon: z.string(),
+      hideFromNavigation: z.boolean(),
+    }),
+  );
+
+  const cases: readonly unknown[] = [
+    [],
+    [TASKS, DOCS],
+    [
+      {
+        pluginId: "a",
+        id: "b",
+        path: "c",
+        title: "",
+        icon: "",
+        hideFromNavigation: true,
+        extraIgnoredField: "should-be-stripped",
+      },
+    ],
+    null,
+    undefined,
+    "not-an-array",
+    123,
+    {},
+    [null],
+    [[]],
+    [{ ...TASKS, pluginId: "" }],
+    [{ ...TASKS, id: "" }],
+    [{ ...TASKS, path: "" }],
+    [{ ...TASKS, title: 42 }],
+    [{ ...TASKS, icon: null }],
+    [{ ...TASKS, hideFromNavigation: "false" }],
+    [
+      {
+        pluginId: "tasks",
+        id: "tasks",
+        path: "tasks",
+        title: "Tasks",
+        icon: "ListTodo",
+      },
+    ],
+    [TASKS, { ...DOCS, path: "" }],
+  ];
+
+  it("matches the reference Zod schema across valid, invalid, and extra-key inputs", () => {
+    for (const input of cases) {
+      const expected = referenceSchema.safeParse(input);
+      const actual = parsePluginNavPanelChromeList(input);
+      if (expected.success) {
+        expect(actual).toEqual(expected.data);
+      } else {
+        expect(actual).toBeNull();
+      }
+    }
+  });
+
+  it("falls back to empty list on corrupted cache entries and strips unknown keys on valid entries", () => {
+    localStorage.setItem(
+      "bb.plugin-nav-panels.2.all",
+      JSON.stringify([{ ...TASKS, extraField: 123 }]),
+    );
+    expect(readLastKnownPluginNavPanelChrome()).toEqual([TASKS]);
+
+    localStorage.setItem(
+      "bb.plugin-nav-panels.2.all",
+      JSON.stringify([{ ...TASKS, pluginId: "" }]),
+    );
+    expect(readLastKnownPluginNavPanelChrome()).toEqual([]);
+
+    localStorage.setItem("bb.plugin-nav-panels.2.all", "{broken json");
+    expect(readLastKnownPluginNavPanelChrome()).toEqual([]);
   });
 });
