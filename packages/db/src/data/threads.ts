@@ -1126,6 +1126,238 @@ function buildThreadSearchSnippet(args: {
   };
 }
 
+const ASCII_SEARCH_TOKEN_PATTERN = /^[a-z0-9]+$/i;
+const NON_ASCII_SEARCH_TEXT_PATTERN = /[^\x00-\x7f]/;
+const THREAD_SEARCH_FAST_CANDIDATE_THREADS_MAX = 250;
+const THREAD_SEARCH_COMMON_TOKEN_PROBE_MAX = 4_000;
+const THREAD_SEARCH_NATIVE_AND_SEGMENT_MAX = 4_000;
+const THREAD_SEARCH_MAX_BITMASK_TOKENS = 30;
+const THREAD_SEARCH_TITLE_BATCH_SIZE = 500;
+
+interface VisibleSearchThreadRow {
+  archived: number;
+  id: string;
+  title: string | null;
+  updatedAt: number;
+}
+
+interface SearchSegmentRow {
+  id: string;
+  sourceKind: string;
+  sourceSeq: number | null;
+  text: string;
+}
+
+interface SearchTitleSegmentRow {
+  id: string;
+  sourceKind: string;
+  text: string;
+  threadId: string;
+}
+
+interface RankedSearchPageThread extends VisibleSearchThreadRow {
+  threadOrder: number;
+  titleMatch: number;
+  total: number;
+}
+
+function compareBinaryDesc(left: string, right: string): number {
+  if (left === right) return 0;
+  return left > right ? -1 : 1;
+}
+
+function compareBinaryAsc(left: string, right: string): number {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
+function buildAsciiTokenMatchers(tokens: readonly string[]): RegExp[] | null {
+  if (
+    tokens.length === 0 ||
+    tokens.length > THREAD_SEARCH_MAX_BITMASK_TOKENS
+  ) {
+    return null;
+  }
+  const matchers: RegExp[] = [];
+  for (const token of tokens) {
+    if (!ASCII_SEARCH_TOKEN_PATTERN.test(token)) {
+      return null;
+    }
+    matchers.push(new RegExp(`(?:^|[^a-z0-9])${token}`, "i"));
+  }
+  return matchers;
+}
+
+function computeSegmentTokenMask(
+  text: string,
+  matchers: readonly RegExp[],
+): number {
+  let mask = 0;
+  for (let index = 0; index < matchers.length; index += 1) {
+    if (matchers[index]!.test(text)) {
+      mask |= 1 << index;
+    }
+  }
+  return mask;
+}
+
+const prepareThreadSearchSegmentsByThreadId = (db: DbQueryConnection) =>
+  db
+    .select({
+      id: threadSearchSegments.id,
+      sourceKind: threadSearchSegments.sourceKind,
+      sourceSeq: threadSearchSegments.sourceSeq,
+      text: threadSearchSegments.text,
+    })
+    .from(threadSearchSegments)
+    .where(eq(threadSearchSegments.threadId, placeholder("threadId")))
+    .prepare();
+
+const prepareThreadSearchTitleSegmentsByThreadIds = (db: DbQueryConnection) =>
+  db
+    .select({
+      id: threadSearchSegments.id,
+      sourceKind: threadSearchSegments.sourceKind,
+      text: threadSearchSegments.text,
+      threadId: threadSearchSegments.threadId,
+    })
+    .from(sql`json_each(${placeholder("threadIds")}) AS requested`)
+    .innerJoin(
+      threadSearchSegments,
+      and(
+        eq(threadSearchSegments.threadId, sql`requested.value`),
+        inArray(threadSearchSegments.sourceKind, ["title", "title_fallback"]),
+      ),
+    )
+    .prepare();
+
+const prepareVisibleThreadsOrderedForSearch = (db: DbQueryConnection) =>
+  db
+    .select({
+      archived: sql<number>`(${threads.archivedAt} IS NOT NULL)`.as(
+        "archived",
+      ),
+      id: threads.id,
+      title: threads.title,
+      updatedAt: threads.updatedAt,
+    })
+    .from(threads)
+    .where(and(isNull(threads.deletedAt), eq(threads.visibility, "visible")))
+    .orderBy(desc(threads.updatedAt), desc(threads.id))
+    .prepare();
+
+const prepareVisibleThreadsByIdsForSearch = (db: DbQueryConnection) =>
+  db
+    .select({
+      archived: sql<number>`(${threads.archivedAt} IS NOT NULL)`.as(
+        "archived",
+      ),
+      id: threads.id,
+      title: threads.title,
+      updatedAt: threads.updatedAt,
+    })
+    .from(sql`json_each(${placeholder("threadIds")}) AS requested`)
+    .innerJoin(
+      threads,
+      and(
+        eq(threads.id, sql`requested.value`),
+        isNull(threads.deletedAt),
+        eq(threads.visibility, "visible"),
+      ),
+    )
+    .prepare();
+
+const prepareNativeFtsAndSegmentRowIds = (db: DbQueryConnection) =>
+  db
+    .select({ rowid: sql<number>`hits.rowid`.as("rowid") })
+    .from(sql`thread_search_segments_fts AS hits`)
+    .where(sql`thread_search_segments_fts MATCH ${placeholder("matchQuery")}`)
+    .limit(THREAD_SEARCH_NATIVE_AND_SEGMENT_MAX + 1)
+    .prepare();
+
+const prepareNativeFtsAndThreadSummary = (db: DbQueryConnection) =>
+  db
+    .select({
+      archived: sql<number>`(${threads.archivedAt} IS NOT NULL)`.as(
+        "archived",
+      ),
+      id: threads.id,
+      title: threads.title,
+      titleMatch: sql<number>`MAX(
+        CASE
+          WHEN ${threadSearchSegments.sourceKind} = 'title'
+            OR (${threadSearchSegments.sourceKind} = 'title_fallback'
+              AND COALESCE(${threads.title}, '') = '')
+          THEN 1
+          ELSE 0
+        END
+      )`.as("titleMatch"),
+      updatedAt: threads.updatedAt,
+    })
+    .from(sql`json_each(${placeholder("rowids")}) AS requested`)
+    .innerJoin(
+      threadSearchSegments,
+      sql`${threadSearchSegments}.rowid = requested.value`,
+    )
+    .innerJoin(
+      threads,
+      and(
+        eq(threads.id, threadSearchSegments.threadId),
+        isNull(threads.deletedAt),
+        eq(threads.visibility, "visible"),
+      ),
+    )
+    .groupBy(threads.id)
+    .prepare();
+
+const prepareDistinctCandidateThreadsForMatchQuery = (
+  db: DbQueryConnection,
+) =>
+  db
+    .selectDistinct({
+      archived: sql<number>`(${threads.archivedAt} IS NOT NULL)`.as(
+        "archived",
+      ),
+      id: threads.id,
+      title: threads.title,
+      updatedAt: threads.updatedAt,
+    })
+    .from(sql`thread_search_segments_fts AS hits`)
+    .innerJoin(
+      threadSearchSegments,
+      sql`${threadSearchSegments}.rowid = hits.rowid`,
+    )
+    .innerJoin(
+      threads,
+      and(
+        eq(threads.id, threadSearchSegments.threadId),
+        isNull(threads.deletedAt),
+        eq(threads.visibility, "visible"),
+      ),
+    )
+    .where(sql`thread_search_segments_fts MATCH ${placeholder("matchQuery")}`)
+    .prepare();
+
+const prepareCommonTokenSegmentCounts = (db: DbQueryConnection) =>
+  db
+    .select({
+      matchQuery: sql<string>`word.value || '*'`,
+      segmentCount: sql<number>`CASE WHEN EXISTS (
+        SELECT 1 FROM thread_search_segments_fts
+        WHERE thread_search_segments_fts MATCH word.value
+        LIMIT 1 OFFSET ${THREAD_SEARCH_COMMON_TOKEN_PROBE_MAX}
+      ) THEN ${THREAD_SEARCH_COMMON_TOKEN_PROBE_MAX + 1} ELSE (
+        SELECT count(*) FROM (
+          SELECT 1 FROM thread_search_segments_fts
+          WHERE thread_search_segments_fts MATCH (word.value || '*')
+          LIMIT ${THREAD_SEARCH_COMMON_TOKEN_PROBE_MAX + 1}
+        )
+      ) END`.as("segmentCount"),
+    })
+    .from(sql`json_each(${placeholder("words")}) AS word`)
+    .orderBy(sql`segmentCount`, sql`word.key`)
+    .prepare();
+
 const prepareRarestThreadSearchToken = (db: DbQueryConnection) =>
   db
     .select({
@@ -1147,6 +1379,462 @@ const prepareRarestThreadSearchToken = (db: DbQueryConnection) =>
     .limit(1)
     .prepare();
 
+function checkAsciiThreadMatchesFast(
+  segments: Iterable<Pick<SearchSegmentRow, "text">>,
+  matchers: readonly RegExp[],
+): "match" | "miss" | "non-ascii" {
+  const fullMask = (1 << matchers.length) - 1;
+  let remaining = fullMask;
+  let sawNonAscii = false;
+  for (const segment of segments) {
+    if (NON_ASCII_SEARCH_TEXT_PATTERN.test(segment.text)) {
+      sawNonAscii = true;
+      continue;
+    }
+    for (let index = 0; index < matchers.length; index += 1) {
+      const bit = 1 << index;
+      if ((remaining & bit) !== 0 && matchers[index]!.test(segment.text)) {
+        remaining &= ~bit;
+        if (remaining === 0) return "match";
+      }
+    }
+  }
+  return sawNonAscii ? "non-ascii" : "miss";
+}
+
+function evaluateAsciiThreadSegments(
+  thread: VisibleSearchThreadRow,
+  segments: readonly SearchSegmentRow[],
+  matchers: readonly RegExp[],
+): {
+  isTitleMatch: boolean;
+  matched: boolean;
+  nonAscii: boolean;
+  segmentMasks: number[];
+} {
+  const fullMask = (1 << matchers.length) - 1;
+  const allowFallbackTitle = (thread.title ?? "") === "";
+  const segmentMasks: number[] = [];
+  let threadMask = 0;
+  let isTitleMatch = false;
+  for (const segment of segments) {
+    if (NON_ASCII_SEARCH_TEXT_PATTERN.test(segment.text)) {
+      return {
+        isTitleMatch: false,
+        matched: false,
+        nonAscii: true,
+        segmentMasks: [],
+      };
+    }
+    const mask = computeSegmentTokenMask(segment.text, matchers);
+    segmentMasks.push(mask);
+    threadMask |= mask;
+    if (
+      mask === fullMask &&
+      (segment.sourceKind === "title" ||
+        (segment.sourceKind === "title_fallback" && allowFallbackTitle))
+    ) {
+      isTitleMatch = true;
+    }
+  }
+  return {
+    isTitleMatch,
+    matched: threadMask === fullMask,
+    nonAscii: false,
+    segmentMasks,
+  };
+}
+
+function buildSearchMatchRowsForPageThread(
+  pageThread: RankedSearchPageThread,
+  segments: readonly SearchSegmentRow[],
+  segmentMasks: readonly number[],
+  fullMask: number,
+): ThreadSearchMatchRow[] {
+  const titleEntries: Array<{ allTokens: number; segment: SearchSegmentRow }> =
+    [];
+  const maskBySourceSeq = new Map<number, number>();
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index]!;
+    const mask = segmentMasks[index]!;
+    if (
+      mask !== 0 &&
+      (segment.sourceKind === "title" ||
+        segment.sourceKind === "title_fallback")
+    ) {
+      titleEntries.push({
+        allTokens: mask === fullMask ? 1 : 0,
+        segment,
+      });
+    }
+    if (segment.sourceSeq !== null && mask !== 0) {
+      maskBySourceSeq.set(
+        segment.sourceSeq,
+        (maskBySourceSeq.get(segment.sourceSeq) ?? 0) | mask,
+      );
+    }
+  }
+  titleEntries.sort(
+    (left, right) =>
+      right.allTokens - left.allTokens ||
+      (left.segment.sourceSeq ?? -1) - (right.segment.sourceSeq ?? -1) ||
+      compareBinaryAsc(left.segment.id, right.segment.id),
+  );
+
+  const rows: ThreadSearchMatchRow[] = [];
+  for (let index = 0; index < titleEntries.length; index += 1) {
+    const segment = titleEntries[index]!.segment;
+    rows.push({
+      archived: pageThread.archived,
+      segmentOrder: index + 1,
+      sourceKind: segment.sourceKind,
+      sourceSeq: segment.sourceSeq,
+      text: segment.text,
+      threadId: pageThread.id,
+      threadOrder: pageThread.threadOrder,
+      total: pageThread.total,
+    });
+  }
+
+  let bestFullSeq: number | null = null;
+  let bestAnySeq: number | null = null;
+  for (const [sourceSeq, mask] of maskBySourceSeq) {
+    if (mask === fullMask && (bestFullSeq === null || sourceSeq < bestFullSeq)) {
+      bestFullSeq = sourceSeq;
+    }
+    if (bestAnySeq === null || sourceSeq < bestAnySeq) {
+      bestAnySeq = sourceSeq;
+    }
+  }
+  const chosenSeq = bestFullSeq ?? bestAnySeq;
+  if (chosenSeq !== null) {
+    const messageSegments = segments
+      .filter((segment) => segment.sourceSeq === chosenSeq)
+      .sort((left, right) => compareBinaryAsc(left.id, right.id))
+      .slice(0, THREAD_SEARCH_MESSAGE_MATCHES_PER_THREAD);
+    for (let index = 0; index < messageSegments.length; index += 1) {
+      const segment = messageSegments[index]!;
+      rows.push({
+        archived: pageThread.archived,
+        segmentOrder: index + 1,
+        sourceKind: segment.sourceKind,
+        sourceSeq: segment.sourceSeq,
+        text: segment.text,
+        threadId: pageThread.id,
+        threadOrder: pageThread.threadOrder,
+        total: pageThread.total,
+      });
+    }
+  }
+  return rows;
+}
+
+function rankGroupMatchedThreads(
+  matched: ReadonlyArray<VisibleSearchThreadRow & { titleMatch: number }>,
+  limitPerGroup: number,
+): RankedSearchPageThread[] {
+  const ranked: RankedSearchPageThread[] = [];
+  for (const archived of [0, 1]) {
+    const inGroup = matched.filter((thread) => thread.archived === archived);
+    if (inGroup.length === 0) continue;
+    inGroup.sort(
+      (left, right) =>
+        right.titleMatch - left.titleMatch ||
+        right.updatedAt - left.updatedAt ||
+        compareBinaryDesc(left.id, right.id),
+    );
+    const total = Math.min(
+      inGroup.length,
+      THREAD_SEARCH_COUNTED_MATCHES_MAX + 1,
+    );
+    const page = inGroup.slice(0, limitPerGroup);
+    for (let index = 0; index < page.length; index += 1) {
+      ranked.push({
+        ...page[index]!,
+        threadOrder: index + 1,
+        total,
+      });
+    }
+  }
+  return ranked;
+}
+
+function hydrateAsciiPageThreads(
+  db: DbConnection,
+  pageThreads: readonly RankedSearchPageThread[],
+  matchers: readonly RegExp[],
+): ThreadSearchMatchRow[] | null {
+  if (pageThreads.length === 0) return [];
+  const fullMask = (1 << matchers.length) - 1;
+  const selectSegments = prepareCachedQuery(
+    db,
+    prepareThreadSearchSegmentsByThreadId,
+  );
+  const rows: ThreadSearchMatchRow[] = [];
+  for (const pageThread of pageThreads) {
+    const segments = selectSegments.all({ threadId: pageThread.id });
+    const evaluated = evaluateAsciiThreadSegments(
+      pageThread,
+      segments,
+      matchers,
+    );
+    if (evaluated.nonAscii) return null;
+    rows.push(
+      ...buildSearchMatchRowsForPageThread(
+        pageThread,
+        segments,
+        evaluated.segmentMasks,
+        fullMask,
+      ),
+    );
+  }
+  return rows;
+}
+
+function evaluateAsciiCandidateThreads(
+  db: DbConnection,
+  candidateThreads: readonly VisibleSearchThreadRow[],
+  matchers: readonly RegExp[],
+  limitPerGroup: number,
+): ThreadSearchMatchRow[] | null {
+  if (candidateThreads.length === 0) return [];
+  const fullMask = (1 << matchers.length) - 1;
+  const selectSegments = prepareCachedQuery(
+    db,
+    prepareThreadSearchSegmentsByThreadId,
+  );
+  const matched: Array<VisibleSearchThreadRow & { titleMatch: number }> = [];
+  const cachedByThreadId = new Map<
+    string,
+    { segmentMasks: number[]; segments: SearchSegmentRow[] }
+  >();
+  for (const thread of candidateThreads) {
+    const segments = selectSegments.all({ threadId: thread.id });
+    const status = checkAsciiThreadMatchesFast(segments, matchers);
+    if (status === "non-ascii") return null;
+    if (status === "miss") continue;
+    const evaluated = evaluateAsciiThreadSegments(thread, segments, matchers);
+    if (evaluated.nonAscii) return null;
+    if (!evaluated.matched) continue;
+    matched.push({
+      ...thread,
+      titleMatch: evaluated.isTitleMatch ? 1 : 0,
+    });
+    cachedByThreadId.set(thread.id, {
+      segmentMasks: evaluated.segmentMasks,
+      segments,
+    });
+  }
+  const pageThreads = rankGroupMatchedThreads(matched, limitPerGroup);
+  const rows: ThreadSearchMatchRow[] = [];
+  for (const pageThread of pageThreads) {
+    const entry = cachedByThreadId.get(pageThread.id)!;
+    rows.push(
+      ...buildSearchMatchRowsForPageThread(
+        pageThread,
+        entry.segments,
+        entry.segmentMasks,
+        fullMask,
+      ),
+    );
+  }
+  return rows;
+}
+
+function evaluateAsciiBroadWalkSearch(
+  db: DbConnection,
+  matchers: readonly RegExp[],
+  limitPerGroup: number,
+): ThreadSearchMatchRow[] | null {
+  const fullMask = (1 << matchers.length) - 1;
+  const visibleThreads = prepareCachedQuery(
+    db,
+    prepareVisibleThreadsOrderedForSearch,
+  ).all();
+  if (visibleThreads.length === 0) return [];
+
+  const titleMatchedIds = new Set<string>();
+  const titleMatchesByGroup: [
+    VisibleSearchThreadRow[],
+    VisibleSearchThreadRow[],
+  ] = [[], []];
+  const selectTitleSegments = prepareCachedQuery(
+    db,
+    prepareThreadSearchTitleSegmentsByThreadIds,
+  );
+  const threadById = new Map<string, VisibleSearchThreadRow>();
+  for (const thread of visibleThreads) {
+    threadById.set(thread.id, thread);
+  }
+
+  for (
+    let offset = 0;
+    offset < visibleThreads.length &&
+    (titleMatchesByGroup[0].length < limitPerGroup ||
+      titleMatchesByGroup[1].length < limitPerGroup);
+    offset += THREAD_SEARCH_TITLE_BATCH_SIZE
+  ) {
+    const batch = visibleThreads.slice(
+      offset,
+      offset + THREAD_SEARCH_TITLE_BATCH_SIZE,
+    );
+    const titleRows = selectTitleSegments.all({
+      threadIds: JSON.stringify(batch.map((thread) => thread.id)),
+    });
+    const rowsByThreadId = new Map<string, SearchTitleSegmentRow[]>();
+    for (const row of titleRows) {
+      if (NON_ASCII_SEARCH_TEXT_PATTERN.test(row.text)) {
+        return null;
+      }
+      const list = rowsByThreadId.get(row.threadId);
+      if (list === undefined) {
+        rowsByThreadId.set(row.threadId, [row]);
+      } else {
+        list.push(row);
+      }
+    }
+    for (const thread of batch) {
+      const group = thread.archived === 0 ? 0 : 1;
+      if (titleMatchesByGroup[group].length >= limitPerGroup) continue;
+      const rows = rowsByThreadId.get(thread.id);
+      if (rows === undefined) continue;
+      const allowFallbackTitle = (thread.title ?? "") === "";
+      const isTitleMatch = rows.some(
+        (row) =>
+          (row.sourceKind === "title" ||
+            (row.sourceKind === "title_fallback" && allowFallbackTitle)) &&
+          computeSegmentTokenMask(row.text, matchers) === fullMask,
+      );
+      if (isTitleMatch) {
+        titleMatchedIds.add(thread.id);
+        titleMatchesByGroup[group].push(thread);
+      }
+    }
+  }
+
+  const selectSegments = prepareCachedQuery(
+    db,
+    prepareThreadSearchSegmentsByThreadId,
+  );
+  const bodyMatchesByGroup: [
+    VisibleSearchThreadRow[],
+    VisibleSearchThreadRow[],
+  ] = [[], []];
+  const totals: [number, number] = [0, 0];
+  const cachedByThreadId = new Map<
+    string,
+    { segmentMasks: number[]; segments: SearchSegmentRow[] }
+  >();
+  const neededBody = [
+    Math.max(0, limitPerGroup - titleMatchesByGroup[0].length),
+    Math.max(0, limitPerGroup - titleMatchesByGroup[1].length),
+  ];
+  const countCap = THREAD_SEARCH_COUNTED_MATCHES_MAX + 1;
+
+  for (const thread of visibleThreads) {
+    const group = thread.archived === 0 ? 0 : 1;
+    const needCount = totals[group] < countCap;
+    const needBody = bodyMatchesByGroup[group].length < neededBody[group]!;
+    if (!needCount && !needBody) {
+      if (
+        totals[0] >= countCap &&
+        totals[1] >= countCap &&
+        bodyMatchesByGroup[0].length >= neededBody[0]! &&
+        bodyMatchesByGroup[1].length >= neededBody[1]!
+      ) {
+        break;
+      }
+      continue;
+    }
+    if (titleMatchedIds.has(thread.id)) {
+      if (needCount) totals[group] += 1;
+      continue;
+    }
+    if (!needBody) {
+      const status = checkAsciiThreadMatchesFast(
+        selectSegments.all({ threadId: thread.id }),
+        matchers,
+      );
+      if (status === "non-ascii") return null;
+      if (status === "match") totals[group] += 1;
+      continue;
+    }
+    const segments = selectSegments.all({ threadId: thread.id });
+    const evaluated = evaluateAsciiThreadSegments(thread, segments, matchers);
+    if (evaluated.nonAscii) return null;
+    if (!evaluated.matched) continue;
+    if (needCount) totals[group] += 1;
+    bodyMatchesByGroup[group].push(thread);
+    cachedByThreadId.set(thread.id, {
+      segmentMasks: evaluated.segmentMasks,
+      segments,
+    });
+  }
+
+  const pageThreads: RankedSearchPageThread[] = [];
+  for (const archived of [0, 1] as const) {
+    const combined = [
+      ...titleMatchesByGroup[archived].map((thread) => ({
+        ...thread,
+        titleMatch: 1,
+      })),
+      ...bodyMatchesByGroup[archived].map((thread) => ({
+        ...thread,
+        titleMatch: 0,
+      })),
+    ].slice(0, limitPerGroup);
+    const total = Math.min(totals[archived], countCap);
+    for (let index = 0; index < combined.length; index += 1) {
+      pageThreads.push({
+        ...combined[index]!,
+        threadOrder: index + 1,
+        total,
+      });
+    }
+  }
+
+  const rows: ThreadSearchMatchRow[] = [];
+  for (const pageThread of pageThreads) {
+    let cached = cachedByThreadId.get(pageThread.id);
+    if (cached === undefined) {
+      const segments = selectSegments.all({ threadId: pageThread.id });
+      const evaluated = evaluateAsciiThreadSegments(
+        pageThread,
+        segments,
+        matchers,
+      );
+      if (evaluated.nonAscii) return null;
+      cached = { segmentMasks: evaluated.segmentMasks, segments };
+    }
+    rows.push(
+      ...buildSearchMatchRowsForPageThread(
+        pageThread,
+        cached.segments,
+        cached.segmentMasks,
+        fullMask,
+      ),
+    );
+  }
+  return rows;
+}
+
+function intersectThreadIdsByMatchQueries(
+  db: DbConnection,
+  matchQueries: readonly string[],
+): string[] {
+  const branches = matchQueries.map(
+    (matchQuery) => sql`
+      SELECT segment.thread_id AS threadId
+      FROM thread_search_segments_fts AS hits
+      CROSS JOIN thread_search_segments AS segment ON segment.rowid = hits.rowid
+      WHERE thread_search_segments_fts MATCH ${matchQuery}
+    `,
+  );
+  return db
+    .all<{ threadId: string }>(sql.join(branches, sql` INTERSECT `))
+    .map((row) => row.threadId);
+}
+
 function listThreadSearchMatchRows(
   db: DbConnection,
   args: ListThreadSearchMatchRowsArgs,
@@ -1159,17 +1847,184 @@ function listThreadSearchMatchRows(
   });
   if (rarest?.segmentCount === 0) return [];
   const useCandidates =
-    rarest !== undefined && rarest.segmentCount <= THREAD_SEARCH_RARE_SEGMENT_MAX;
-  const candidates = useCandidates
-    ? sql`
+    rarest !== undefined &&
+    rarest.segmentCount <= THREAD_SEARCH_RARE_SEGMENT_MAX;
+  const asciiMatchers = buildAsciiTokenMatchers(args.tokens);
+
+  let candidateSource:
+    | { kind: "none" }
+    | { kind: "matchQuery"; matchQuery: string }
+    | { kind: "threadIds"; threadIds: readonly string[] } = { kind: "none" };
+
+  if (useCandidates) {
+    if (args.tokens.length >= 2 && asciiMatchers !== null) {
+      const candidateThreads = prepareCachedQuery(
+        db,
+        prepareDistinctCandidateThreadsForMatchQuery,
+      ).all({ matchQuery: rarest.matchQuery });
+      if (candidateThreads.length === 0) return [];
+      if (candidateThreads.length <= THREAD_SEARCH_FAST_CANDIDATE_THREADS_MAX) {
+        const fastRows = evaluateAsciiCandidateThreads(
+          db,
+          candidateThreads,
+          asciiMatchers,
+          args.limitPerGroup,
+        );
+        if (fastRows !== null) return fastRows;
+      }
+    }
+    candidateSource = {
+      kind: "matchQuery",
+      matchQuery: rarest.matchQuery,
+    };
+  } else if (
+    args.tokens.length >= 2 &&
+    probeWords.length === args.tokens.length
+  ) {
+    const nativeAndQuery = probeWords.map((word) => `${word}*`).join(" AND ");
+    const andRowIds = prepareCachedQuery(
+      db,
+      prepareNativeFtsAndSegmentRowIds,
+    ).all({ matchQuery: nativeAndQuery });
+
+    if (andRowIds.length > THREAD_SEARCH_NATIVE_AND_SEGMENT_MAX) {
+      if (asciiMatchers !== null) {
+        const broadRows = evaluateAsciiBroadWalkSearch(
+          db,
+          asciiMatchers,
+          args.limitPerGroup,
+        );
+        if (broadRows !== null) return broadRows;
+      }
+    } else {
+      const andSummary =
+        andRowIds.length === 0
+          ? []
+          : prepareCachedQuery(db, prepareNativeFtsAndThreadSummary).all({
+              rowids: JSON.stringify(andRowIds.map((row) => row.rowid)),
+            });
+
+      const titleMatchIds = new Set<string>();
+      const titleCountByGroup: [number, number] = [0, 0];
+      const singleSegCountByGroup: [number, number] = [0, 0];
+      for (const row of andSummary) {
+        const group = row.archived === 0 ? 0 : 1;
+        singleSegCountByGroup[group] += 1;
+        if (row.titleMatch > 0) {
+          titleMatchIds.add(row.id);
+          titleCountByGroup[group] += 1;
+        }
+      }
+
+      const countCap = THREAD_SEARCH_COUNTED_MATCHES_MAX + 1;
+      if (
+        titleCountByGroup[0] >= args.limitPerGroup &&
+        titleCountByGroup[1] >= args.limitPerGroup &&
+        singleSegCountByGroup[0] >= countCap &&
+        singleSegCountByGroup[1] >= countCap
+      ) {
+        const pageThreads = rankGroupMatchedThreads(
+          andSummary,
+          args.limitPerGroup,
+        );
+        if (asciiMatchers !== null) {
+          const fastRows = hydrateAsciiPageThreads(
+            db,
+            pageThreads,
+            asciiMatchers,
+          );
+          if (fastRows !== null) return fastRows;
+        }
+        candidateSource = {
+          kind: "threadIds",
+          threadIds: andSummary.map((row) => row.id),
+        };
+      } else {
+        const tokenCounts = prepareCachedQuery(
+          db,
+          prepareCommonTokenSegmentCounts,
+        ).all({ words: JSON.stringify(probeWords) });
+        const rarestCommon = tokenCounts[0];
+        if (
+          rarestCommon !== undefined &&
+          rarestCommon.segmentCount <= THREAD_SEARCH_COMMON_TOKEN_PROBE_MAX &&
+          asciiMatchers !== null
+        ) {
+          const candidateThreads = prepareCachedQuery(
+            db,
+            prepareDistinctCandidateThreadsForMatchQuery,
+          ).all({ matchQuery: rarestCommon.matchQuery });
+          if (candidateThreads.length === 0) return [];
+          if (
+            candidateThreads.length <= THREAD_SEARCH_FAST_CANDIDATE_THREADS_MAX
+          ) {
+            const fastRows = evaluateAsciiCandidateThreads(
+              db,
+              candidateThreads,
+              asciiMatchers,
+              args.limitPerGroup,
+            );
+            if (fastRows !== null) return fastRows;
+          }
+        }
+
+        const orderedQueries =
+          tokenCounts.length === args.tokens.length
+            ? tokenCounts.map((entry) => entry.matchQuery)
+            : probeWords.map((word) => `${word}*`);
+        const matchedThreadIds = intersectThreadIdsByMatchQueries(
+          db,
+          orderedQueries,
+        );
+        if (matchedThreadIds.length === 0) return [];
+
+        const visibleMatched = prepareCachedQuery(
+          db,
+          prepareVisibleThreadsByIdsForSearch,
+        ).all({ threadIds: JSON.stringify(matchedThreadIds) });
+        if (visibleMatched.length === 0) return [];
+
+        const pageThreads = rankGroupMatchedThreads(
+          visibleMatched.map((thread) => ({
+            ...thread,
+            titleMatch: titleMatchIds.has(thread.id) ? 1 : 0,
+          })),
+          args.limitPerGroup,
+        );
+        if (asciiMatchers !== null) {
+          const fastRows = hydrateAsciiPageThreads(
+            db,
+            pageThreads,
+            asciiMatchers,
+          );
+          if (fastRows !== null) return fastRows;
+        }
+        candidateSource = {
+          kind: "threadIds",
+          threadIds: matchedThreadIds,
+        };
+      }
+    }
+  }
+
+  const hasCandidates = candidateSource.kind !== "none";
+  const candidates =
+    candidateSource.kind === "matchQuery"
+      ? sql`
     candidate_threads AS MATERIALIZED (
       SELECT DISTINCT segment.thread_id AS threadId
       FROM thread_search_segments_fts AS hits
       CROSS JOIN thread_search_segments AS segment ON segment.rowid = hits.rowid
-      WHERE thread_search_segments_fts MATCH ${rarest.matchQuery}
+      WHERE thread_search_segments_fts MATCH ${candidateSource.matchQuery}
     ),`
-    : sql``;
-  const threadSource = useCandidates
+      : candidateSource.kind === "threadIds"
+        ? sql`
+    candidate_threads AS MATERIALIZED (
+      SELECT value AS threadId
+      FROM json_each(${JSON.stringify(candidateSource.threadIds)})
+    ),`
+        : sql``;
+  const threadSource = hasCandidates
     ? sql`candidate_threads CROSS JOIN threads AS t ON t.id = candidate_threads.threadId`
     : sql`threads AS t`;
   const tokenCount = sql.raw(String(args.tokens.length));

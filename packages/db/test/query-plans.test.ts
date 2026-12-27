@@ -2463,11 +2463,13 @@ describe("slow query index plans", () => {
         rareThread.id,
       ]);
     });
-    const searchSql = rareStatements.find((entry) =>
-      entry.sql.includes("page_threads"),
+    const searchSql = rareStatements.find(
+      (entry) =>
+        entry.sql.includes("thread_search_segments_fts") &&
+        entry.sql.includes('"thread_search_segments"'),
     );
     if (!searchSql) {
-      throw new Error("Expected main thread search SQL");
+      throw new Error("Expected indexed thread search SQL");
     }
     expect(searchSql.sql).not.toContain("%");
     const details = queryPlanDetails({
@@ -2477,6 +2479,65 @@ describe("slow query index plans", () => {
     });
     expect(details).toContain("SCAN hits VIRTUAL TABLE INDEX");
     expect(details).toContain("USING INTEGER PRIMARY KEY (rowid=?)");
+
+    db.$client.close();
+  });
+
+  it("uses native FTS5 AND for common multi-token queries without modulo CTEs", () => {
+    const { db, project } = setup();
+    const ownerId = getOwnerUserId(db);
+    const bulkThread = createThread(db, noopNotifier, {
+      createdByUserId: ownerId,
+      projectId: project.id,
+      providerId: "codex",
+      title: "Common token host",
+    });
+    upsertThreadSearchSegments(db, {
+      segments: Array.from({ length: 1_050 }, (_, index) => ({
+        threadId: bulkThread.id,
+        sourceKind: "assistant_message" as const,
+        sourceKey: `bulk:${index}`,
+        sourceSeq: index + 1,
+        text: index % 2 === 0 ? "commonone filler" : "commontwo filler",
+      })),
+    });
+    upsertThreadSearchSegments(db, {
+      segments: Array.from({ length: 1_050 }, (_, index) => ({
+        threadId: bulkThread.id,
+        sourceKind: "user_message" as const,
+        sourceKey: `bulk2:${index}`,
+        sourceSeq: index + 2_000,
+        text: index % 2 === 0 ? "commontwo filler" : "commonone filler",
+      })),
+    });
+
+    const statements = captureStatements(db, () => {
+      const results = searchThreadsWithPendingInteractionState(db, {
+        query: "commonone commontwo",
+        limitPerGroup: 20,
+      });
+      expect(results.active.results.map((r) => r.thread.id)).toEqual([
+        bulkThread.id,
+      ]);
+    });
+
+    const nativeAndSql = statements.find(
+      (entry) =>
+        entry.sql.includes("thread_search_segments_fts") &&
+        entry.params.some(
+          (param) => typeof param === "string" && param.includes(" AND "),
+        ),
+    );
+    if (!nativeAndSql) {
+      throw new Error("Expected native FTS5 AND probe SQL");
+    }
+    expect(nativeAndSql.sql).not.toContain("%");
+    const details = queryPlanDetails({
+      db,
+      params: nativeAndSql.params,
+      sql: nativeAndSql.sql,
+    });
+    expect(details).toContain("SCAN hits VIRTUAL TABLE INDEX");
 
     db.$client.close();
   });
