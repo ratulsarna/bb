@@ -169,7 +169,10 @@ beforeEach(() => {
   );
   forkClaudeSessionMock.mockImplementation(
     (args: { sourceSessionId: string }) =>
-      Promise.resolve(`${args.sourceSessionId}-fork`),
+      Promise.resolve({
+        sessionId: `${args.sourceSessionId}-fork`,
+        forkBoundary: null,
+      }),
   );
   output = captureBridgeJsonRpcOutput();
 });
