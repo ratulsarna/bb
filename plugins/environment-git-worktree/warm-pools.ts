@@ -19,6 +19,7 @@ const MEMBER_TTL_MS = 8 * 60 * 60 * 1000;
 const RESERVATION_TTL_MS = 10 * 60 * 1000;
 const REFRESH_TIMEOUT_MS = 5 * 60 * 1000;
 const HANDOFF_CHECK_TIMEOUT_MS = 15_000;
+const REMOTE_BASE_CACHE_TTL_MS = 60_000;
 const CLAIM_TIMEOUT_MS = 15 * 60 * 1000;
 const LIST_PAGE_SIZE = 500;
 const SETTLE_POLL_MS = 2_000;
@@ -87,8 +88,15 @@ interface Checkout {
   folders: string[];
 }
 
+interface CachedRemoteBase {
+  base: RemoteBase;
+  verifiedAt: number;
+}
+
 interface CheckoutState {
   base: string | null;
+  remoteBase: CachedRemoteBase | null;
+  folderRemoteBases: Map<string, CachedRemoteBase>;
   lastError: string | null;
   retryAt: number;
 }
@@ -158,6 +166,42 @@ function isNotFound(error: unknown): boolean {
 
 function trimTrailingSeparators(folderPath: string): string {
   return folderPath.replace(/(?<=.)[\\/]+$/u, "");
+}
+
+function readFreshRemoteBase(
+  cached: CachedRemoteBase | null | undefined,
+  now: number,
+): RemoteBase | null {
+  if (cached === null || cached === undefined) return null;
+  return now - cached.verifiedAt <= REMOTE_BASE_CACHE_TTL_MS
+    ? cached.base
+    : null;
+}
+
+function recordRemoteBase(
+  state: CheckoutState,
+  base: RemoteBase,
+  verifiedAt: number,
+): void {
+  if (state.remoteBase !== null && verifiedAt < state.remoteBase.verifiedAt) {
+    return;
+  }
+  state.base = base.ref;
+  state.remoteBase = { base, verifiedAt };
+}
+
+function recordFolderRemoteBase(
+  state: CheckoutState,
+  folderPath: string,
+  base: RemoteBase,
+  verifiedAt: number,
+): void {
+  const key = trimTrailingSeparators(folderPath);
+  const existing = state.folderRemoteBases.get(key);
+  if (existing !== undefined && verifiedAt < existing.verifiedAt) {
+    return;
+  }
+  state.folderRemoteBases.set(key, { base, verifiedAt });
 }
 
 function samePath(left: string, right: string): boolean {
@@ -231,6 +275,7 @@ export async function createWarmPools(args: {
   const counters = new Map<string, Counters>();
   const reserved = new Map<string, number>();
   const refilling = new Set<string>();
+  const refreshingBases = new Set<string>();
   const queues = new Map<string, ReturnType<typeof createSerialQueue>>();
   const lifetime = new AbortController();
   let reconciling: Promise<void> | null = null;
@@ -282,10 +327,75 @@ export async function createWarmPools(args: {
     const key = checkoutKey(checkout.hostId, checkout.sourcePath);
     let state = checkouts.get(key);
     if (state === undefined) {
-      state = { base: null, lastError: null, retryAt: 0 };
+      state = {
+        base: null,
+        remoteBase: null,
+        folderRemoteBases: new Map(),
+        lastError: null,
+        retryAt: 0,
+      };
       checkouts.set(key, state);
     }
     return state;
+  }
+
+  function refreshBaseInBackground(args: {
+    hostId: string;
+    sourcePath: string;
+    folderPath?: string;
+  }): void {
+    if (lifetime.signal.aborted) return;
+    const targetPath = args.folderPath ?? args.sourcePath;
+    const key = checkoutKey(args.hostId, targetPath);
+    if (refreshingBases.has(key)) return;
+    refreshingBases.add(key);
+    const startedAt = Date.now();
+    void host
+      .call(
+        "refreshPoolBase",
+        { sourcePath: targetPath, memberPaths: [] },
+        {
+          hostId: args.hostId,
+          signal: lifetime.signal,
+          timeoutMs: REFRESH_TIMEOUT_MS,
+        },
+      )
+      .then((refreshed) => {
+        if (lifetime.signal.aborted) return;
+        const state = checkouts.get(checkoutKey(args.hostId, args.sourcePath));
+        if (state === undefined) return;
+        if (
+          refreshed.status === "refreshed" &&
+          refreshed.ref !== null &&
+          refreshed.commit !== null
+        ) {
+          const next: RemoteBase = {
+            ref: refreshed.ref,
+            commit: refreshed.commit,
+            offline: refreshed.offline,
+          };
+          if (args.folderPath === undefined) {
+            recordRemoteBase(state, next, startedAt);
+          } else {
+            recordFolderRemoteBase(state, args.folderPath, next, startedAt);
+          }
+        } else if (args.folderPath === undefined) {
+          state.remoteBase = null;
+        } else {
+          state.folderRemoteBases.delete(
+            trimTrailingSeparators(args.folderPath),
+          );
+        }
+      })
+      .catch((error) => {
+        if (lifetime.signal.aborted) return;
+        bb.log.warn(
+          `Background warm worktree base refresh for ${targetPath} on ${args.hostId} failed: ${errorMessage(error)}`,
+        );
+      })
+      .finally(() => {
+        refreshingBases.delete(key);
+      });
   }
 
   async function saveConfiguration(): Promise<void> {
@@ -469,6 +579,14 @@ export async function createWarmPools(args: {
     state: CheckoutState,
   ): Promise<Map<string, string>> {
     const problems = new Map<string, string>();
+    const activeFolderKeys = new Set(
+      checkout.folders.map(trimTrailingSeparators),
+    );
+    for (const cachedKey of state.folderRemoteBases.keys()) {
+      if (!activeFolderKeys.has(cachedKey)) {
+        state.folderRemoteBases.delete(cachedKey);
+      }
+    }
     for (const member of ready) {
       const folders = memberFolders(member).map((folder) => folder.sourcePath);
       if (!sameFolderSet(folders, checkout.folders))
@@ -483,6 +601,7 @@ export async function createWarmPools(args: {
         return worktree === undefined ? [] : [{ member, path: worktree.path }];
       });
       if (worktrees.length === 0) continue;
+      const folderRefreshStartedAt = Date.now();
       let refreshed;
       try {
         refreshed = await host.call(
@@ -503,8 +622,23 @@ export async function createWarmPools(args: {
         continue;
       }
       if (refreshed.status === "no-repository") {
+        state.folderRemoteBases.delete(trimTrailingSeparators(folder));
         state.lastError = `The project folder ${folder} is missing or is not a git repository.`;
         continue;
+      }
+      if (refreshed.ref !== null && refreshed.commit !== null) {
+        recordFolderRemoteBase(
+          state,
+          folder,
+          {
+            ref: refreshed.ref,
+            commit: refreshed.commit,
+            offline: refreshed.offline,
+          },
+          folderRefreshStartedAt,
+        );
+      } else {
+        state.folderRemoteBases.delete(trimTrailingSeparators(folder));
       }
       const observed = new Map(
         refreshed.members.map((member) => [member.path, member]),
@@ -535,6 +669,7 @@ export async function createWarmPools(args: {
     const ready = own.filter(
       (member) => member.status === "ready" && member.path !== null,
     );
+    const refreshStartedAt = Date.now();
     let refreshed;
     try {
       refreshed = await host.call(
@@ -561,11 +696,25 @@ export async function createWarmPools(args: {
       return;
     }
     if (refreshed.status === "no-repository") {
+      state.remoteBase = null;
       state.lastError = `The project folder ${checkout.sourcePath} is missing or is not a git repository.`;
       return;
     }
     if (state.retryAt <= now) state.lastError = null;
     state.base = refreshed.ref;
+    if (refreshed.ref !== null && refreshed.commit !== null) {
+      recordRemoteBase(
+        state,
+        {
+          ref: refreshed.ref,
+          commit: refreshed.commit,
+          offline: refreshed.offline,
+        },
+        refreshStartedAt,
+      );
+    } else {
+      state.remoteBase = null;
+    }
     const observed = new Map(
       refreshed.members.map((member) => [member.path, member]),
     );
@@ -822,8 +971,25 @@ export async function createWarmPools(args: {
     });
     if (creating.heldBy !== null) return null;
     const tried = new Set<string>();
-    let base: RemoteBase | null = null;
+    const state = stateFor(request);
+    const handOffNow = Date.now();
+    const cachedBase = readFreshRemoteBase(state.remoteBase, handOffNow);
+    let base: RemoteBase | null = cachedBase;
+    const usedCachedBase = cachedBase !== null;
     const folderBases = new Map<string, RemoteBase>();
+    const cachedFolderKeys = new Set<string>();
+    const usedCachedFolders = new Set<string>();
+    for (const folder of request.folders) {
+      const folderKey = trimTrailingSeparators(folder);
+      const cachedFolderBase = readFreshRemoteBase(
+        state.folderRemoteBases.get(folderKey),
+        handOffNow,
+      );
+      if (cachedFolderBase !== null) {
+        folderBases.set(folderKey, cachedFolderBase);
+        cachedFolderKeys.add(folderKey);
+      }
+    }
     const claim = (target: {
       sourcePath: string;
       path: string;
@@ -859,6 +1025,8 @@ export async function createWarmPools(args: {
         break;
       tried.add(member.id);
       const placeholder = member.branchName;
+      const queriedRemote = base === null;
+      const claimStartedAt = Date.now();
       let claimed;
       try {
         claimed = await claim({
@@ -885,6 +1053,9 @@ export async function createWarmPools(args: {
         );
         break;
       }
+      if (queriedRemote) {
+        recordRemoteBase(state, claimed.base, claimStartedAt);
+      }
       base = claimed.base;
       if (claimed.status !== "usable") {
         reserved.delete(member.id);
@@ -895,16 +1066,24 @@ export async function createWarmPools(args: {
         );
         continue;
       }
+      const folderClaimStartedAt = Date.now();
       const settled = await Promise.allSettled(
-        memberFolders(member).map(async (folder) => ({
-          folder,
-          claimed: await claim({
-            sourcePath: folder.sourcePath,
-            path: folder.path,
-            placeholder,
-            base: folderBases.get(folder.sourcePath) ?? null,
-          }),
-        })),
+        memberFolders(member).map(async (folder) => {
+          const folderKey = trimTrailingSeparators(folder.sourcePath);
+          const knownBase = folderBases.get(folderKey) ?? null;
+          return {
+            folder,
+            folderKey,
+            queriedFolderRemote: knownBase === null,
+            fromCache: knownBase !== null && cachedFolderKeys.has(folderKey),
+            claimed: await claim({
+              sourcePath: folder.sourcePath,
+              path: folder.path,
+              placeholder,
+              base: knownBase,
+            }),
+          };
+        }),
       );
       const failure = settled.find(
         (entry): entry is PromiseRejectedResult => entry.status === "rejected",
@@ -918,13 +1097,31 @@ export async function createWarmPools(args: {
       let folderProblem: { discard: string | null } | null = null;
       for (const entry of settled) {
         if (entry.status === "rejected") continue;
-        const { folder, claimed: folderClaimed } = entry.value;
+        const {
+          folder,
+          folderKey,
+          queriedFolderRemote,
+          fromCache,
+          claimed: folderClaimed,
+        } = entry.value;
         if (
           folderClaimed.status === "usable" ||
           folderClaimed.status === "refused" ||
           folderClaimed.status === "busy"
-        )
-          folderBases.set(folder.sourcePath, folderClaimed.base);
+        ) {
+          folderBases.set(folderKey, folderClaimed.base);
+          if (queriedFolderRemote) {
+            recordFolderRemoteBase(
+              state,
+              folder.sourcePath,
+              folderClaimed.base,
+              folderClaimStartedAt,
+            );
+          }
+          if (fromCache) {
+            usedCachedFolders.add(folder.sourcePath);
+          }
+        }
         if (folderClaimed.status === "usable") {
           if (folderClaimed.head !== folderClaimed.base.commit) moved = true;
           folders.push({
@@ -985,6 +1182,19 @@ export async function createWarmPools(args: {
         continue;
       }
       countersFor(request.projectId).handedOff += 1;
+      if (usedCachedBase) {
+        refreshBaseInBackground({
+          hostId: request.hostId,
+          sourcePath: request.sourcePath,
+        });
+      }
+      for (const folderPath of usedCachedFolders) {
+        refreshBaseInBackground({
+          hostId: request.hostId,
+          sourcePath: request.sourcePath,
+          folderPath,
+        });
+      }
       return handed;
     }
     countersFor(request.projectId).missed += 1;
