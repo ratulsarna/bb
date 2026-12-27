@@ -252,11 +252,17 @@ export interface BbPluginRuntime {
   loadRuntimeSlot: (slot: string) => Promise<void>;
 }
 
-type RuntimeHost = typeof globalThis & { __bbPluginRuntime?: BbPluginRuntime };
+type RuntimeHost = typeof globalThis & {
+  __bbPluginRuntime?: BbPluginRuntime & { __bbBootOnly?: boolean };
+};
 
 export function installPluginRuntime(): BbPluginRuntime {
   const host = globalThis as RuntimeHost;
-  host.__bbPluginRuntime ??= {
+  const existing = host.__bbPluginRuntime;
+  if (existing !== undefined && existing.__bbBootOnly !== true) {
+    return existing;
+  }
+  const fullRuntime: BbPluginRuntime = {
     react,
     reactDom,
     reactDomClient,
@@ -289,6 +295,18 @@ export function installPluginRuntime(): BbPluginRuntime {
       }
     },
   };
+  if (existing !== undefined) {
+    if (existing.pierreDiffs !== undefined) {
+      fullRuntime.pierreDiffs = existing.pierreDiffs;
+    }
+    if (existing.pierreDiffsReact !== undefined) {
+      fullRuntime.pierreDiffsReact = existing.pierreDiffsReact;
+    }
+    if (existing.zod !== undefined) {
+      fullRuntime.zod = existing.zod;
+    }
+  }
+  host.__bbPluginRuntime = fullRuntime;
   return host.__bbPluginRuntime;
 }
 
@@ -1237,6 +1255,48 @@ export function bootPluginFrontends(): Promise<void> {
     );
   });
   return bootPromise;
+}
+
+export function adoptPrebootedPluginFrontends(
+  entries: readonly {
+    pluginId: string;
+    hash: string;
+    module: Record<string, unknown>;
+  }[],
+): void {
+  for (const entry of entries) {
+    if (state.records.has(entry.pluginId)) continue;
+    const generation =
+      (state.generationByPluginId.get(entry.pluginId) ?? 0) + 1;
+    state.generationByPluginId.set(entry.pluginId, generation);
+    state.records.set(entry.pluginId, {
+      pluginId: entry.pluginId,
+      status: "loaded",
+      module: entry.module,
+    });
+    state.appliedHashes.set(entry.pluginId, entry.hash);
+    state.activeGenerations.set(entry.pluginId, {
+      generation,
+      hash: entry.hash,
+      controller: new AbortController(),
+      statusOwner: Symbol(
+        `${entry.pluginId}:content-script-generation:${generation}`,
+      ),
+      scripts: [],
+      cssRelease: null,
+      disposed: false,
+    });
+    publishDiagnostic(state, browserReconcileDeps, {
+      pluginId: entry.pluginId,
+      status: "active",
+      active: {
+        generation,
+        hash: entry.hash,
+        contentScriptIds: [],
+      },
+      lastFailure: null,
+    });
+  }
 }
 
 async function runLiveReconcile(): Promise<void> {

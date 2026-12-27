@@ -98,12 +98,12 @@ import {
   useSidebarThreadActions,
   useSidebarThreadDraft,
   useSidebarThreadDraftIds,
-  useSidebarThreadPullRequest,
   useSidebarThreadRowStatus,
   useSidebarThreadRowStatuses,
   useSidebarThreadShortcut,
   useSidebarThreads,
 } from "./plugin-sidebar-hooks";
+import { useSidebarThreadPullRequest } from "./retired-sidebar-pull-request";
 import { useSidebarSplitLayout } from "./plugin-split-layout";
 import { useSidebarThreadSplit } from "./plugin-sidebar-split";
 import { useThreadState } from "./thread-state";

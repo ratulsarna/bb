@@ -41,6 +41,25 @@ export const sharedViteConfig = {
       output: {
         advancedChunks: {
           groups: [
+            ...journeyChunkGroups(appDir, [
+              {
+                name: "plugin-frontend-boot",
+                entries: ["src/lib/plugin-frontend-boot.ts"],
+              },
+            ]).map((group) => ({
+              name: (
+                moduleId: string,
+                graph: Parameters<typeof group.name>[1],
+              ) =>
+                moduleId.includes("/apps/app/src/")
+                  ? group.name(moduleId, graph)
+                  : null,
+            })),
+            {
+              name: "plugin-radix-dialog",
+              test: /node_modules\/@radix-ui\/react-dialog\//,
+              priority: 0,
+            },
             {
               name: "boot-vendor",
               test: /node_modules/,
