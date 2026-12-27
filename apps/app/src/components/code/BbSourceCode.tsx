@@ -40,17 +40,12 @@ import {
 } from "./source-code-budget";
 import type { BbSourceCodeProps } from "./code-rendering";
 
-interface SourceCodeWorkerPoolStats {
+interface SourceCodeWorkerPoolStatus {
   managerState: "waiting" | "initializing" | "initialized";
   workersFailed: boolean;
-  totalWorkers: number;
-  busyWorkers: number;
-  queuedTasks: number;
-  activeTasks: number;
-  themeSubscribers: number;
-  fileCacheSize: number;
-  diffCacheSize: number;
 }
+
+type CachedFileResult = ReturnType<WorkerPoolManager["getFileResultCache"]>;
 
 const SOURCE_LINE_HEIGHT_PX = 18;
 const SOURCE_GAP_BLOCK_PX = 16;
@@ -270,8 +265,9 @@ function BbSourceCode({
   const isWorkerPoolReady = useRequirePierreWorkerPool();
   const workerPool = usePierreWorkerPool();
   const lastWorkerPoolStatsKeyRef = useRef<string | null>(null);
-  const [workerPoolStats, setWorkerPoolStats] =
-    useState<SourceCodeWorkerPoolStats | null>(null);
+  const lastWorkerPoolCacheEntryRef = useRef<CachedFileResult>(undefined);
+  const [workerPoolStatus, setWorkerPoolStatus] =
+    useState<SourceCodeWorkerPoolStatus | null>(null);
   const [workerPoolVersion, setWorkerPoolVersion] = useState(0);
   const fileIdentity = fileCacheKey;
   const truncation = useMemo(() => truncateSourceCode(content), [content]);
@@ -376,15 +372,26 @@ function BbSourceCode({
     return () => window.cancelAnimationFrame(frame);
   }, [renderedFileMountKey]);
 
-  if (!workerPool && workerPoolStats !== null) {
-    setWorkerPoolStats(null);
+  if (!workerPool && workerPoolStatus !== null) {
+    setWorkerPoolStatus(null);
   }
   useEffect(() => {
     if (!workerPool) return;
 
     lastWorkerPoolStatsKeyRef.current = null;
+    lastWorkerPoolCacheEntryRef.current =
+      workerPool.getFileResultCache(renderedFile);
     return workerPool.subscribeToStatChanges((stats) => {
-      setWorkerPoolStats(stats);
+      setWorkerPoolStatus((current) =>
+        current !== null &&
+        current.managerState === stats.managerState &&
+        current.workersFailed === stats.workersFailed
+          ? current
+          : {
+              managerState: stats.managerState,
+              workersFailed: stats.workersFailed,
+            },
+      );
       const statsKey = [
         stats.managerState,
         stats.workersFailed,
@@ -393,18 +400,28 @@ function BbSourceCode({
         stats.activeTasks,
         stats.fileCacheSize,
       ].join(":");
-      if (lastWorkerPoolStatsKeyRef.current === statsKey) {
+      const cachedEntry = workerPool.getFileResultCache(renderedFile);
+      const previousCachedEntry = lastWorkerPoolCacheEntryRef.current;
+      if (cachedEntry !== undefined && cachedEntry === previousCachedEntry) {
+        lastWorkerPoolStatsKeyRef.current = statsKey;
         return;
       }
+      if (
+        cachedEntry === previousCachedEntry &&
+        lastWorkerPoolStatsKeyRef.current === statsKey
+      ) {
+        return;
+      }
+      lastWorkerPoolCacheEntryRef.current = cachedEntry;
       lastWorkerPoolStatsKeyRef.current = statsKey;
       setWorkerPoolVersion((version) => version + 1);
     });
-  }, [file.contents, file.name, workerPool]);
+  }, [renderedFile, workerPool]);
 
   const shouldWaitForWorkerPool =
     workerPool !== undefined &&
-    workerPoolStats?.managerState !== "initialized" &&
-    workerPoolStats?.workersFailed !== true;
+    workerPoolStatus?.managerState !== "initialized" &&
+    workerPoolStatus?.workersFailed !== true;
   const [workerPoolRender, setWorkerPoolRender] = useState(() =>
     readWorkerPoolRender(renderedFile, workerPool, workerPoolVersion, null),
   );
@@ -491,7 +508,7 @@ function BbSourceCode({
         <SourceCodeViewport>
           <PierreFile
             key={renderedFileMountKey}
-            disableWorkerPool={workerPoolStats?.workersFailed === true}
+            disableWorkerPool={workerPoolStatus?.workersFailed === true}
             file={pierreFile}
             metrics={SOURCE_VIRTUAL_FILE_METRICS}
             options={options}

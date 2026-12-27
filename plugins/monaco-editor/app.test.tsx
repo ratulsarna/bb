@@ -11,15 +11,50 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { PluginFileOpenerProps } from "@get-bb/plugin-sdk/app";
 
+const modelState = vi.hoisted(() => ({
+  models: [] as Array<{
+    content: string;
+    language: string;
+    getLineCount: () => number;
+    getLineMaxColumn: () => number;
+    dispose: ReturnType<typeof vi.fn>;
+  }>,
+  activeModel: null as {
+    content: string;
+    language: string;
+    getLineCount: () => number;
+    getLineMaxColumn: () => number;
+    dispose: ReturnType<typeof vi.fn>;
+  } | null,
+}));
+const createModel = vi.hoisted(() =>
+  vi.fn((content: string, language = "plaintext") => {
+    const model = {
+      content,
+      language,
+      getLineCount: () => 160,
+      getLineMaxColumn: () => 42,
+      dispose: vi.fn(),
+    };
+    modelState.models.push(model);
+    return model;
+  }),
+);
 const editor = vi.hoisted(() => ({
   setSelection: vi.fn(),
   revealRangeInCenter: vi.fn(),
   focus: vi.fn(),
-  getModel: vi.fn(() => ({
-    getLineCount: () => 160,
-    getLineMaxColumn: () => 42,
-    dispose: vi.fn(),
+  getModel: vi.fn(() => modelState.activeModel),
+  setModel: vi.fn((next: typeof modelState.activeModel) => {
+    modelState.activeModel = next;
+  }),
+  saveViewState: vi.fn<() => Record<string, unknown> | null>(() => ({
+    cursorState: [],
   })),
+  restoreViewState: vi.fn(),
+  setScrollTop: vi.fn(),
+  setScrollLeft: vi.fn(),
+  setPosition: vi.fn(),
   onDidFocusEditorWidget: vi.fn(),
   onDidChangeModelContent: vi.fn<(listener: () => void) => void>(),
   getValue: vi.fn(() => "Edited on a phone"),
@@ -28,16 +63,33 @@ const editor = vi.hoisted(() => ({
   updateOptions: vi.fn(),
   dispose: vi.fn(),
 }));
-const create = vi.hoisted(() => vi.fn(() => editor));
-vi.mock("./lib/monaco-loader.js", () => ({
-  loadMonaco: async () => ({
-    editor: { create },
-    KeyMod: { CtrlCmd: 1 },
-    KeyCode: { KeyS: 2 },
-  }),
-  overflowWidgetsNode: () => document.body,
-  setOverflowWidgetsTheme: vi.fn(),
-}));
+const create = vi.hoisted(() =>
+  vi.fn(
+    (
+      _container: HTMLElement,
+      options?: { model?: typeof modelState.activeModel },
+    ) => {
+      if (options?.model !== undefined) {
+        modelState.activeModel = options.model;
+      }
+      return editor;
+    },
+  ),
+);
+vi.mock("./lib/monaco-loader.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("./lib/monaco-loader.js")>();
+  return {
+    getCachedAssets: actual.getCachedAssets,
+    loadMonaco: async () => ({
+      editor: { create, createModel },
+      KeyMod: { CtrlCmd: 1 },
+      KeyCode: { KeyS: 2 },
+    }),
+    overflowWidgetsNode: () => document.body,
+    setOverflowWidgetsTheme: vi.fn(),
+  };
+});
 vi.mock("./lib/monaco-theme.js", () => ({
   applyCodeTheme: () => ({ name: "test", base: "vs-dark" }),
   editorBackground: () => "black",
@@ -82,7 +134,10 @@ const range = (startLineNumber: number, endLineNumber = startLineNumber) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  modelState.models = [];
+  modelState.activeModel = null;
   editor.getValue.mockReturnValue("Edited on a phone");
+  editor.saveViewState.mockReturnValue({ cursorState: [] });
   editor.setValue.mockImplementation((content) => {
     editor.getValue.mockReturnValue(content);
     editor.onDidChangeModelContent.mock.calls.at(-1)?.[0]();
@@ -263,7 +318,7 @@ it.each(["edit", "file"])(
       expect(editor.getValue()).toBe("New edits to the disk version");
     } else {
       slot.lifecycle.rerender(<Component {...base} path="other.ts" />);
-      await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(editor.setModel).toHaveBeenCalledOnce());
     }
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
   },
@@ -279,11 +334,6 @@ it("does not offer an old file's draft when its disk reload finishes after navig
     .mockReturnValueOnce(file)
     .mockReturnValueOnce(pendingRead)
     .mockReturnValue(file);
-  const nextEditor = {
-    ...editor,
-    setValue: vi.fn<(content: string) => void>(),
-  };
-  create.mockReturnValueOnce(editor).mockReturnValueOnce(nextEditor);
   const slot = renderSlot(registration, base, {
     rpc: {
       assets: () => ({ baseUrl: "/assets", expiresAtMs: 99999 }),
@@ -297,11 +347,10 @@ it("does not offer an old file's draft when its disk reload finishes after navig
     await screen.findByRole("button", { name: "Keep disk version" }),
   );
   slot.lifecycle.rerender(<Component {...base} path="other.ts" />);
-  await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(editor.setModel).toHaveBeenCalledOnce());
   await act(async () => finishRead(file));
   expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
   expect(editor.setValue).not.toHaveBeenCalled();
-  expect(nextEditor.setValue).not.toHaveBeenCalled();
 });
 
 it.each([range(80), range(120, 124)])(
@@ -457,4 +506,112 @@ it("lists a host file's folder and opens tree entries by absolute path", async (
       source,
     }),
   );
+});
+
+it("reuses a single Monaco editor across file switches, disposes old models, caches assets, and restores view state", async () => {
+  const assets = vi.fn(() => ({
+    baseUrl: "/assets",
+    expiresAtMs: Date.now() + 60 * 60 * 1000,
+  }));
+  const read = vi.fn((input: unknown) => {
+    const filePath =
+      typeof input === "object" &&
+      input !== null &&
+      "path" in input &&
+      typeof input.path === "string"
+        ? input.path
+        : "";
+    return {
+      kind: "text" as const,
+      content: `content:${filePath}`,
+      sha256: `sha:${filePath}`,
+      absolutePath: `/fixture/${filePath}`,
+      relativePath: filePath,
+    };
+  });
+  const firstViewState = { viewState: { scrollTop: 320 } };
+  const secondViewState = { viewState: { scrollTop: 640 } };
+  editor.saveViewState
+    .mockReturnValueOnce(firstViewState)
+    .mockReturnValueOnce(secondViewState);
+
+  const slot = renderSlot(registration, base, { rpc: { assets, read } });
+  await waitFor(() => expect(create).toHaveBeenCalledOnce());
+  expect(assets).toHaveBeenCalledOnce();
+  expect(createModel).toHaveBeenCalledWith("content:target.ts", "typescript");
+  const firstModel = modelState.models[0]!;
+
+  slot.lifecycle.rerender(<Component {...base} path="styles.css" />);
+  await waitFor(() => expect(editor.setModel).toHaveBeenCalledOnce());
+  expect(create).toHaveBeenCalledOnce();
+  expect(assets).toHaveBeenCalledOnce();
+  expect(editor.dispose).not.toHaveBeenCalled();
+  expect(createModel).toHaveBeenLastCalledWith("content:styles.css", "css");
+  expect(firstModel.dispose).toHaveBeenCalledOnce();
+  expect(editor.setScrollTop).toHaveBeenCalledWith(0);
+  expect(editor.setPosition).toHaveBeenCalledWith({ lineNumber: 1, column: 1 });
+  const secondModel = modelState.models[1]!;
+
+  slot.lifecycle.rerender(<Component {...base} path="target.ts" />);
+  await waitFor(() => expect(editor.setModel).toHaveBeenCalledTimes(2));
+  expect(create).toHaveBeenCalledOnce();
+  expect(assets).toHaveBeenCalledOnce();
+  expect(secondModel.dispose).toHaveBeenCalledOnce();
+  expect(editor.restoreViewState).toHaveBeenCalledWith(firstViewState);
+  const thirdModel = modelState.models[2]!;
+
+  slot.lifecycle.unmount();
+  expect(thirdModel.dispose).toHaveBeenCalledOnce();
+  expect(editor.dispose).toHaveBeenCalledOnce();
+});
+
+it("refreshes cached assets once the lease enters the expiry margin", async () => {
+  const assets = vi
+    .fn()
+    .mockResolvedValueOnce({
+      baseUrl: "/assets-v1",
+      expiresAtMs: Date.now() + 60 * 1000,
+    })
+    .mockResolvedValueOnce({
+      baseUrl: "/assets-v2",
+      expiresAtMs: Date.now() + 60 * 60 * 1000,
+    });
+  const slot = renderSlot(registration, base, {
+    rpc: { assets, read: () => file },
+  });
+  await waitFor(() => expect(create).toHaveBeenCalledOnce());
+  expect(assets).toHaveBeenCalledOnce();
+
+  slot.lifecycle.rerender(<Component {...base} path="second.ts" />);
+  await waitFor(() => expect(editor.setModel).toHaveBeenCalledOnce());
+  expect(assets).toHaveBeenCalledTimes(2);
+
+  slot.lifecycle.rerender(<Component {...base} path="third.ts" />);
+  await waitFor(() => expect(editor.setModel).toHaveBeenCalledTimes(2));
+  expect(assets).toHaveBeenCalledTimes(2);
+});
+
+it("disposes the editor when delegating an unsupported file and recreates it on a text file", async () => {
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce(file)
+    .mockResolvedValueOnce({ kind: "unsupported", reason: "Binary file" })
+    .mockResolvedValueOnce({ ...file, relativePath: "next.ts" });
+  const slot = renderSlot(registration, base, {
+    rpc: {
+      assets: () => ({
+        baseUrl: "/assets",
+        expiresAtMs: Date.now() + 60 * 60 * 1000,
+      }),
+      read,
+    },
+  });
+  await waitFor(() => expect(create).toHaveBeenCalledOnce());
+
+  slot.lifecycle.rerender(<Component {...base} path="photo.png" />);
+  await screen.findByText("native");
+  expect(editor.dispose).toHaveBeenCalledOnce();
+
+  slot.lifecycle.rerender(<Component {...base} path="next.ts" />);
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
 });

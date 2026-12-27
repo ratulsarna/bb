@@ -66,17 +66,74 @@ export function buildTree(entries: readonly FlatEntry[]): TreeNode[] {
 }
 
 function normalize(path: string): string {
-  return path.replace(/^\.?\//, "").replace(/\/+$/, "");
+  let start = 0;
+  if (path.startsWith("./")) start = 2;
+  else if (path.startsWith("/")) start = 1;
+  let end = path.length;
+  while (end > start && path.charCodeAt(end - 1) === 47) end -= 1;
+  return start === 0 && end === path.length ? path : path.slice(start, end);
+}
+
+const NAME_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base" });
+
+function isAsciiAlnum(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122)
+  );
+}
+
+function foldAsciiLower(code: number): number {
+  return code >= 65 && code <= 90 ? code + 32 : code;
+}
+
+function compareNames(left: string, right: string): number {
+  if (left === right) return 0;
+  const minLength = Math.min(left.length, right.length);
+  for (let index = 0; index < minLength; index += 1) {
+    const leftCode = left.charCodeAt(index);
+    const rightCode = right.charCodeAt(index);
+    if (
+      leftCode < 32 ||
+      rightCode < 32 ||
+      leftCode >= 127 ||
+      rightCode >= 127
+    ) {
+      return NAME_COLLATOR.compare(left, right);
+    }
+    const leftFolded = foldAsciiLower(leftCode);
+    const rightFolded = foldAsciiLower(rightCode);
+    if (leftFolded !== rightFolded) {
+      if (isAsciiAlnum(leftFolded) && isAsciiAlnum(rightFolded)) {
+        return leftFolded < rightFolded ? -1 : 1;
+      }
+      return NAME_COLLATOR.compare(left, right);
+    }
+  }
+  if (left.length === right.length) return 0;
+  const nextCode =
+    left.length > right.length
+      ? left.charCodeAt(minLength)
+      : right.charCodeAt(minLength);
+  if (nextCode < 32 || nextCode >= 127) {
+    return NAME_COLLATOR.compare(left, right);
+  }
+  return left.length < right.length ? -1 : 1;
+}
+
+function compareNodes(left: TreeNode, right: TreeNode): number {
+  if (left.kind !== right.kind) return left.kind === "directory" ? -1 : 1;
+  return compareNames(left.name, right.name);
 }
 
 function sortRecursively(node: TreeNode): void {
-  node.children.sort((left, right) => {
-    if (left.kind !== right.kind) return left.kind === "directory" ? -1 : 1;
-    return left.name.localeCompare(right.name, undefined, {
-      sensitivity: "base",
-    });
-  });
-  for (const child of node.children) sortRecursively(child);
+  if (node.children.length > 1) {
+    node.children.sort(compareNodes);
+  }
+  for (const child of node.children) {
+    if (child.children.length > 0) sortRecursively(child);
+  }
 }
 
 export function absoluteTreePath(root: string, path: string): string {
@@ -148,4 +205,29 @@ export function filterTree(
     nodes: nodes.map(visit).filter((node): node is TreeNode => node !== null),
     expand,
   };
+}
+
+export interface FlatVisibleRow {
+  node: TreeNode;
+  level: number;
+  isOpen: boolean;
+}
+
+export function flattenVisibleTree(
+  nodes: readonly TreeNode[],
+  expanded: ReadonlySet<string>,
+): FlatVisibleRow[] {
+  const rows: FlatVisibleRow[] = [];
+  const visit = (list: readonly TreeNode[], level: number) => {
+    for (const node of list) {
+      const isDirectory = node.kind === "directory";
+      const isOpen = isDirectory && expanded.has(node.path);
+      rows.push({ node, level, isOpen });
+      if (isOpen) {
+        visit(node.children, level + 1);
+      }
+    }
+  };
+  visit(nodes, 0);
+  return rows;
 }

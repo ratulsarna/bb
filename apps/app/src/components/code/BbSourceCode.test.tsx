@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import {
   FileRenderer,
   type FileContents,
@@ -54,6 +54,7 @@ function extractRenderedText(node: unknown): string {
 const pierreHarness = vi.hoisted(() => {
   const fileCache = new Map<string, CachedFileEntry>();
   const recordedFiles: FileContents[] = [];
+  const statSubscribers = new Set<(next: WorkerStats) => void>();
 
   const stats: WorkerStats = {
     activeTasks: 0,
@@ -75,6 +76,16 @@ const pierreHarness = vi.hoisted(() => {
     theme: { dark: "pierre-dark", light: "pierre-light" },
     useTokenTransformer: false,
     tokenizeMaxLineLength: 1000,
+  };
+
+  const emitStats = (patch?: Partial<WorkerStats>) => {
+    if (patch !== undefined) {
+      Object.assign(stats, patch);
+    }
+    const snapshot = { ...stats };
+    for (const subscriber of statSubscribers) {
+      subscriber(snapshot);
+    }
   };
 
   const workerPool = {
@@ -106,8 +117,11 @@ const pierreHarness = vi.hoisted(() => {
     },
     cleanUpTasks: () => undefined,
     subscribeToStatChanges: (callback: (next: WorkerStats) => void) => {
+      statSubscribers.add(callback);
       callback({ ...stats });
-      return () => undefined;
+      return () => {
+        statSubscribers.delete(callback);
+      };
     },
   };
 
@@ -115,6 +129,7 @@ const pierreHarness = vi.hoisted(() => {
     fileCache,
     recordedFiles,
     workerPool,
+    emitStats,
     setRenderOptions: (options: FileOptions<undefined, undefined>) => {
       renderOptions = {
         theme: options.theme ?? { dark: "pierre-dark", light: "pierre-light" },
@@ -125,7 +140,13 @@ const pierreHarness = vi.hoisted(() => {
     reset: () => {
       fileCache.clear();
       recordedFiles.length = 0;
+      statSubscribers.clear();
+      stats.activeTasks = 0;
+      stats.busyWorkers = 0;
+      stats.queuedTasks = 0;
       stats.fileCacheSize = 0;
+      stats.managerState = "initialized";
+      stats.workersFailed = false;
     },
   };
 });
@@ -302,6 +323,74 @@ describe("PluginSourceCode highlight scrolling", () => {
     expect(viewport?.scrollTop).toBeGreaterThan(0);
     expect(file.textContent?.split("\n").at(-1)).toBe(
       `const highlight_${line + 1} = ${line + 1};`,
+    );
+  });
+});
+
+describe("BbSourceCode worker-pool stat guard", () => {
+  it("skips redundant re-renders once the current file is cached and refreshes on cache eviction or file change", async () => {
+    const initialContent = makeLines("cached", 4);
+    const view = renderWithWorkerPool(
+      <PluginSourceCode path="src/cached.ts" content={initialContent} />,
+    );
+    await settleLazyModules();
+    await screen.findByTestId("pierre-file");
+
+    act(() => {
+      pierreHarness.emitStats({
+        busyWorkers: 0,
+        activeTasks: 0,
+        queuedTasks: 0,
+        fileCacheSize: pierreHarness.fileCache.size,
+      });
+    });
+
+    const rendersAfterCached = pierreHarness.recordedFiles.length;
+    const fileRefAfterCached = pierreHarness.recordedFiles.at(-1);
+
+    act(() => {
+      pierreHarness.emitStats({
+        busyWorkers: 1,
+        activeTasks: 1,
+        queuedTasks: 3,
+        fileCacheSize: 2,
+      });
+      pierreHarness.emitStats({
+        busyWorkers: 0,
+        activeTasks: 0,
+        queuedTasks: 0,
+        fileCacheSize: 5,
+      });
+      pierreHarness.emitStats({
+        busyWorkers: 1,
+        activeTasks: 2,
+        queuedTasks: 1,
+        fileCacheSize: 12,
+      });
+    });
+
+    expect(pierreHarness.recordedFiles.length).toBe(rendersAfterCached);
+    expect(pierreHarness.recordedFiles.at(-1)).toBe(fileRefAfterCached);
+
+    act(() => {
+      pierreHarness.fileCache.clear();
+      pierreHarness.emitStats({ fileCacheSize: 0 });
+    });
+
+    expect(pierreHarness.recordedFiles.length).toBeGreaterThan(
+      rendersAfterCached,
+    );
+    expect(pierreHarness.recordedFiles.at(-1)).not.toBe(fileRefAfterCached);
+
+    const rendersBeforeFileSwitch = pierreHarness.recordedFiles.length;
+    const updatedContent = makeLines("nextFile", 3);
+    view.rerender(
+      <PluginSourceCode path="src/next.ts" content={updatedContent} />,
+    );
+    const updated = await screen.findByTestId("pierre-file");
+    expect(updated.textContent).toBe(updatedContent);
+    expect(pierreHarness.recordedFiles.length).toBeGreaterThan(
+      rendersBeforeFileSwitch,
     );
   });
 });
