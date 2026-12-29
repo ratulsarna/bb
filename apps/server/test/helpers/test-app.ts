@@ -1,4 +1,5 @@
 import { createPromptHistory } from "../../src/services/prompt-history.js";
+import { createStoredTimelines } from "../../src/services/threads/stored-timelines.js";
 import { createTestPromptHistory } from "./prompt-history.js";
 import { installDefaultEnvironmentProviders } from "./environment-provider.js";
 import { registerTestHarnessWarmup } from "./test-harness-warmup.js";
@@ -438,6 +439,13 @@ export async function createTestAppHarness(
     promptHistory: rememberPrompts
       ? createTestPromptHistory(db)
       : createPromptHistory(),
+    storedTimelines: createStoredTimelines({
+      config,
+      db,
+      hub,
+      logger,
+      providerRegistry,
+    }),
     terminalSessions,
     terminalShells,
     watchInterests,

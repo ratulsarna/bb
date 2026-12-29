@@ -4,13 +4,16 @@ import {
   Background,
   defineService,
   event,
+  Hosts,
   hook,
   local,
   method,
   state,
   Storage,
+  System,
   Threads,
 } from "../index.js";
+import { ServerMove } from "../experimental.js";
 import { definePlugin as defineHost } from "../host.js";
 import { definePlugin } from "../server.js";
 import {
@@ -516,6 +519,50 @@ describe("the fake bb", () => {
     await loop.done;
   });
 
+  it("reads the guide, and deletes what a moved server left behind", async () => {
+    const deleted = vi.fn(async () => ({ deleted: true }) as never);
+    const { bb } = createFakePluginHost({
+      pluginId: "links",
+      sdk: {
+        guide: {
+          render: ({ chapter }: { chapter?: string } = {}) => ({
+            content: chapter ?? "All",
+          }),
+        },
+        hosts: {
+          createJoinCode: async () => ({ joinCode: "abc" }) as never,
+          experimental_deleteOldServerCopy: deleted,
+        },
+        system: { experimental_recordTelemetryEvent: deleted },
+      },
+    });
+    const seen: unknown[] = [];
+    await startPlugin(
+      definePlugin({
+        inject: [Hosts, ServerMove, System],
+        async apply(ctx) {
+          seen.push(
+            await ctx.system.guide(),
+            await ctx.system.guide("threads"),
+            await ctx.hosts.createJoinCode(),
+          );
+          await ctx.serverMove.deleteOldCopy("h1");
+          await ctx.system.recordTelemetryEvent({ event: "e" } as never);
+        },
+      }),
+      { bb },
+    );
+    expect(seen).toEqual([
+      { content: "All" },
+      { content: "threads" },
+      { joinCode: "abc" },
+    ]);
+    expect(deleted.mock.calls).toEqual([
+      [{ hostId: "h1" }],
+      [{ event: "e" }, undefined],
+    ]);
+  });
+
   it("replaces a stored setting that its schema rejects, unless told to keep it", async () => {
     const list = {
       type: "string",
@@ -580,6 +627,38 @@ describe("the fake bb", () => {
     });
     expect(await plugin.service(Links).count()).toBe(5);
   });
+});
+
+it("cuts off a running call when it stops, and still answers its cleanup", async () => {
+  const seen: string[] = [];
+  const { bb, harness } = createFakePluginHost({ pluginId: "ends" });
+  harness.sdk.stub("hosts.list", async () => []);
+  let hosts!: { list(): Promise<unknown> };
+  let running: AbortSignal | undefined;
+  harness.sdk.stub("hosts.get", async ({ signal }) => {
+    running = signal;
+    return new Promise(() => {});
+  });
+  const plugin = await startPlugin(
+    definePlugin({
+      inject: [Hosts],
+      apply(ctx) {
+        hosts = ctx.hosts;
+        ctx.effect(() => {
+          void ctx.hosts.get("h1");
+          return async () => {
+            seen.push("cut off: " + running?.aborted);
+            seen.push("hosts: " + (await ctx.hosts.list()).length);
+          };
+        });
+      },
+    }),
+    { bb },
+  );
+  await vi.waitFor(() => expect(running?.aborted).toBe(false));
+  await plugin.stop();
+  expect(seen).toEqual(["cut off: true", "hosts: 0"]);
+  await expect(hosts.list()).rejects.toThrow(/abort/iu);
 });
 
 it("calls a machine, and hears when its worker dies", async () => {

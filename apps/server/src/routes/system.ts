@@ -34,6 +34,7 @@ import {
   applyAppKeybindingOverrides,
   appSettingsSchema,
   customThemeNameSchema,
+  graduatedExperiments,
   isBuiltInThemeId,
   PERSONAL_PROJECT_ID,
   resolveCodeTheme,
@@ -220,7 +221,7 @@ export function registerSystemRoutes(
       ),
       defaultKeybindings: DEFAULT_APP_KEYBINDINGS,
       keybindingOverrides,
-      experiments: getExperiments(deps.db),
+      experiments: { ...getExperiments(deps.db), ...graduatedExperiments },
       requireSignIn: isSignInRequired(deps.db),
       performanceDiagnosticsAvailable:
         deps.config.performanceDiagnosticsAvailable,
@@ -391,7 +392,10 @@ export function registerSystemRoutes(
     );
     await pluginService.experimentsChanged();
     deps.hub.notifySystem(["config-changed"]);
-    return context.json(getExperiments(deps.db));
+    return context.json({
+      ...getExperiments(deps.db),
+      ...graduatedExperiments,
+    });
   });
 
   async function requireKnownTheme(themeId: string): Promise<void> {
