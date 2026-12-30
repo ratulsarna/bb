@@ -113,6 +113,10 @@ export const v1Api = {
     to: "environmentProviders.register",
   },
   "bb.experimental_experiment": { to: "lifecycle.experiment" },
+  "bb.experimental_hooks.experimental_strictAdmissionVersion": {
+    to: "on",
+    note: "ctx has no strict admission marker or enforcement. Keep the V1 activation check if your plugin requires this fork's strict dispatch admission.",
+  },
   "bb.experimental_hooks.on": { to: "on", note: "See the event names below." },
   "bb.experimental_hooks.recheck": { to: "threads.recheckQueue" },
   "bb.experimental_machines.bootstrap": { to: "machineProviders.bootstrap" },
